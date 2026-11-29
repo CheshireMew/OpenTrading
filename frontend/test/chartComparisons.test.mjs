@@ -195,10 +195,13 @@ test('multiple symbols paint on one chart with independent controls, themes, lay
         const appearances=[];
         for(const mode of ['light','dark']){
           theme.value=mode;shell.classList.toggle('cw-dark',mode==='dark');w.setTheme(chartTheme(mode));await nextTick();
-          toolbar.querySelector('summary').click();await new Promise(r=>setTimeout(r,40));
+          toolbar.querySelector('summary').click();
           const menu=toolbar.querySelector('.cw-comparison-menu'),row=menu.querySelector('.comparison-row');
+          const legend=host.querySelector('.cw-comparison-legend');
+          await wait(()=>menu.matches(':popover-open')&&getComputedStyle(menu).backgroundColor===getComputedStyle(toolbar).backgroundColor
+            &&getComputedStyle(legend).getPropertyValue('--vela-bg').trim().toLowerCase()===chartTheme(mode).background.toLowerCase());
           const bg=getComputedStyle(menu).backgroundColor,fg=getComputedStyle(row).color;
-          const legend=host.querySelector('.cw-comparison-legend');appearances.push({mode,bg,fg,legendBg:getComputedStyle(legend).backgroundColor,legendFg:getComputedStyle(legend.querySelector('.comparison-row')).color,overflow:menu.scrollWidth>menu.clientWidth});
+          appearances.push({mode,bg,fg,legendBg:getComputedStyle(legend).backgroundColor,legendFg:getComputedStyle(legend.querySelector('.comparison-row')).color,overflow:menu.scrollWidth>menu.clientWidth});
           toolbar.querySelector('summary').click();
         }
         // Make the final screenshot representative: both comparison lines visible.

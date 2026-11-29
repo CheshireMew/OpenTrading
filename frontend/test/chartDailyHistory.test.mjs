@@ -8,7 +8,7 @@ function load(name, modules = {}) {
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name, import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => modules[id], exports)
+  new Function('require', 'exports', code)(id => id === './marketStream' ? load('marketStream.ts', { './api': { BASE: '/api/v1/chart-workspace' } }) : modules[id], exports)
   return exports
 }
 

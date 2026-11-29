@@ -22,6 +22,16 @@ export const buildHalvingTimeline = (estimate: BitcoinHalvingResponse | null) =>
 
 type HalvingTimeline = ReturnType<typeof buildHalvingTimeline>
 
+// Include the current interval and the two completed intervals before it.
+export const halvingChartRanges = (timeline: HalvingTimeline, firstPrice: number, lastPrice: number, now: number) => {
+  const start = timeline.history[Math.max(0, timeline.history.length - 3)]!.timestamp
+  const end = Math.max(lastPrice, now, timeline.next?.timestamp ?? 0)
+  return {
+    recent: [Math.max(firstPrice, start), end] as [number, number],
+    domain: [firstPrice, Math.max(end, (timeline.next?.timestamp ?? timeline.last.timestamp) + HALVING_WINDOW_MS)] as [number, number],
+  }
+}
+
 export const daysUntil = (timestamp: number, now: number) => Math.max(0, Math.ceil((timestamp - now) / ONE_DAY_MS))
 
 type Translate = (key: string, params?: Record<string, unknown>) => string
@@ -132,6 +142,7 @@ export const buildHalvingChartConfig = (options: {
   seriesData: Array<{ x: number; y: number }>
   formatTick: (value: number) => string
   compact?: boolean
+  visibleRange?: [number, number]
 }): ChartConfiguration<'line'> => {
   const gridColor = options.isDark ? DARK_PALETTE.grid : 'rgba(0, 0, 0, 0.05)'
   const textColor = options.isDark ? DARK_PALETTE.muted : '#6B7280'
@@ -155,7 +166,7 @@ export const buildHalvingChartConfig = (options: {
       maintainAspectRatio: false,
       interaction: { mode: 'nearest', axis: 'x', intersect: false },
       scales: {
-        x: { type: 'time', time: { unit: 'year' }, grid: { color: gridColor }, border: { color: gridColor }, ticks: { color: textColor, maxTicksLimit: options.compact ? 5 : 12 } },
+        x: { type: 'time', min: options.visibleRange?.[0], max: options.visibleRange?.[1], time: { minUnit: 'day' }, grid: { color: gridColor }, border: { color: gridColor }, ticks: { color: textColor, maxTicksLimit: options.compact ? 5 : 12 } },
         y: {
           type: options.scaleType,
           position: 'right',

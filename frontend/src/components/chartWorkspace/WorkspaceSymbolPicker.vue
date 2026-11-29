@@ -29,7 +29,7 @@ import { chartApi } from '@/modules/chartWorkspace/api'
 import { cw, workspaceMarketLabel, symbolName } from '@/modules/chartWorkspace/locale'
 import { isOnchainAddressQuery, matchesChartSymbol } from '@/modules/chartWorkspace/symbolSearch'
 
-const props = defineProps<{ symbols: ChartSymbol[]; title: 'addWatch' | 'switchSymbol' }>()
+const props = defineProps<{ symbols: ChartSymbol[]; title: 'addWatch' | 'switchSymbol' | 'addComparison' }>()
 const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ select: [id: string]; preload: [id: string]; discovered: [symbols: ChartSymbol[]] }>()
 const query = ref('')

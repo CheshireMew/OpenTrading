@@ -1,12 +1,23 @@
 <template>
   <div :class="['signal-page min-h-full text-slate-900 transition-colors dark:text-slate-100', { 'signal-page--embedded': embedded }, theme === 'dark' ? 'signal-page--dark' : 'signal-page--light']">
-    <section class="flex w-full flex-col gap-8 px-3 py-5 sm:px-4 lg:px-5 xl:px-6">
-      <header class="app-page-header flex flex-wrap items-center justify-between gap-4">
+    <section class="signal-content">
+      <header class="signal-toolbar">
         <h1 v-if="!embedded" class="app-title">
           {{ t('marketSignals.title') }}
         </h1>
-        <div class="flex flex-wrap items-center gap-3"><AppLayoutSwitch v-model="pageLayout" :options="layoutOptions" />
-        <button type="button" class="app-button-primary app-touch-target" :disabled="loading" @click="refresh">
+      <div v-if="!error || totalCount > 0" class="signal-navigation" role="group" :aria-label="t('marketSignals.currentIndicators')">
+        <button type="button" class="summary-card" :aria-pressed="activeGroup === 'all'" @click="activeGroup = 'all'">
+          <span>{{ t('marketSignals.currentIndicators') }}</span>
+          <strong>{{ totalCount }}</strong>
+        </button>
+        <button v-for="group in groups" :key="group.definition.id" type="button" class="summary-card" :title="t('marketSignals.lastUpdated', { time: group.latestUpdatedLabel })" :aria-pressed="activeGroup === group.definition.id" @click="activeGroup = group.definition.id">
+          <span>{{ group.definition.title }}</span>
+          <strong>{{ group.cards.length }}</strong>
+        </button>
+      </div>
+
+        <div class="signal-actions"><AppLayoutSwitch v-model="pageLayout" :options="layoutOptions" />
+        <button type="button" class="app-button-secondary signal-refresh" :disabled="loading" @click="refresh">
           {{ loading ? t('marketSignals.refreshing') : t('marketSignals.refresh') }}
         </button></div>
       </header>
@@ -16,19 +27,7 @@
         <button type="button" class="app-button-secondary app-touch-target" :disabled="loading" @click="refresh">{{ t('app.retry') }}</button>
       </div>
 
-      <div v-if="!error || totalCount > 0" class="signal-navigation app-metric-strip">
-        <button type="button" class="summary-card" :aria-pressed="activeGroup === 'all'" @click="activeGroup = 'all'">
-          <span>{{ t('marketSignals.currentIndicators') }}</span>
-          <strong>{{ totalCount }}</strong>
-        </button>
-        <button v-for="group in groups" :key="group.definition.id" type="button" class="summary-card" :aria-pressed="activeGroup === group.definition.id" @click="activeGroup = group.definition.id">
-          <span>{{ group.definition.title }}</span>
-          <strong>{{ group.cards.length }}</strong>
-          <em>{{ t('marketSignals.lastUpdated', { time: group.latestUpdatedLabel }) }}</em>
-        </button>
-      </div>
-
-      <div v-if="loading" class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      <div v-if="loading" class="signal-card-grid">
         <div v-for="item in 6" :key="item" class="h-72 animate-pulse border border-slate-200 bg-white/70 dark:border-slate-800 dark:bg-slate-900/50"></div>
       </div>
 
@@ -41,7 +40,7 @@
           <p v-if="selectedCard.indicator.description" class="mt-4 text-sm app-muted">{{ selectedCard.indicator.description }}</p>
         </section>
 
-        <section v-for="group in visibleGroups" :key="group.definition.id" class="space-y-3">
+        <section v-for="group in visibleGroups" :key="group.definition.id" class="signal-group">
           <div :class="['category-heading', `category-heading--${group.definition.accent}`]">
             <div>
               <h2 class="text-lg font-semibold text-slate-950 dark:text-white">{{ group.definition.title }}</h2>
@@ -49,7 +48,7 @@
             <div class="text-sm font-semibold text-slate-500 dark:text-slate-400">{{ t('marketSignals.itemCount', { count: group.cards.length }) }}</div>
           </div>
 
-          <div v-if="group.cards.length > 0 && pageLayout === 'cards'" class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div v-if="group.cards.length > 0 && pageLayout === 'cards'" class="signal-card-grid" :class="{ 'has-four': group.cards.length === 4 }">
             <article v-for="card in group.cards" :key="card.indicator.indicator_id" class="metric-card">
               <button type="button" class="flex w-full items-start justify-between gap-3 text-left" :aria-expanded="selectedId === card.indicator.indicator_id" @click="selectIndicator(card.indicator.indicator_id)">
                 <div class="min-w-0">
@@ -60,19 +59,19 @@
                 <span :class="['change-pill', changeToneClass(card.changeValue)]">{{ t("marketSignals.changePeriod", { days: changeDays }) }} {{ card.changeLabel }}</span>
               </button>
 
-              <div class="mt-4 flex items-end justify-between gap-3">
+              <div class="metric-card-readout">
                 <div class="min-w-0 text-2xl font-semibold text-slate-950 dark:text-white">{{ card.valueLabel }}</div>
                 <div class="text-right text-xs app-muted">{{ card.lastUpdatedLabel }}</div>
               </div>
 
-              <div class="mt-3">
-                <IndicatorChart v-if="card.indicator.history.length >= 2" :indicator="card.indicator" height="h-44" />
-                <div v-else class="flex h-44 items-center justify-center px-4 text-center text-sm text-stone-400 dark:text-slate-500">
+              <div class="metric-card-chart">
+                <IndicatorChart v-if="card.indicator.history.length >= 2" :indicator="card.indicator" height="h-40" />
+                <div v-else class="flex h-40 items-center justify-center px-4 text-center text-sm text-stone-400 dark:text-slate-500">
                   {{ $t('marketSignals.collectingHistory', { count: card.indicator.history.length }) }}
                 </div>
               </div>
 
-              <p v-if="card.indicator.description" class="mt-3 border-t border-stone-200 pt-3 text-xs leading-5 text-stone-500 dark:border-slate-800 dark:text-slate-500">
+              <p v-if="card.indicator.description" class="metric-card-description">
                 {{ card.indicator.description }}
               </p>
             </article>
@@ -140,19 +139,38 @@ const selectIndicator = (id: string) => { selectedId.value = selectedId.value ==
 
 <style scoped>
 .signal-page { background: var(--ui-canvas); }
-.signal-page--embedded .app-page-header { justify-content: flex-end; }
+.signal-content { display:flex; flex-direction:column; gap:14px; width:100%; padding:14px 24px 24px; }
+.signal-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; }
+.signal-toolbar > .app-title { font-size:22px; }
+.signal-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-left:auto; }
+.signal-refresh { min-height:32px; padding:5px 10px; font-size:12px; }
+.signal-actions :deep(.app-layout-switch) { gap:2px; padding:2px; }
+.signal-actions :deep(.app-layout-switch button) { min-height:30px; padding:4px 8px; font-size:12px; }
+.signal-navigation { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; }
+.signal-navigation .summary-card { display:inline-flex; align-items:baseline; gap:7px; min-height:34px; padding:6px 10px; }
+.signal-navigation .summary-card strong { display:inline; margin:0; font-size:15px; }
+.signal-group { display:flex; flex-direction:column; gap:8px; }
+.category-heading h2 { font-size:15px; }
+.signal-card-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:12px; }
+.signal-card-grid.has-four { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.metric-card-readout { display:flex; align-items:baseline; justify-content:space-between; gap:8px; margin-top:8px; }
+.metric-card-chart { margin-top:8px; }
+.metric-card-description { margin-top:8px; padding-top:8px; border-top:1px solid var(--ui-border); color:var(--ui-muted); font-size:12px; line-height:1.5; }
+@container app-content (max-width:90rem) { .signal-card-grid.has-four { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@container app-content (max-width:48rem) { .signal-content { padding:12px; gap:12px; } .signal-card-grid,.signal-card-grid.has-four { grid-template-columns:minmax(0,1fr); } .signal-navigation { width:100%; } .signal-actions { margin-left:0; } }
+@media(pointer:coarse) { .signal-refresh,.signal-navigation .summary-card,.signal-actions :deep(.app-layout-switch button) { min-height:40px; } }
 .signal-panel, .metric-card { min-width: 0; border: 1px solid var(--ui-border); background: var(--ui-panel); border-radius: 8px; }
 .summary-card { min-width: 0; border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-toolbar); }
 .summary-card span, .summary-card em { display: block; color: var(--ui-muted); font-size: 12px; font-style: normal; }
 .summary-card strong { display: block; margin-top: 6px; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ui-title); }
 .summary-card em { margin-top: 4px; }
 .category-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 16px; }
-.metric-card { padding: 18px; }
+.metric-card { padding: 12px; }
 .change-pill { flex-shrink: 0; border-width: 1px; border-radius: 4px; padding: 3px 6px; font-size: 12px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .empty-row { border: 1px solid var(--ui-border); border-radius: 6px; background: var(--ui-panel); padding: 32px 20px; text-align: center; color: var(--ui-muted); }
 
 .signal-compact-list { border-block:1px solid var(--ui-border); }
-.signal-compact-list button { display:grid; grid-template-columns:minmax(180px,1fr) minmax(100px,.6fr) 170px 140px; gap:18px; align-items:center; width:100%; padding:18px 12px; text-align:left; border-bottom:1px solid var(--ui-border); font-size:13px; }
+.signal-compact-list button { display:grid; grid-template-columns:minmax(180px,1fr) minmax(100px,.6fr) 170px 140px; gap:12px; align-items:center; width:100%; padding:10px 12px; text-align:left; border-bottom:1px solid var(--ui-border); font-size:13px; }
 .signal-compact-list button:hover,.signal-compact-list button[aria-expanded=true] { background:var(--ui-hover); }
 .signal-list-value { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
 .signal-compact-list time { color:var(--ui-muted); font-size:11px; text-align:right; }

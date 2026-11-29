@@ -13,13 +13,13 @@ router = FrontendContractRouter(frontend_contract_target="market", tags=["Market
 
 
 @router.get("/symbols", response_model=list[MarketSymbolSearchResponse])
-async def list_market_symbols(runtime=Depends(get_runtime_services)):
+async def list_market_symbols(runtime=Depends(get_runtime_services), wait: bool = False):
     items = list_market_search_items()
     workspace = runtime.require_api().chart_workspace
     if workspace is None:
         return items
     from app.services.market.symbol_catalog import get_market_symbol_source
-    for instrument in await workspace.market.symbols():
+    for instrument in await workspace.market.symbols(wait_for_refresh=wait):
         if instrument.market != "spot":
             continue
         pair = instrument.name

@@ -32,6 +32,33 @@ test('explicit repeating rules stay active and paused rules are preserved',optio
     const rows=(await api.getWorkbench()).alerts;return {repeat:rows.find(row=>row.id===repeat.id).enabled,paused:rows.find(row=>row.id===paused.id).enabled,pausedTrigger:rows.find(row=>row.id===paused.id).lastTriggeredAt,stored:await count('alerts')};`),
     {repeat:true,paused:false,pausedTrigger:null,stored:2})
 })
+
+test('research alerts retain perpetual identities while keeping legacy spot response keys',options,async()=>{
+  const result=await run(`
+    const requested=[];
+    window.fetch=async url=>{
+      const symbols=new URL(String(url),location.origin).searchParams.get('symbols').split(',');requested.push(...symbols);
+      return new Response(JSON.stringify(Object.fromEntries(symbols.map(symbol=>[symbol,{price:symbol==='BTC/USDT:PERPETUAL'?105:symbol==='BTCUSDT'?95:null}]))));
+    };
+    await api.createAlert({...rule(),name:'Spot',operator:'gt',configuration:{}});
+    await api.createAlert({...rule(),name:'Perpetual',symbol:'BTC/USDT:PERPETUAL',operator:'gt',configuration:{}});
+    const evaluated=await evaluateBrowserAlerts();const rows=(await api.getWorkbench()).alerts;
+    return {requested:requested.sort(),triggered:evaluated.triggeredCount,unavailable:evaluated.unavailableCount,
+      spot:rows.find(row=>row.name==='Spot').lastValue,perpetual:rows.find(row=>row.name==='Perpetual').lastValue};
+  `)
+  assert.deepEqual(result,{requested:['BTC/USDT:PERPETUAL','BTCUSDT'],triggered:1,unavailable:0,spot:95,perpetual:105})
+})
+test('one failed market source leaves its alerts pending while other prices still trigger',options,async()=>{
+  assert.deepEqual(await run(`
+    await api.createAlert({...rule(),operator:'gt'});
+    const waiting=await api.createAlert({...rule(),name:'Research',configuration:{once:false},operator:'gt'});
+    window.fetch=url=>String(url).includes('/quotes?')?quotes():Promise.resolve(new Response(JSON.stringify({detail:'Unavailable'}),{status:503}));
+    const evaluated=await evaluateBrowserAlerts(),rows=(await api.getWorkbench()).alerts;
+    return {triggered:evaluated.triggeredCount,evaluated:evaluated.evaluatedCount,unavailable:evaluated.unavailableCount,
+      pending:rows.length===1&&rows[0].id===waiting.id&&rows[0].lastValue==null};
+  `),{triggered:1,evaluated:1,unavailable:1,pending:true})
+})
+
 test('reactive form and chart objects can be persisted and edited in IndexedDB',options,async()=>{
   assert.deepEqual(await run(`const {reactive}=await import('/test/helpers/vuePage.ts');const body=reactive(rule());const alert=await api.createAlert(body);
     const saved=await api.updateAlert(alert.id,reactive({...rule(),threshold:110,expectedVersion:alert.version}));return {threshold:saved.threshold,configuration:saved.configuration};`),

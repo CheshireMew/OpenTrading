@@ -35,6 +35,7 @@ test('reconnecting the live feed repairs missing candles before releasing buffer
   globalThis.location = { protocol: 'http:', host: 'localhost' }
   t.after(() => { globalThis.WebSocket = originalSocket; globalThis.location = originalLocation })
   const { OpenTradingProvider } = load('provider', {
+    './marketStream': load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } }),
     './api': { chartApi: { bars: async query => {
       calls.push(query)
       return query.start === undefined ? { symbol: info, bars: [bar(1)] }

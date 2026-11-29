@@ -126,6 +126,7 @@ test('chart HTTP requests bound stalled responses and preserve caller cancellati
     '@/api/request': { ApiRequestError: Error }, '@/app/publicSite': { PUBLIC_SITE: false },
     './browserDocuments': { createBrowserDocuments: () => ({}) }, './browserPineRuns': {},
     './barRequests': loadSource(new URL('../src/modules/chartWorkspace/barRequests.ts', import.meta.url)),
+    './symbolRequests': loadSource(new URL('../src/modules/chartWorkspace/symbolRequests.ts', import.meta.url)),
   })
   let signal
   t.mock.method(globalThis, 'fetch', (_url, options) => new Promise((_resolve, reject) => {
@@ -149,6 +150,7 @@ test('chart HTTP errors retain status for localized recovery and preserve useful
     '@/api/request': { ApiRequestError: RequestError }, '@/app/publicSite': { PUBLIC_SITE: false },
     './browserDocuments': { createBrowserDocuments: () => ({}) }, './browserPineRuns': {},
     './barRequests': loadSource(new URL('../src/modules/chartWorkspace/barRequests.ts', import.meta.url)),
+    './symbolRequests': loadSource(new URL('../src/modules/chartWorkspace/symbolRequests.ts', import.meta.url)),
   })
   t.mock.method(globalThis, 'fetch', async () => new Response('<html>gateway timeout</html>', { status: 504 }))
   await assert.rejects(request('/bars'), error => error.status === 504)

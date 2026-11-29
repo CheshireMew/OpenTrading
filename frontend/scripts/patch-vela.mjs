@@ -1,4 +1,5 @@
-// Vela 0.7.6 strokes every plot segment separately. At fractional pixel
+// Keep OpenTrading's rendering and interaction corrections on Vela 0.7.6.
+// Vela strokes every plot segment separately. At fractional pixel
 // positions, translucent joins acquire repeating antialiasing seams. Stroke
 // each connected, same-color run once, preserving gaps and color changes.
 import fs from 'node:fs'
@@ -6,10 +7,67 @@ import crypto from 'node:crypto'
 
 const root = new URL('../node_modules/@luxalgo/vela/', import.meta.url)
 const meta = JSON.parse(fs.readFileSync(new URL('package.json', root), 'utf8'))
-if (meta.version !== '0.7.6') throw new Error('Revalidate Vela polyline correction before upgrading')
+if (meta.version !== '0.7.6') throw new Error('Revalidate OpenTrading Vela corrections before upgrading')
 
 const signature = '  drawPolyline(ctx, s, pane, coords, i0, i1, step, off = 0) {'
 const expected = '4a25c0179b6444967369c25acc7c0e00a5453b493ea25d763349d08cc7b067af'
+const candleSignature = 'var CANDLE_BODY_MIN_SPACING = 3;'
+const candleExpected = '5f9512c4853e610b3676e0fc21a1f3f04d979cfa22c963b79dfce2ea8e406f7a'
+const candleReplacement = `${candleSignature}
+var CANDLE_WICK_W = 1;
+var CANDLE_AGG_MAX_SPACING = 1;
+function wickWidth(spacing) {
+  return Math.min(CANDLE_WICK_W, spacing / 3);
+}
+function candleTier(spacing, dpr = 1) {
+  if (spacing < CANDLE_AGG_MAX_SPACING) return "aggregate";
+  if (spacing * dpr < CANDLE_BODY_MIN_SPACING) return "wick";
+  return "full";
+}
+function snapY(yCss, dpr) {
+  return Math.round(yCss * dpr) / dpr;
+}
+function candleGeometry(xCss, spacing, dpr, bodyScale = 1) {
+  // Reserve a device-pixel gap between bodies. Keep their centers aligned with
+  // thin wicks instead of rounding the body out over its neighboring candle.
+  const wickDev = Math.max(1, Math.floor(wickWidth(spacing) * dpr));
+  const wickLeftDev = Math.round(xCss * dpr - wickDev / 2);
+  const maximum = Math.max(wickDev, Math.floor(spacing * dpr) - 1);
+  let bodyDev = Math.max(wickDev, Math.min(maximum, Math.round(spacing * 0.7 * bodyScale * dpr)));
+  if ((bodyDev - wickDev) % 2 !== 0) bodyDev -= 1;
+  const sideDev = (bodyDev - wickDev) / 2;
+  return {
+    wickX: wickLeftDev / dpr,
+    wickW: wickDev / dpr,
+    bodyX: (wickLeftDev - sideDev) / dpr,
+    bodyW: bodyDev / dpr,
+    center: (wickLeftDev + wickDev / 2) / dpr
+  };
+}`
+const strokedWick = `        ctx.globalAlpha = this.candleStructureAlpha;
+        ctx.strokeStyle = wick;
+        ctx.lineWidth = g.wickW;
+        ctx.beginPath();
+        if (drawBody) {
+          ctx.moveTo(x, hY);
+          ctx.lineTo(x, top);
+          ctx.moveTo(x, top + bodyH);
+          ctx.lineTo(x, lY);
+        } else {
+          ctx.moveTo(x, hY);
+          ctx.lineTo(x, lY);
+        }
+        ctx.stroke();`
+const crispWick = `        ctx.globalAlpha = this.candleStructureAlpha;
+        ctx.fillStyle = wick;
+        // Rectangles have exact, square endpoints regardless of a preceding
+        // indicator's line-cap setting. Match the WebGL wick geometry.
+        if (drawBody) {
+          ctx.fillRect(g.wickX, hY, g.wickW, Math.max(0, top - hY));
+          ctx.fillRect(g.wickX, top + bodyH, g.wickW, Math.max(0, lY - (top + bodyH)));
+        } else {
+          ctx.fillRect(g.wickX, hY, g.wickW, Math.max(0, lY - hY));
+        }`
 const replacement = `${signature}
     // OpenTrading: connected same-color plots share one antialiased stroke.
     ctx.save();
@@ -181,6 +239,18 @@ const pickingBridge = `${pickingMarker}
             return out;
           }
         };
+      case "opentrading.measurementHover":
+        return {
+          at: (x, y) => {
+            const controller = this.userDrawings;
+            if (!controller || controller.activeTool || controller.measureMode || controller.eraserMode || controller.interaction.isPlacing() || controller.interaction.isDragging()) return null;
+            const proj = this.drawingProjector();
+            const paneId = proj.paneIdAtY(y);
+            const drawing = topDrawingAt(controller.drawings.filter((d) => d.paneId === paneId), x, y, proj, 0);
+            if (drawing?.type !== "datepricerange") return null;
+            return { id: drawing.id, price: drawing.priceLabel(), period: drawing.timeLabel(proj) };
+          }
+        };
 `
 
 // All application entry points must use the same correction. Validate every
@@ -191,6 +261,27 @@ for (const name of files) {
   const file = new URL('dist/' + name, root)
   const original = fs.readFileSync(file, 'utf8')
   let source = original
+  const candleStart = source.indexOf(candleSignature), candleEnd = source.indexOf('\nfunction aggregateCandleColumns', candleStart)
+  if (candleStart < 0 || candleEnd < 0) throw new Error(`Unexpected Vela candle geometry: ${name}`)
+  const geometry = source.slice(candleStart, candleEnd)
+  if (geometry !== candleReplacement) {
+    if (crypto.createHash('sha256').update(geometry).digest('hex') !== candleExpected) throw new Error(`Unexpected upstream Vela candle bytes: ${name}`)
+    source = source.slice(0, candleStart) + candleReplacement + source.slice(candleEnd)
+  }
+  // All four native price paths use the same physical-pixel detail thresholds.
+  source = source.replaceAll('candleTier(spacing)', 'candleTier(spacing, coords.dpr)')
+  if (!source.includes(crispWick)) {
+    if (!source.includes(strokedWick)) throw new Error(`Unexpected Vela candle wick: ${name}`)
+    source = source.replace(strokedWick, crispWick)
+  }
+  // Every Vela constructor registers its built-ins. Keep the app's extended
+  // MA/EMA descriptors when another chart is created in the same session.
+  const classicsBefore = '  for (const spec of classicSpecs) registerNativeIndicator(classicDescriptor(spec));'
+  const classicsAfter = '  for (const spec of classicSpecs) if (!getNativeIndicator(spec.type)) registerNativeIndicator(classicDescriptor(spec));'
+  if (!source.includes(classicsAfter)) {
+    if (!source.includes(classicsBefore)) throw new Error(`Unexpected Vela classic indicator registration: ${name}`)
+    source = source.replace(classicsBefore, classicsAfter)
+  }
   const warmBefore = '    if (cached && lastCached && cached.length >= n - 1 && this.inner.loadRange) return this.load(cfg);'
   const warmAfter = '    if (cached && lastCached && cached.length >= n - 1 && this.inner.loadRange) {\n      // OpenTrading: paint known history before refreshing its live tail.\n      onBatch(cached.slice(-n));\n      return this.load(cfg);\n    }'
   if (!source.includes(warmAfter)) {
@@ -223,6 +314,19 @@ for (const name of files) {
     const marker = '  readFeature(key) {\n    switch (key) {\n'
     if (!source.includes(marker)) throw new Error(`Unexpected Vela renderer feature bridge: ${name}`)
     source = source.replace(marker, marker + pickingBridge)
+  }
+  // Measurement appearance belongs to its saved style, just like a rectangle.
+  // The app supplies the delayed hover readout instead of a permanent canvas label.
+  for (const [before, after] of [
+    ['    const color = d.isUp() ? BULLISH : BEARISH;', '    const color = d.style.lineColor || (d.isUp() ? BULLISH : BEARISH);'],
+    ['    ctx.globalAlpha = 0.12 * ctx.globalAlpha;\n    ctx.fillStyle = color;\n    ctx.fillRect(x, y, w, h);', '    if (!d.style.fillColor) ctx.globalAlpha *= 0.12;\n    ctx.fillStyle = d.style.fillColor ?? color;\n    ctx.fillRect(x, y, w, h);'],
+    ['    const lines = d.measureLabel(proj);', '    if (d.type === "datepricerange") return;\n    const lines = d.measureLabel(proj);'],
+    ['swatch("Line color", BRUSH_ICON, (d) => d.style.lineColor', 'swatch(every((d) => d.type === "datepricerange") ? "Border color" : "Line color", BRUSH_ICON, (d) => d.style.lineColor'],
+    ['swatch("Fill", BUCKET_ICON, (d) => effectiveFillColor', 'swatch(every((d) => d.type === "datepricerange") ? "Fill color" : "Fill", BUCKET_ICON, (d) => effectiveFillColor'],
+  ]) {
+    if (source.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela measurement appearance: ${name}`)
+    source = source.replace(before, after)
   }
   // Migrate the first help hook, which ran after the dialog had captured stale inputs.
   source = source.replace(
@@ -278,5 +382,5 @@ for (const name of files) {
 }
 for (const { file, source, name } of updates) {
   fs.writeFileSync(file, source)
-  console.log('Applied Vela continuous-polyline correction:', name)
+  console.log('Applied OpenTrading Vela corrections:', name)
 }

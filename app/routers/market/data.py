@@ -7,6 +7,7 @@ from uuid import uuid4
 from fastapi import HTTPException, Query, Request, Response
 
 from app.contracts.dto.market_data import (
+    SignalLabIndicator,
     SignalLabInventoryResponse,
     SignalLabLiquidityResponse,
     SignalLabPriceResponse,
@@ -53,6 +54,12 @@ def _json(payload, *, request_id: str | None = None) -> Response:
 @router.get("/liquidity", response_model=SignalLabLiquidityResponse)
 async def signal_lab_liquidity(request: Request, days: Days = 365, change_days: ChangeDays = 30):
     data = await _run(request, lambda views: views.liquidity.liquidity(days=days, change_days=change_days))
+    return _json(data)
+
+
+@router.get("/liquidity/indicator", response_model=SignalLabIndicator)
+async def signal_lab_liquidity_indicator(request: Request, indicator_id: str, days: Days = 365):
+    data = await _run(request, lambda views: views.liquidity.indicator_history(indicator_id, days=days))
     return _json(data)
 
 

@@ -45,7 +45,7 @@ function asyncPage(kind, api, isIndexSymbol = () => false) {
   return { page, unmount: () => unmount() }
 }
 
-for (const kind of ['Compare', 'Dca']) for (const action of ['change', 'unmount']) test(`${kind} ignores responses after ${action}`, async () => {
+for (const kind of ['Compare', 'Dca']) for (const action of ['change', 'unmount']) test(`${kind} ${kind === 'Dca' && action === 'change' ? 'keeps the submitted calculation after editing inputs' : 'ignores responses after ' + action}`, async () => {
   const pending = deferred()
   let requestSignal
   const request = (_body, signal) => { requestSignal = signal; return pending.promise }
@@ -55,10 +55,15 @@ for (const kind of ['Compare', 'Dca']) for (const action of ['change', 'unmount'
   if (action === 'unmount') unmount()
   else if (kind === 'Compare') page.config.symbolA = 'SOL'
   else page.config.amount = 200
-  assert.equal(requestSignal.aborted, true)
+  const keepSubmitted = kind === 'Dca' && action === 'change'
+  assert.equal(requestSignal.aborted, !keepSubmitted)
   pending.resolve({ data_a: [{ close: 1 }], data_b: [{ close: 2 }], ratio_ohlc: [{ close: 0.5 }], history: [{ price: 1 }] })
   await running
-  assert.equal(kind === 'Compare' ? page.hasData.value : Boolean(page.result.value), false)
+  assert.equal(kind === 'Compare' ? page.hasData.value : Boolean(page.result.value), keepSubmitted)
+  if (keepSubmitted) {
+    assert.equal(page.resultContext.value.amount, 100)
+    assert.equal(page.config.amount, 200)
+  }
   assert.equal(page.loading.value, false)
   unmount()
 })

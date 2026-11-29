@@ -1,7 +1,7 @@
 import { computed, ref, shallowRef, watch, type Ref } from 'vue'
 import { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { type Vela, type OHLCV } from '@luxalgo/vela'
-import { CHART_FONT, chartPalette, chartTheme, WorkspaceRenderer } from './chartPresentation'
+import { applyChartAppearance, chartTheme, WorkspaceRenderer } from './chartPresentation'
 import { OpenTradingPineEngine } from './pineEngine'
 import { OpenTradingProvider, fromVela, velaSymbol, timeframes } from './provider'
 import { chartApi, type ChartSymbol, type PineRun } from './api'
@@ -18,6 +18,7 @@ import { installIndicatorHelp } from './indicatorHelp'
 import { registerWorkspaceDrawingDefaults } from './drawingDefaults'
 import { installCellTimeframe } from './cellTimeframes'
 import { installChartHistory } from './chartHistory'
+import { createWorkspaceComparisons } from './workspaceComparisons'
 
 const DIRECT_CHART_MOTION = { zoom: false, pan: false, autoscale: false } as const
 
@@ -43,6 +44,7 @@ export function createWorkspaceChart(deps: {
   const activeCell = ref('c1'), activeSymbolId = ref('binance:spot:BTCUSDT'), activeTimeframe = ref('60')
   const layout = ref('1'), historyDepth = ref(1000), snapshotRun = ref('')
   const replay = createWorkspaceReplay({ workspace, symbols, settled:async()=>{await Promise.all([...engines].map(engine=>engine.settled()))} })
+  const comparisons = createWorkspaceComparisons({ workspace, symbols, replayTime: () => replay.active.value ? replay.actualTime() : undefined, dirty: deps.dirty, onError: deps.onError })
   const historyByCell = ref<Record<string, { loaded: number; state: string }>>({})
   const feedStatus = ref('connecting'), feedError = ref('')
   const sync = ref<Record<string, boolean>>({ viewport: false, crosshair: true, symbol: false, timeframe: false })
@@ -96,10 +98,12 @@ export function createWorkspaceChart(deps: {
   }
   function pause() {
     paused = true; clearInterval(catalogTimer); catalogTimer = undefined
+    comparisons.setPaused(true)
     cancelPreload(); provider?.setPaused(true)
   }
   function resume() {
     paused = false; provider?.setPaused(false)
+    comparisons.setPaused(false)
     for (const history of cellHistories.values()) history.refresh()
     startCatalogRefresh()
   }
@@ -183,17 +187,9 @@ export function createWorkspaceChart(deps: {
     const chart = workspace.value
     if (!chart) return
     const appearances = preserveAppearance ? new Map(chart.cells().map(cell => [cell.id, cell.chart.renderer.getConfig()])) : undefined
-    const colors = chartPalette(deps.theme.value)
     chart.setTheme(chartTheme(deps.theme.value))
     for (const cell of chart.cells()) {
-      cell.chart.renderer.applyConfig({
-        layout: { background: colors.panel, textColor: colors.text, fontFamily: CHART_FONT, fontSize: 12 },
-        grid: { vertLines: { color: colors.grid }, horzLines: { color: colors.grid } },
-        priceScale: { borderColor: colors.border },
-        panes: { separatorColor: colors.borderStrong },
-        candles: { upColor: colors.positive, downColor: colors.negative, wickUpColor: colors.positive, wickDownColor: colors.negative, borderUpColor: colors.positive, borderDownColor: colors.negative },
-        bars: { upColor: colors.positive, downColor: colors.negative },
-      })
+      applyChartAppearance(cell.chart, deps.theme.value)
       const appearance = appearances?.get(cell.id)
       if (appearance) cell.chart.renderer.applyConfig(appearance)
     }
@@ -348,6 +344,7 @@ export function createWorkspaceChart(deps: {
   }
   const stopTheme = watch(deps.theme, () => applyChartTheme())
   function dispose() {
+    comparisons.dispose()
     cursor.dispose()
     replay.dispose()
     paper.dispose()
@@ -369,5 +366,5 @@ export function createWorkspaceChart(deps: {
   }
   return { workspace, symbols, activeCell, activeSymbolId, activeTimeframe, activeSymbol, backendPeriod,
     layout, historyDepth, historyText, feedText, feedError, sync, snapshotRun,
-    replay, paper, cursor, initializationFailed, selectSymbol, setPeriod, preloadPeriod, preloadSymbol, setLayout, setSync, returnLive, locateTrade, snapshot, restore, initialize, pause, resume, refreshCatalog, registerSymbols, dispose }
+    replay, paper, cursor, comparisons, initializationFailed, selectSymbol, setPeriod, preloadPeriod, preloadSymbol, setLayout, setSync, returnLive, locateTrade, snapshot, restore, initialize, pause, resume, refreshCatalog, registerSymbols, dispose }
 }

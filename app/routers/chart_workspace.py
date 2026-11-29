@@ -206,17 +206,19 @@ async def chart_stream(websocket:WebSocket):
             if message.get("type") == "subscribe":
                 from config import settings
                 if len(subscriptions)>=(8 if settings.PUBLIC_SITE else 32) and (key, tf) not in subscriptions:
+                    await websocket.send_json({"type":"status","symbol":key,"timeframe":tf,"status":"error",
+                        "error":"当前页面的实时图表已达上限，请关闭不用的图表", "generation":message.get("generation",0)})
                     continue
                 try:
                     info = await service.market.resolve(key)
                     if tf not in info.timeframes:
                         raise ValueError("该品种不支持此周期")
-                    previous = subscriptions.get((key,tf))
+                    previous = subscriptions.pop((key,tf), None)
                     if previous:
                         service.market.unsubscribe(key,tf,previous)
                     listener = Subscriber(message.get("generation",0))
-                    subscriptions[(key,tf)] = listener
                     service.market.subscribe(key,tf,listener)
+                    subscriptions[(key,tf)] = listener
                 except ValueError as exc:
                     await websocket.send_json({"type":"status","symbol":key,"timeframe":tf,"status":"error","error":str(exc),"generation":message.get("generation",0)})
             elif message.get("type") == "unsubscribe":

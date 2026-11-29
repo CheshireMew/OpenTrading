@@ -46,8 +46,8 @@ const MARKET_API_TIMEOUT_MS = {
 } as const
 
 export const marketCatalogApi = {
-  getSymbols(): Promise<MarketSymbolSearchResponse[]> {
-    return apiGet('list_market_symbols')
+  getSymbols(waitForRefresh = false): Promise<MarketSymbolSearchResponse[]> {
+    return apiGet('list_market_symbols', { query: { wait: waitForRefresh }, ...(waitForRefresh ? { timeout: 90000 } : {}) })
   },
 }
 

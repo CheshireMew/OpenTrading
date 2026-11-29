@@ -7,7 +7,7 @@ export interface HalvingPageSnapshot {
 
 export const createDefaultHalvingSnapshot = (): HalvingPageSnapshot => ({
   showPhases: true,
-  scaleType: 'logarithmic',
+  scaleType: 'linear',
 })
 
 export const normalizeHalvingSnapshot = (

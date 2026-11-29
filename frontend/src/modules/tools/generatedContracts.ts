@@ -51,7 +51,10 @@ export interface PairCompareToolResponse {
   data_b: Array<ToolCandlestickPointResponse>
   ratio_ohlc: Array<ToolCandlestickPointResponse>
   ratio_symbol: string
-  ratio_price_basis: "close"
+  ratio_price_basis?: "exchange_pair" | "inverse_exchange_pair" | "sampled_open_close"
+  ratio_source_symbol?: string | null
+  ratio_source_exchange?: string | null
+  ratio_sample_timeframe?: string | null
   timeframe?: string | null
   relative_strength?: number | null
   statistics: PairCompareStatisticsResponse

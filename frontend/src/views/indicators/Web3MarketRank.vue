@@ -182,9 +182,6 @@
       :detail-error="web3DetailError"
       :dynamic="web3Dynamic"
       :audit="web3Audit"
-      :chart-data="web3ChartData"
-      :volume-data="web3VolumeData"
-      :chart-colors="web3ChartColors"
       :format-score="formatScore"
       :format-price="formatPrice"
       :format-signed="formatPercent"
@@ -239,9 +236,6 @@ const {
   web3DetailError,
   web3KlineInterval,
   web3KlineIntervals,
-  web3ChartData,
-  web3VolumeData,
-  web3ChartColors,
   web3Sort,
   fetchWeb3HeatRank,
   toggleWeb3Sort,

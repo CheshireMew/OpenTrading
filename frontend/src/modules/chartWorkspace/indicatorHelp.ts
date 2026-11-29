@@ -1,4 +1,5 @@
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
+import './nativeChart.css'
 import { cw } from './locale'
 import { configureMovingAverageSettings, type IndicatorSettingsDetail } from './movingAverageSettings'
 

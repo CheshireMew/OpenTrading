@@ -217,6 +217,11 @@ async def test_cold_chart_page_fetches_confirmed_and_forming_candles_together_th
         requests.clear()
         warm = await market.bars(symbol.id, '1m', 200, end=now)
         assert warm == first
+        assert requests == []
+        from types import SimpleNamespace
+        clock = module.time.monotonic
+        monkeypatch.setattr(module, 'time', SimpleNamespace(time=lambda: now / 1000, monotonic=lambda: clock() + 3))
+        await market.bars(symbol.id, '1m', 200, end=now)
         assert requests == [(1, source[-1][0], now)]
     finally:
         await market.close()

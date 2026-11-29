@@ -259,6 +259,21 @@ export interface SignalLabLiquidityResponse {
   [key: string]: unknown
 }
 
+export interface SignalLabIndicator {
+  indicator_id: string
+  name: string
+  group_label: string
+  group_description: string
+  unit: string
+  current_value: number | null
+  last_updated: string | null
+  data_lag_days: number | null
+  is_stale: boolean
+  is_scored: boolean
+  description: string
+  history: Array<SignalLabPoint>
+}
+
 export interface SignalLabInventoryResponse {
   schema_version: "signal-lab.database.v1"
   counts: { [key: string]: number }
@@ -696,21 +711,6 @@ export interface SignalLabDownload {
   download_url?: string | null
 }
 
-export interface SignalLabIndicator {
-  indicator_id: string
-  name: string
-  group_label: string
-  group_description: string
-  unit: string
-  current_value: number | null
-  last_updated: string | null
-  data_lag_days: number | null
-  is_stale: boolean
-  is_scored: boolean
-  description: string
-  history: Array<SignalLabPoint>
-}
-
 export interface SignalLabMacroItem {
   indicator_id: string
   name: string
@@ -891,6 +891,15 @@ export interface GetRealtimeAnalysisQueryParams {
   symbol: string
   timeframe?: string | null
   limit?: number | null
+}
+
+export interface ListMarketSymbolsQueryParams {
+  wait?: boolean
+}
+
+export interface SignalLabLiquidityIndicatorQueryParams {
+  indicator_id: string
+  days?: number
 }
 
 export interface SignalLabLiquidityQueryParams {

@@ -44,7 +44,7 @@ const { chartContainer, renderChart, navigation } = useEcharts(() => {
       { name: t('observation.drawdownChart'), type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: drawdowns.map(row => Number(row.value.toFixed(4))), showSymbol: false, sampling: 'lttb', lineStyle: { width: 1.5, color: colors.negative }, itemStyle: { color: colors.negative }, areaStyle: { color: colors.negative, opacity: .12 }, tooltip: { valueFormatter: (value: number) => `${Number(value).toFixed(2)}%` } },
     ],
   }
-})
+}, { dataKey: () => props.range })
 let sizeObserver: ResizeObserver | undefined
 let resizeFrame = 0
 onMounted(() => {

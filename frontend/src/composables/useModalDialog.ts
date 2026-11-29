@@ -64,6 +64,10 @@ export const useModalDialog = (
   const handleKeydown = (event: KeyboardEvent) => {
     if (!active || !isTopmost()) return
     if (event.key === 'Escape') {
+      // A nested popover handles Escape before the surrounding dialog closes.
+      const popover = event.target instanceof Element
+        ? event.target.closest('[popover]:popover-open, .vela-menu[data-state="open"], .vela-dialog') : null
+      if (popover && dialogRef.value?.contains(popover)) return
       event.preventDefault()
       event.stopImmediatePropagation()
       close()

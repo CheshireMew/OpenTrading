@@ -34,21 +34,24 @@ from app.services.chart_workspace_market import ChartWorkspaceMarket
 from config.settings import AppSettings
 
 
-def test_daily_compare_reads_native_closed_candles_without_five_minute_fanout():
+def test_daily_compare_keeps_native_price_candles_and_reuses_minute_sampling_for_ratio():
     calls = []
     def history(symbol, timeframe, start, end):
         calls.append((symbol, timeframe, start, end))
-        assert timeframe == "1d"
-        rows = [[int((start + timedelta(days=index)).timestamp() * 1000), 100, 102, 99, 101, 10]
-                for index in range((end - start).days)]
+        assert timeframe in {"1d", "1m"}
+        count = (end + timedelta(milliseconds=1) - start).days
+        offsets = (0,) if timeframe == "1d" else (0, 1439)
+        rows = [[int((start + timedelta(days=index, minutes=minute)).timestamp() * 1000), 100, 102, 99, 101, 10]
+                for index in range(count) for minute in offsets]
         return OhlcvRangeResult(rows, [])
-    service = PairCompareService(SimpleNamespace(load_ohlcv_range=history), object())
+    routing = SimpleNamespace(gateway_for_symbol=lambda _: SimpleNamespace(has_spot_pair=lambda _: False))
+    service = PairCompareService(SimpleNamespace(load_ohlcv_range=history, symbol_routing=routing), object())
     result = service.compare_pairs("BTC", "ETH", days=90, timeframe="1d")
     assert "error" not in result
-    assert len(calls) == 2
+    assert [call[1] for call in calls] == ["1d", "1d", "1m", "1m"]
     assert len(result["data_a"]) == len(result["data_b"]) == 90
     assert result["statistics"]["aligned_points"] == 90
-    assert int(calls[0][3].timestamp() * 1000) % 86_400_000 == 0
+    assert (int(calls[0][3].timestamp() * 1000) + 1) % 86_400_000 == 0
 
 
 @pytest.mark.parametrize("timeframe,expected", [("1w", ("2024-01-29", "2024-02-05")),

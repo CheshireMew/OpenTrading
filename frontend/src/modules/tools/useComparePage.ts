@@ -1,52 +1,30 @@
-import { DARK_PALETTE } from '@/theme/palette.mjs'
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref, watch, type WatchStopHandle } from 'vue'
 
 import { createPersistentPageSnapshot, PAGE_SNAPSHOT_KEYS } from '@/composables/pageSnapshot'
 import { ensureSymbolCatalogLoaded, isIndexSymbol } from '@/modules/market'
 import type { CandlestickData } from '@/modules/market/contracts'
 import type { MarketSymbolSearchResponse } from '@/modules/market/contracts'
-import { useTheme } from '@/composables/useTheme'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useRequestError } from '@/composables/useRequestError'
 import { toolsApi } from './api'
 import { buildCompareSnapshot, createDefaultCompareSnapshot, createEmptyCompareSnapshot, normalizeCompareSnapshot } from './pageSnapshots'
 
-interface SyncableChart {
-  timeScale: () => {
-    getVisibleLogicalRange: () => { from: number; to: number } | null
-    setVisibleLogicalRange: (range: unknown) => void
-    subscribeVisibleLogicalRangeChange: (handler: (range: unknown) => void) => void
-    unsubscribeVisibleLogicalRangeChange: (handler: (range: unknown) => void) => void
-  }
-}
-
 interface ChartComponentRef {
-  chart?: SyncableChart | null
-  isVisible?: () => boolean
-  isResizing?: () => boolean
-  setVisibleLogicalRange?: (range: { from: number; to: number }) => void
+  isVisible: () => boolean
+  isResizing: () => boolean
+  isReady: () => boolean
+  setVisibleRange: (range: { from: number; to: number }) => void
+  getVisibleRange: () => { from: number; to: number } | null
 }
 
 export function useComparePage() {
-  const { theme } = useTheme()
   const { t } = useI18n()
   const route = useRoute()
   const pageSnapshot = createPersistentPageSnapshot(PAGE_SNAPSHOT_KEYS.compare, normalizeCompareSnapshot, createEmptyCompareSnapshot())
   const restoredSnapshot = pageSnapshot.initial
   let snapshotStop: WatchStopHandle | null = null
   let disposed = false
-
-  const chartColors = computed(() => {
-    const isDark = theme.value === 'dark'
-    return {
-      bg: isDark ? DARK_PALETTE.canvas : '#ffffff',
-      grid: isDark ? DARK_PALETTE.grid : '#e5e7eb',
-      text: isDark ? DARK_PALETTE.muted : '#4b5563',
-      upColor: '#3b82f6',
-      downColor: '#1d4ed8',
-    }
-  })
 
   const config = reactive(createEmptyCompareSnapshot().config)
 
@@ -61,58 +39,49 @@ export function useComparePage() {
   const chartARef = ref<ChartComponentRef | null>(null)
   const chartBRef = ref<ChartComponentRef | null>(null)
   const chartRatioRef = ref<ChartComponentRef | null>(null)
-  const syncUnsubscribers = ref<Array<() => void>>([])
   const resultSymbols = reactive({ symbolA: '', symbolB: '' })
   const statistics = ref<Awaited<ReturnType<typeof toolsApi.comparePairs>>['statistics'] | null>(null)
+  const ratioSource = ref<Pick<Awaited<ReturnType<typeof toolsApi.comparePairs>>, 'ratio_price_basis' | 'ratio_source_symbol' | 'ratio_source_exchange' | 'ratio_sample_timeframe'> | null>(null)
   const hasData = computed(() => dataA.value.length > 0 && dataB.value.length > 0 && dataRatio.value.length > 0)
   let inputVersion = 0, requestVersion = 0
+  let initialRangeFrame = 0
   let requestController: AbortController | undefined
   watch(config, () => {
     inputVersion++
     if (requestController) { requestController.abort(); requestController = undefined; loading.value = false }
     dataA.value = []; dataB.value = []; dataRatio.value = []; statistics.value = null
+    ratioSource.value = null
     resultSymbols.symbolA = ''; resultSymbols.symbolB = ''
   }, { deep: true, flush: 'sync' })
 
-  const syncCharts = () => {
-    syncUnsubscribers.value.forEach((fn) => fn())
-    syncUnsubscribers.value = []
-
-    const chartA = chartARef.value?.chart
-    const chartB = chartBRef.value?.chart
-    const chartRatio = chartRatioRef.value?.chart
-    if (!chartA || !chartB || !chartRatio) {
-      return
-    }
-
-    const charts = [chartA, chartB, chartRatio]
-    const refs = [chartARef, chartBRef, chartRatioRef]
-    const initialRange = { from: -0.5, to: Math.max(0.5, dataRatio.value.length - 0.5) }
-    refs.forEach(chartRef => chartRef.value?.setVisibleLogicalRange?.(initialRange))
-    let synchronizing = false
-    charts.forEach((sourceChart, index) => {
-      const handler = (range: unknown) => {
-        const next = range as { from: number; to: number } | null
-        if (!next || synchronizing || !refs[index]?.value?.isVisible?.() || refs[index]?.value?.isResizing?.()
-          || !Number.isFinite(next.from) || !Number.isFinite(next.to) || next.to <= next.from) return
-        synchronizing = true
-        try {
-          charts.forEach((targetChart, targetIndex) => {
-            const current = targetChart.timeScale().getVisibleLogicalRange()
-            if (targetChart !== sourceChart && (!current
-              || Math.abs(current.from - next.from) > 0.00001 || Math.abs(current.to - next.to) > 0.00001)) {
-              refs[targetIndex]?.value?.setVisibleLogicalRange?.(next)
-            }
-          })
-        } finally { synchronizing = false }
-      }
-      sourceChart.timeScale().subscribeVisibleLogicalRangeChange(handler)
-      syncUnsubscribers.value.push(() => {
-        try {
-          sourceChart.timeScale().unsubscribeVisibleLogicalRangeChange(handler)
-        } catch {}
+  const chartRefs = [chartARef, chartBRef, chartRatioRef]
+  let synchronizing = false
+  const syncRange = (source: string, next: { from: number; to: number }) => {
+    const index = ['a', 'b', 'ratio'].indexOf(source)
+    if (initialRangeFrame || synchronizing || !chartRefs[index]?.value?.isVisible()
+      || chartRefs[index]?.value?.isResizing() || !Number.isFinite(next.from) || !Number.isFinite(next.to) || next.to <= next.from) return
+    synchronizing = true
+    try {
+      chartRefs.forEach((target, targetIndex) => {
+        if (targetIndex === index || !target.value) return
+        const current = target.value.getVisibleRange()
+        if (!current || Math.abs(current.from - next.from) > 1 || Math.abs(current.to - next.to) > 1) target.value.setVisibleRange(next)
       })
-    })
+    } finally { synchronizing = false }
+  }
+  const syncCharts = () => {
+    if (!hasData.value || chartRefs.some(target => !target.value?.isReady())) return
+    if (initialRangeFrame) cancelAnimationFrame(initialRangeFrame)
+    const rows = dataRatio.value, first = rows[0]!.time * 1000, last = rows[rows.length - 1]!.time * 1000
+    const step = rows.length > 1 ? last - rows[rows.length - 2]!.time * 1000 : 86400000
+    const range = { from: first - step / 2, to: last + step / 2 }
+    const initialize = () => {
+      if (disposed || !hasData.value) { initialRangeFrame = 0; return }
+      if (chartRefs.some(target => target.value?.isResizing())) { initialRangeFrame = requestAnimationFrame(initialize); return }
+      chartRefs.forEach(target => target.value?.setVisibleRange(range))
+      initialRangeFrame = 0
+    }
+    initialRangeFrame = requestAnimationFrame(initialize)
   }
 
   const fetchComparisonData = async () => {
@@ -153,6 +122,8 @@ export function useComparePage() {
       resultSymbols.symbolA = payload.symbol_a
       resultSymbols.symbolB = payload.symbol_b
       statistics.value = response.statistics
+      ratioSource.value = { ratio_price_basis: response.ratio_price_basis, ratio_source_symbol: response.ratio_source_symbol,
+        ratio_source_exchange: response.ratio_source_exchange, ratio_sample_timeframe: response.ratio_sample_timeframe }
       nextTick(() => {
         if (current()) syncCharts()
       })
@@ -168,7 +139,7 @@ export function useComparePage() {
     if (item.asset_class === 'index') config.timeframe = '1d'
   }
 
-  const symbolLabel = (symbol: string) => isIndexSymbol(symbol) ? symbol : `${symbol}/USDT`
+  const symbolLabel = (symbol: string) => isIndexSymbol(symbol) || symbol.includes('/') || symbol.includes(':') ? symbol : `${symbol}/USDT`
 
   const applyRouteInputs = () => {
     const previous = JSON.stringify(config)
@@ -222,11 +193,10 @@ export function useComparePage() {
 
   onBeforeUnmount(() => {
     disposed = true
+    if (initialRangeFrame) cancelAnimationFrame(initialRangeFrame)
     requestController?.abort()
     snapshotStop?.()
     snapshotStop = null
-    syncUnsubscribers.value.forEach((fn) => fn())
-    syncUnsubscribers.value = []
   })
 
   const canCompare = computed(() => (
@@ -240,7 +210,6 @@ export function useComparePage() {
   ))
 
   return {
-    chartColors,
     config,
     loading,
     initialized,
@@ -254,9 +223,12 @@ export function useComparePage() {
     dataB,
     dataRatio,
     statistics,
+    ratioSource,
     chartARef,
     chartBRef,
     chartRatioRef,
+    syncCharts,
+    syncRange,
     fetchComparisonData,
     handleSymbolSelect,
     symbolLabel,

@@ -105,6 +105,7 @@ const routeTemplates = {
   search_chart_symbols: "/chart-workspace/symbols/search",
   signal_lab_inventory: "/signal-lab/database",
   signal_lab_liquidity: "/signal-lab/liquidity",
+  signal_lab_liquidity_indicator: "/signal-lab/liquidity/indicator",
   signal_lab_price_download: "/signal-lab/prices/download",
   signal_lab_price_history: "/signal-lab/prices/history",
   update_llm_config: "/llm-config",
@@ -235,6 +236,7 @@ const endpointQueryContracts = {
   search_chart_symbols: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   signal_lab_inventory: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   signal_lab_liquidity: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  signal_lab_liquidity_indicator: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   signal_lab_price_download: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   signal_lab_price_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_llm_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -333,6 +335,7 @@ export type ApiRouteResponseMap = {
   search_chart_symbols: Array<ChartWorkspaceTypes.ChartSymbol>
   signal_lab_inventory: MarketTypes.SignalLabInventoryResponse
   signal_lab_liquidity: MarketTypes.SignalLabLiquidityResponse
+  signal_lab_liquidity_indicator: MarketTypes.SignalLabIndicator
   signal_lab_price_download: unknown
   signal_lab_price_history: MarketTypes.SignalLabPriceResponse
   update_llm_config: ConfigTypes.LlmProviderConfigResponse
@@ -431,6 +434,7 @@ export type ApiRouteBodyMap = {
   search_chart_symbols: never
   signal_lab_inventory: never
   signal_lab_liquidity: never
+  signal_lab_liquidity_indicator: never
   signal_lab_price_download: never
   signal_lab_price_history: never
   update_llm_config: ConfigTypes.LlmProviderConfigUpdateRequest
@@ -529,6 +533,7 @@ export type ApiRoutePathMap = {
   search_chart_symbols: never
   signal_lab_inventory: never
   signal_lab_liquidity: never
+  signal_lab_liquidity_indicator: never
   signal_lab_price_download: never
   signal_lab_price_history: never
   update_llm_config: never
@@ -612,7 +617,7 @@ export type ApiRouteQueryMap = {
   list_market_indexes: never
   list_market_screener_runs: ResearchTypes.ListMarketScreenerRunsQueryParams
   list_market_screeners: ResearchTypes.ListMarketScreenersQueryParams
-  list_market_symbols: never
+  list_market_symbols: MarketTypes.ListMarketSymbolsQueryParams
   list_research_events: ResearchTypes.ListResearchEventsQueryParams
   list_research_notes: ResearchTypes.ListResearchNotesQueryParams
   list_trade_signals: ResearchTypes.ListTradeSignalsQueryParams
@@ -627,6 +632,7 @@ export type ApiRouteQueryMap = {
   search_chart_symbols: ChartWorkspaceTypes.SearchChartSymbolsQueryParams
   signal_lab_inventory: never
   signal_lab_liquidity: MarketTypes.SignalLabLiquidityQueryParams
+  signal_lab_liquidity_indicator: MarketTypes.SignalLabLiquidityIndicatorQueryParams
   signal_lab_price_download: MarketTypes.SignalLabPriceDownloadQueryParams
   signal_lab_price_history: MarketTypes.SignalLabPriceHistoryQueryParams
   update_llm_config: never

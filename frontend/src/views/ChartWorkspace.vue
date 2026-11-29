@@ -2,6 +2,7 @@
   <section @keydown.esc="indicatorsOpen = false" class="chart-workspace" :class="{ 'cw-dark':theme==='dark' }">
     <header class="cw-header">
       <button class="cw-symbol" aria-haspopup="dialog" :aria-expanded="searchOpen && searchMode==='chart'" @click="searchOpen=true;searchMode='chart'">{{ activeSymbol ? symbolName(activeSymbol) : cw('selectSymbol') }} <small>{{ cw(marketLabelKey(activeSymbol?.market)) }}</small><MagnifyingGlassIcon class="cw-icon" aria-hidden="true" /></button>
+      <WorkspaceComparisons :controller="chart.comparisons" :active-cell="activeCell" :disabled="!workspace" @add="searchMode='comparison';searchOpen=true" />
       <div class="cw-periods"><button v-for="tf in availablePeriods" :key="tf.value" :class="{active:activeTimeframe===tf.value}" :aria-pressed="activeTimeframe===tf.value" @pointerenter="chart.preloadPeriod(tf.value)" @focus="chart.preloadPeriod(tf.value)" @click="setPeriod(tf.value)">{{ tf.label }}</button></div>
       <button ref="indicatorTrigger" :aria-expanded="indicatorsOpen" @click="indicatorsOpen=!indicatorsOpen"><AdjustmentsHorizontalIcon class="cw-icon" aria-hidden="true" /> {{ cw('indicators') }}</button>
       <button type="button" :aria-expanded="alertsController.open.value" @click="alertsController.show()"><BellIcon class="cw-icon" aria-hidden="true" /> {{ cw('priceAlerts') }}</button>
@@ -48,7 +49,7 @@
     <WorkspacePriceAlerts :controller="alertsController" />
     <WorkspacePriceAlertLines :controller="alertsController" />
     <div v-if="capabilitiesOpen" class="cw-modal-backdrop" @click.self="capabilitiesOpen=false"><section ref="capabilitiesDialogRef" tabindex="-1" class="cw-search cw-capabilities" role="dialog" aria-modal="true" :aria-label="cw('pineCompatibility')"><header><strong>Pine v5/v6 · PineTS {{ capabilities?.version }}</strong><button @click="capabilitiesOpen=false">{{ cw('close') }}</button></header><div><h3>{{ cw('supported') }}</h3><p v-for="item in capabilities?.supported" :key="item">{{ messageText(item) }}</p><h3>{{ cw('limited') }}</h3><p v-for="item in capabilities?.limited" :key="item">{{ messageText(item) }}</p><h3>{{ cw('unsupported') }}</h3><p v-for="item in capabilities?.unsupported" :key="item">{{ messageText(item) }}</p><p>{{ cw('analysisOnly') }}</p></div></section></div>
-    <WorkspaceSymbolPicker v-model="searchOpen" :symbols="symbols" :title="searchMode === 'watchlist' ? 'addWatch' : 'switchSymbol'" @select="pickSearch" @discovered="chart.registerSymbols" @preload="searchMode==='chart' && chart.preloadSymbol($event)" />
+    <WorkspaceSymbolPicker v-model="searchOpen" :symbols="symbols" :title="searchMode === 'watchlist' ? 'addWatch' : searchMode === 'comparison' ? 'addComparison' : 'switchSymbol'" @select="pickSearch" @discovered="chart.registerSymbols" @preload="searchMode==='chart' && chart.preloadSymbol($event)" />
   </section>
 </template>
 
@@ -58,6 +59,7 @@ import { useRequestError } from '@/composables/useRequestError'
 import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { MagnifyingGlassIcon, AdjustmentsHorizontalIcon, ChevronDownIcon, BellIcon } from '@heroicons/vue/24/outline'
 import { useI18n } from 'vue-i18n'
+import { useRoute } from 'vue-router'
 import { useModalDialog } from '@/composables/useModalDialog'
 import { useTheme } from '@/composables/useTheme'
 import WorkspaceWatchlist from '@/components/chartWorkspace/WorkspaceWatchlist.vue'
@@ -67,9 +69,11 @@ import WorkspacePriceAlertLines from '@/components/chartWorkspace/WorkspacePrice
 import WorkspaceNamePrompt from '@/components/chartWorkspace/WorkspaceNamePrompt.vue'
 import AppConfirmDialog from '@/components/AppConfirmDialog.vue'
 import WorkspaceSymbolPicker from '@/components/chartWorkspace/WorkspaceSymbolPicker.vue'
+import WorkspaceComparisons from '@/components/chartWorkspace/WorkspaceComparisons.vue'
 import StrategyTester from '@/components/chartWorkspace/StrategyTester.vue'
 import { chartApi, type PineCapabilities } from '@/modules/chartWorkspace/api'
 import { workspacePeriodOptions } from '@/modules/chartWorkspace/cellTimeframes'
+import { timeframes } from '@/modules/chartWorkspace/provider'
 import { marketLabelKey } from '@/modules/chartWorkspace/symbolSearch'
 import { cw, messageText, formatDate, formatNumber, symbolName, symbolUnit } from '@/modules/chartWorkspace/locale'
 import { createWorkspaceChart } from '@/modules/chartWorkspace/workspaceChart'
@@ -122,11 +126,12 @@ watch(scriptId, () => { pineError.value = null })
 watch(watchlistId, () => { layoutsController.dirty(); void nextTick(() => workspace.value?.resize()) })
 const capabilities = ref<PineCapabilities>(), capabilitiesOpen = ref(false)
 async function showCapabilities() { try { capabilities.value = await chartApi.capabilities(); capabilitiesOpen.value = true } catch (cause) { fail(cause) } }
-const searchOpen = ref(false), searchMode = ref<'chart' | 'watchlist'>('chart')
+const searchOpen = ref(false), searchMode = ref<'chart' | 'watchlist' | 'comparison'>('chart')
 watch(searchOpen, open => { if (open) void chart.refreshCatalog().catch(fail) })
 function pickSearch(id: string) {
   if (searchMode.value === 'watchlist' && !watchSymbols.value.includes(id)) void persistWatch([...watchSymbols.value, id])
   else if (searchMode.value === 'chart') selectSymbol(id)
+  else if (searchMode.value === 'comparison') chart.comparisons.add(id)
 }
 const { dialogRef: capabilitiesDialogRef } = useModalDialog(capabilitiesOpen, () => { capabilitiesOpen.value = false })
 const availablePeriods = computed(() => workspacePeriodOptions(activeSymbol.value))
@@ -137,6 +142,21 @@ async function editIndicatorScript(id: string) { scriptId.value = id; await open
 function toggleFavorite(type: string) { favoriteIndicators.value = favoriteIndicators.value.includes(type) ? favoriteIndicators.value.filter(value => value !== type) : [...favoriteIndicators.value, type]; layoutsController.dirty() }
 function addNative(type: string) { try { workspace.value?.context().addNativeIndicator(type); indicatorsOpen.value = false } catch (cause) { fail(cause) } }
 let disposed = false, initializing = false, routeActive = true
+const route = useRoute()
+let routeSelection = ''
+async function applyRouteSelection() {
+  if (disposed || !routeActive || loading.value || !workspace.value || route.name !== 'Dashboard') return
+  const symbol = typeof route.query.symbol === 'string' ? route.query.symbol : ''
+  const period = typeof route.query.timeframe === 'string' ? route.query.timeframe : ''
+  const selection = JSON.stringify([symbol, period])
+  if (!symbol || selection === routeSelection) return
+  routeSelection = selection
+  await selectSymbol(symbol)
+  if (disposed || !routeActive || selection !== routeSelection || activeSymbolId.value !== symbol) return
+  const option = availablePeriods.value.find(item => timeframes[item.value] === period)
+  if (option) await setPeriod(option.value)
+}
+watch(() => [route.name, route.query.symbol, route.query.timeframe, loading.value], () => { void applyRouteSelection().catch(fail) })
 function syncActivity() {
   if (routeActive && document.visibilityState !== 'hidden') {
     chart.resume(); listsController.resume(); alertsController.resume()
@@ -167,9 +187,11 @@ onActivated(async () => {
   routeActive = true
   workspace.value?.resize()
   syncActivity()
+  void applyRouteSelection().catch(fail)
 })
 onDeactivated(() => {
   routeActive = false
+  routeSelection = ''
   syncActivity()
   void layoutsController.saveNow()
 })
@@ -182,8 +204,10 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
+.cw-chart-attribution:hover,.cw-chart-attribution:focus-visible{text-decoration:underline!important}
 .cw-capabilities>div{padding:0 18px 18px;overflow:auto;line-height:1.6}.cw-capabilities h3{font-size:13px;margin:15px 0 7px}.cw-capabilities p{margin:5px 0;color:var(--cw-muted)}
 .cw-no-drawing-sync{display:none!important}
+.cw-measure-tooltip{position:absolute;z-index:21;pointer-events:none;max-width:calc(100% - 8px);padding:5px 8px;border:1px solid var(--vela-border);border-radius:4px;background:var(--vela-bg);color:var(--vela-fg-muted);font:12px/1.5 var(--vela-font,Arial,sans-serif);white-space:pre-wrap;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.cw-measure-tooltip[hidden]{display:none}
 .chart-workspace{--cw-bg:var(--ui-panel);--cw-panel:var(--ui-toolbar);--cw-border:var(--ui-border);--cw-text:var(--ui-text);--cw-muted:var(--ui-muted);--cw-hover:var(--ui-hover);--cw-accent:var(--ui-accent);display:flex;flex-direction:column;height:100%;min-height:400px;background:var(--cw-bg);color:var(--cw-text);font-family:inherit;font-size:13px;overflow:hidden}.chart-workspace.cw-dark{--cw-bg:var(--ui-panel);--cw-panel:var(--ui-toolbar);--cw-border:var(--ui-border);--cw-text:var(--ui-text);--cw-muted:var(--ui-muted);--cw-hover:var(--ui-hover);--cw-accent:var(--ui-accent)}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(button,select,input){font:inherit;color:inherit;background:transparent;border:1px solid transparent;border-radius:4px;min-height:28px}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) button{padding:3px 7px;font-weight:600;cursor:pointer;white-space:nowrap}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) button:hover{background:var(--cw-hover)}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) button:disabled{opacity:.45;cursor:default}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(input,select){border-color:var(--cw-border);padding:4px 7px;background:var(--cw-panel);max-width:100%}.chart-workspace input[type=checkbox]{min-height:0}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) button.active{color:var(--cw-accent);background:var(--cw-hover)}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(button,select,input):focus-visible{outline:2px solid var(--cw-accent);outline-offset:1px}.cw-header{height:48px;min-height:48px;display:flex;align-items:center;gap:5px;padding:0 10px;border-bottom:1px solid var(--cw-border);background:var(--cw-panel);z-index:4}.cw-symbol{font-weight:600!important;font-size:14px!important}.cw-symbol small{font-weight:500;color:var(--cw-muted);font-size:11px}.cw-periods{display:flex;border-left:1px solid var(--cw-border);border-right:1px solid var(--cw-border);padding:0 5px}.cw-spacer{flex:1}.cw-body{display:flex;flex:1;min-height:0;position:relative}.cw-center{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}.cw-chart-region{position:relative;display:flex;flex:1;min-height:100px;min-width:0;overflow:hidden}.cw-chart{min-height:100px;flex:1;position:relative;overflow:hidden}.cw-search>header,.cw-indicator-picker>header{display:flex;gap:3px;padding:10px;border-bottom:1px solid var(--cw-border);align-items:center;justify-content:space-between}.cw-vertical-resizer{width:4px;background:var(--cw-border);cursor:col-resize;flex-shrink:0}.cw-horizontal-resizer{height:4px;background:var(--cw-border);cursor:row-resize;position:absolute;top:-2px;width:100%;z-index:5}.cw-bottom{flex-shrink:0;display:flex;flex-direction:column;position:relative;border-top:1px solid var(--cw-border);min-height:34px}.cw-bottom-tabs{display:flex;align-items:center;gap:12px;min-height:33px;padding:0 10px;background:var(--cw-panel);border-bottom:1px solid var(--cw-border)}.cw-bottom-tabs small,.cw-version{color:var(--cw-muted)}.cw-feed{font-size:11px;color:var(--cw-muted)}.cw-editor-panel{display:flex;flex:1;min-height:0;flex-direction:column}.cw-editor-panel[style*="display: none"]{display:none}.cw-editor-tools{display:flex;align-items:center;gap:5px;padding:5px 10px;min-height:38px;border-bottom:1px solid var(--cw-border)}.cw-editor-tools select{max-width:260px}.cw-primary{background:var(--cw-accent)!important;color:var(--ui-onAccent)!important;padding:5px 12px!important}.cw-notice{display:flex;gap:10px;align-items:center;background:#703d1a22;color:#c78131;padding:6px 14px;z-index:5}.cw-notice span{flex:1}.cw-loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;background:var(--cw-bg);z-index:3;color:var(--cw-muted)}.cw-log{overflow:auto;padding:10px 16px;color:var(--cw-muted);line-height:1.8}.cw-error{color:#e35b6a;padding:5px 12px}.cw-modal-backdrop{position:fixed;inset:0;background:#0008;z-index:90;display:grid;place-items:center}.cw-search{width:560px;max-width:90vw;height:560px;max-height:85vh;background:var(--cw-bg);border:1px solid var(--cw-border);border-radius:8px;box-shadow:0 20px 80px #0006;display:flex;flex-direction:column}.cw-search>input{margin:12px;min-height:36px}.cw-indicator-picker{position:absolute;left:25%;top:12px;width:310px;z-index:15;background:var(--cw-panel);border:1px solid var(--cw-border);box-shadow:0 10px 35px #0005;padding-bottom:8px}.cw-indicator-picker>input{margin:10px;width:calc(100% - 20px)}.cw-indicator-picker>label{display:flex;align-items:center;gap:6px;margin:0 12px 10px}.cw-indicator-row{display:flex;align-items:center;padding:1px 8px}.cw-indicator-row>button:last-child{flex:1;text-align:left}.cw-chart .vela-workspace{height:100%!important}.cw-chart .vela-topbar{min-height:32px!important}.cw-chart .vela-topbar:empty{display:none}@container app-content (max-width:1250px){.cw-periods button{padding:3px 5px}.cw-version{display:none}.cw-header{gap:2px}}@media(max-width:950px){.cw-vertical-resizer{display:none}.cw-header{overflow-x:auto}.cw-bottom-tabs{gap:3px}}
 
 .cw-icon{display:inline-block;width:18px;height:18px;flex-shrink:0;vertical-align:middle}
@@ -243,32 +267,6 @@ onBeforeUnmount(() => {
 @media(pointer:coarse){.cw-native-tools .vela-widget-topbar button{width:44px;height:44px;min-height:44px;flex-basis:44px}}
 /* Keep Vela cards stable between sections; override its inline shell minimum
    so short windows scroll the fields rather than push the footer out of view. */
-.chart-workspace .vela-dialog--form{width:min(560px,calc(100% - 24px));min-width:0;height:min(560px,82%);max-height:calc(100dvh - 32px)}
-.chart-workspace .vela-ind-dialog:has(.cw-ma-settings){width:min(600px,calc(100% - 24px));height:min(440px,calc(100% - 24px));min-height:0;max-height:calc(100% - 24px)}
-.chart-workspace .vela-ind-dialog:has(.cw-ma-settings) .vela-dialog-body{display:flex;flex-direction:column;min-height:0;overflow:hidden}
-.chart-workspace .vela-ind-dialog:has(.cw-ma-settings) .vela-dialog-body>.cw-ma-settings{flex:1}
-.cw-ma-settings{padding:14px 20px 18px;gap:12px;align-content:start;overflow:auto;min-height:0;color:var(--vela-fg)}
-.cw-ma-settings :is(input,select){font:inherit;color:var(--vela-fg);background:var(--vela-surface-sunken);border:1px solid var(--vela-border-strong);border-radius:4px;color-scheme:inherit}
-.cw-ma-settings :is(input,select,button):focus-visible{outline:2px solid var(--vela-focus);outline-offset:1px}
-.cw-ma-source{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid var(--vela-border);font-size:13px;color:var(--vela-fg-muted)}
-.chart-workspace .cw-ma-source select{width:150px;height:32px;min-height:32px;font-size:13px}
-.cw-ma-table{display:grid;gap:8px}
-.cw-ma-row{display:grid;grid-template-columns:minmax(90px,1fr) 90px 36px 28px;align-items:center;gap:10px}
-.cw-ma-head{font-size:12px;color:var(--vela-fg-muted)}
-.cw-ma-row>[role=cell]{min-width:0}
-.chart-workspace .cw-ma-row :is(input,select){width:100%;min-width:0;height:32px;min-height:32px;padding:4px 7px;font-size:13px}
-.chart-workspace .cw-ma-row input[type=color]{padding:3px;cursor:pointer}
-.cw-ma-remove{display:grid;place-items:center;width:28px;height:32px;border:0;border-radius:4px;background:transparent;color:var(--vela-fg-muted);font:22px/1 Arial;cursor:pointer}
-.cw-ma-remove:hover{background:var(--vela-hover);color:var(--vela-danger)}
-.cw-ma-remove:disabled{opacity:.3;cursor:default}
-.cw-ma-add{justify-self:start;min-height:32px;padding:5px 10px;border:1px solid var(--vela-border);border-radius:4px;background:var(--vela-surface-sunken);color:var(--vela-fg);font:inherit;cursor:pointer}
-.cw-ma-add:hover{background:var(--vela-hover)}
-@media(max-width:600px){.cw-ma-settings{padding:12px}.cw-ma-row{grid-template-columns:minmax(60px,1fr) 64px 30px 26px;gap:6px}.chart-workspace .cw-ma-row :is(input,select){height:36px;padding-inline:4px}.cw-ma-remove{width:26px;height:36px}}
-.chart-workspace .vela-dialog--settings{width:min(720px,calc(100% - 24px));min-width:0;height:min(600px,70dvh);max-height:calc(100% - 24px)}
-.chart-workspace .vela-dialog-header,.chart-workspace .vela-dialog-footer{flex-shrink:0}
-.chart-workspace .vela-dialog--settings .vela-dialog-body>div{min-height:0!important;max-height:none!important;overflow:hidden}
-.chart-workspace .vela-sd-pane{min-width:0;min-height:0;scrollbar-gutter:stable}
-.chart-workspace .vela-sd-mobile .vela-dialog--settings{width:100%;height:100%;max-width:100%;max-height:100%}
 @media(max-width:950px){
   .cw-chart .vela-panel{position:absolute;right:0;inset-block:0;z-index:12;max-width:calc(100% - 48px);box-shadow:-6px 0 20px #0002}
 }

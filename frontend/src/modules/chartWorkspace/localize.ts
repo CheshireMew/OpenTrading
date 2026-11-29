@@ -2,6 +2,7 @@ import { watch } from 'vue'
 import i18n from '@/i18n'
 import { cw, messageText, workspaceMarketLabel, symbolName } from './locale'
 import type { ChartSymbol } from './api'
+import { decorateContextMenuItem } from './contextMenuIcons'
 
 // Vela 0.7.6 exposes English chrome but no locale option. Keep the translation
 // boundary outside its renderer; scripts, prices and the attribution stay intact.
@@ -69,6 +70,7 @@ const vocabulary:Record<string,string>={
   'Drawings':'绘图','Indicators':'指标','No drawings':'暂无绘图','No objects':'暂无对象','Search':'搜索','Search objects':'搜索对象','Bring to front':'置于顶层','Send to back':'置于底层',
   'Show all drawings':'显示所有绘图','Hide all drawings':'隐藏所有绘图','Lock all drawings':'锁定所有绘图','Unlock all drawings':'解锁所有绘图','Remove drawings':'移除绘图',
   'Coordinates':'坐标','Text color':'文字颜色','Font size':'字号','Background':'背景','Background color':'背景颜色','Grid':'网格','Vertical grid lines':'垂直网格线','Horizontal grid lines':'水平网格线',
+  'Border color':'边框颜色','Fill color':'填充颜色',
   'Price scale':'价格轴','Time scale':'时间轴','Logarithmic':'对数','Regular':'线性','Auto':'自动','Invert scale':'反转坐标轴','Reset chart':'重置图表',
   'Move to':'移动到','New pane below':'新建下方副图','New pane above':'新建上方副图','Main pane':'主图','Merge up':'向上合并','Merge down':'向下合并',
   '1D':'1 天','7D':'7 天','1M':'1 月','3M':'3 月','6M':'6 月','YTD':'今年','1Y':'1 年','5Y':'5 年','ALL':'全部',
@@ -129,6 +131,7 @@ export function localizeChart(host:HTMLElement, symbols: () => ChartSymbol[] = (
     }
     if(!(root instanceof Element))return
     if(root.matches('script,style,textarea,.monaco-editor,[contenteditable="true"]'))return
+    decorateContextMenuItem(root)
     if(root.getAttribute('aria-label')==='Sync drawings on all charts')root.classList.add('cw-no-drawing-sync')
     for(const attr of ['aria-label','title','placeholder']){const value=root.getAttribute(attr);if(value)update(root,attr,value,next=>root.setAttribute(attr,next))}
     for(const node of root.childNodes)scan(node)
@@ -141,5 +144,7 @@ export function localizeChart(host:HTMLElement, symbols: () => ChartSymbol[] = (
   const observe=()=>observer.observe(host,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['aria-label','title','placeholder']})
   scan(host);observe()
   const unwatch=watch(i18n.global.locale,()=>{observer.disconnect();scan(host);observe()})
-  return ()=>{observer.disconnect();unwatch()}
+  return Object.assign(()=>{observer.disconnect();unwatch()}, {
+    refresh: () => { observer.disconnect();scan(host);observe() },
+  })
 }

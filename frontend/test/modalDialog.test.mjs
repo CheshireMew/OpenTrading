@@ -25,6 +25,7 @@ class Element {
 const listeners = new Set()
 const modalEvents = []
 globalThis.HTMLElement = Element
+globalThis.Element = Element
 globalThis.document = { body: { style: { overflow: '' } }, activeElement: null }
 globalThis.window = {
   addEventListener(_name, fn) { listeners.add(fn) },
@@ -52,7 +53,7 @@ function mount(initialFocus, initiallyOpen = false) {
   return { open, element, unmount: () => render(null, host) }
 }
 function key(key, shiftKey = false) {
-  const event = { key, shiftKey, prevented: false, stopped: false,
+  const event = { key, shiftKey, target: document.activeElement, prevented: false, stopped: false,
     preventDefault() { this.prevented = true },
     stopImmediatePropagation() { this.stopped = true },
   }
@@ -124,6 +125,22 @@ test('an explicit input receives initial focus and a closed dialog cannot reclai
   await settle()
   assert.equal(document.activeElement, opener)
   assert.equal(document.body.style.overflow, '')
+  modal.unmount()
+})
+
+test('Escape is left to an open nested popover before closing its parent dialog', async () => {
+  const modal = mount(), popover = new Element(), item = new Element()
+  modal.element.children = [popover, item]
+  modal.open.value = true
+  await settle()
+  item.focus()
+  item.closest = () => popover
+  assert.equal(key('Escape').prevented, false)
+  assert.equal(modal.open.value, true)
+  item.closest = () => null
+  assert.equal(key('Escape').prevented, true)
+  await settle()
+  assert.equal(modal.open.value, false)
   modal.unmount()
 })
 

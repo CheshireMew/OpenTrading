@@ -65,7 +65,10 @@ class PairCompareToolResponse(BaseModel):
     data_b: list[ToolCandlestickPointResponse]
     ratio_ohlc: list[ToolCandlestickPointResponse]
     ratio_symbol: str
-    ratio_price_basis: Literal["close"] = "close"
+    ratio_price_basis: Literal["exchange_pair", "inverse_exchange_pair", "sampled_open_close"] = "sampled_open_close"
+    ratio_source_symbol: str | None = None
+    ratio_source_exchange: str | None = None
+    ratio_sample_timeframe: str | None = None
     timeframe: str | None = None
     relative_strength: float | None = None
     statistics: PairCompareStatisticsResponse

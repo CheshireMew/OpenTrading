@@ -31,6 +31,7 @@ import { useModalDialog } from '@/composables/useModalDialog'
 import { cw } from '@/modules/chartWorkspace/locale'
 import { WORKSPACE_INDICATORS } from '@/modules/chartWorkspace/workspaceIndicators'
 import { CodeBracketIcon, Cog6ToothIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, StarIcon, XMarkIcon } from '@heroicons/vue/24/outline'
+import { COMPARISON_TYPE } from '@/modules/chartWorkspace/comparisonSeries'
 
 const props=defineProps<{modelValue:boolean;workspace?:VelaWorkspace;scripts:WorkspaceDocument[];favorites:string[];busy:boolean}>()
 const emit=defineEmits<{'update:modelValue':[boolean];native:[string];script:[WorkspaceDocument];edit:[string];favorite:[string];editor:[]}>()
@@ -45,7 +46,7 @@ const scriptRows=computed(()=>props.scripts.filter(script=>matches(script.name)&
 const addedRows=computed(()=>{
   revision.value
   const chart=props.workspace?.active?.chart,names=new Map(chart?.inspect().indicators.map(item=>[item.id,item.title])??[])
-  return (chart?.indicators()??[]).map(handle=>({id:handle.id,title:names.get(handle.id)??props.scripts.find(script=>script.data.source===handle.source)?.name??handle.title,visible:handle.visible,handle})).filter(item=>matches(item.title))
+  return (chart?.indicators()??[]).filter(handle=>handle.nativeType!==COMPARISON_TYPE).map(handle=>({id:handle.id,title:names.get(handle.id)??props.scripts.find(script=>script.data.source===handle.source)?.name??handle.title,visible:handle.visible,handle})).filter(item=>matches(item.title))
 })
 let offs:(()=>void)[]=[]
 const chartOffs=new Map<object,(()=>void)[]>()

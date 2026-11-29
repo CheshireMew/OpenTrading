@@ -75,3 +75,32 @@ for (const failure of ['state', 'delivered', 'commit']) {
     } finally { await page.close() }
   })
 }
+
+test('saved notifications deliver while an unrelated market evaluation is waiting or fails', options, async () => {
+  session ??= await browserSession()
+  const page = await session.page(await session.context())
+  try {
+    const result = await page.evaluate(`
+      const {researchApi:api}=await import('/src/modules/research/api.ts');
+      const {evaluateBrowserAlerts}=await import('/src/modules/research/browserResearch.ts');
+      const rule={symbol:'BTC/USDT',name:'Stored',metric:'price',operator:'gt',threshold:100,notificationChannels:['in_app'],configuration:{once:true}};
+      await api.createAlert(rule);
+      window.fetch=async()=>new Response(JSON.stringify({BTCUSDT:{price:200}}));
+      await evaluateBrowserAlerts();
+      await api.createAlert({...rule,name:'Still checking',configuration:{once:false}});
+      let finish,requested=false;
+      window.fetch=()=>{requested=true;return new Promise(resolve=>{finish=()=>resolve(new Response(JSON.stringify({detail:'Offline'}),{status:503}))})};
+      const {createApp,h}=await import('/test/helpers/vuePage.ts');
+      const {useDesktopAlertNotifications}=await import('/src/modules/research/useDesktopAlertNotifications.ts');
+      const delivered=[];window.addEventListener('opentrading:alert-triggered',event=>delivered.push(event.detail.id));
+      const app=createApp({setup(){useDesktopAlertNotifications();return()=>h('div')}});app.mount('#app');
+      const deadline=performance.now()+1500;
+      while((!requested||!delivered.length)&&performance.now()<deadline)await new Promise(requestAnimationFrame);
+      const pending=delivered.length;finish();await navigator.locks.request('opentrading:alert-delivery',()=>{});
+      window.fetch=async()=>new Response(JSON.stringify({detail:'Offline'}),{status:503});
+      window.dispatchEvent(new Event('focus'));await navigator.locks.request('opentrading:alert-delivery',()=>{});
+      app.unmount();return {pending,delivered:delivered.length,unique:new Set(delivered).size};
+    `)
+    assert.deepEqual(result, { pending: 1, delivered: 1, unique: 1 })
+  } finally { await page.close() }
+})

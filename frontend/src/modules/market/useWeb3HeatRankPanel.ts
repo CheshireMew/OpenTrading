@@ -7,10 +7,8 @@ import type {
   BinanceWeb3HeatRankResponse,
   BinanceWeb3TokenAuditResponse,
   BinanceWeb3TokenDynamicResponse,
-  BinanceWeb3TokenKlineItemResponse,
 } from './contracts'
 import { binanceWeb3Api } from './api'
-import type { CandlestickData, VolumeData } from './contracts'
 import { web3HeatRankWarmSnapshot } from './web3MarketWarmSnapshot'
 import {
   web3ApiChainId,
@@ -38,33 +36,10 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
   }) : ''))
   const web3Dynamic = ref<BinanceWeb3TokenDynamicResponse | null>(null)
   const web3Audit = ref<BinanceWeb3TokenAuditResponse | null>(null)
-  const web3Kline = ref<BinanceWeb3TokenKlineItemResponse[]>([])
   const web3KlineInterval = ref('15min')
   let heatRankFetchState: { key: string; task: Promise<void> } | null = null
   let detailRequestId = 0
   let disposed = false
-
-  const web3ChartData = computed<CandlestickData[]>(() => (
-    web3Kline.value
-      .filter((item) => item.open_time && item.open != null && item.high != null && item.low != null && item.close != null)
-      .map((item) => ({
-        time: Math.floor(Number(item.open_time) / 1000),
-        open: Number(item.open),
-        high: Number(item.high),
-        low: Number(item.low),
-        close: Number(item.close),
-      }))
-  ))
-
-  const web3VolumeData = computed<VolumeData[]>(() => (
-    web3Kline.value
-      .filter((item) => item.open_time && item.volume != null)
-      .map((item) => ({
-        time: Math.floor(Number(item.open_time) / 1000),
-        value: Number(item.volume),
-        color: Number(item.close ?? 0) >= Number(item.open ?? 0) ? '#10b98188' : '#ef444488',
-      }))
-  ))
 
   const web3HeatRank = computed(() => (
     web3HeatRankBoards.value[web3HeatRankBoardKey(web3Sort.value.field, web3Sort.value.direction)]?.items || []
@@ -148,16 +123,10 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
           binance_chain_id: chain_id,
           contract_address,
         }), value => { web3Audit.value = value }),
-        part(() => binanceWeb3Api.getBinanceWeb3TokenKline({
-          address: contract_address,
-          platform,
-          interval: web3KlineInterval.value,
-          limit: 240,
-        }), value => { web3Kline.value = value?.items || [] }),
       ])
       if (!current()) return
-      failedDetails.value = ['market', 'audit', 'chart'].filter((_, index) => outcomes[index]?.status === 'rejected')
-      if (failedDetails.value.length) web3DetailErrorKey.value = failedDetails.value.length === 3
+      failedDetails.value = ['market', 'audit'].filter((_, index) => outcomes[index]?.status === 'rejected')
+      if (failedDetails.value.length) web3DetailErrorKey.value = failedDetails.value.length === 2
         ? 'web3Rank.tokenDetailLoadFailed' : 'web3Rank.tokenDetailPartialFailed'
     } finally {
       if (requestId === detailRequestId) web3DetailLoading.value = false
@@ -166,10 +135,10 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
 
   const openWeb3Token = (token: BinanceWeb3HeatRankItemResponse) => {
     if (!token.chain_id || !token.contract_address) return
-    if (web3Dialog.value.token?.contract_address !== token.contract_address || web3Dialog.value.token?.chain_id !== token.chain_id) {
+    if (web3Dialog.value.token?.contract_address !== token.contract_address || web3Dialog.value.token?.chain_id !== token.chain_id || web3Dialog.value.token?.platform !== token.platform) {
       web3Dynamic.value = null
       web3Audit.value = null
-      web3Kline.value = []
+
     }
     web3Dialog.value = { open: true, token }
     void loadWeb3TokenDetail()
@@ -181,7 +150,7 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
     web3Dialog.value = { open: false, token: null }
     web3Dynamic.value = null
     web3Audit.value = null
-    web3Kline.value = []
+
     web3DetailErrorKey.value = ''
   }
 
@@ -202,11 +171,6 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
     void fetchWeb3HeatRank()
   })
 
-  watch(web3KlineInterval, () => {
-    // A previous interval must not be presented as the newly selected one.
-    web3Kline.value = []
-    void loadWeb3TokenDetail()
-  })
 
   restoreHeatRankWarmSnapshot()
   onScopeDispose(() => { disposed = true; detailRequestId++ })
@@ -224,8 +188,6 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
     web3DetailError,
     retryWeb3TokenDetail: loadWeb3TokenDetail,
     web3KlineInterval,
-    web3ChartData,
-    web3VolumeData,
     fetchWeb3HeatRank,
     toggleWeb3Sort,
     openWeb3Token,

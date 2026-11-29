@@ -2,14 +2,6 @@
   <section class="liquidity-page" :class="{ 'liquidity-page--embedded': embedded }" :aria-label="t('nav.signalLab')">
     <header class="liquidity-header">
       <div v-if="!embedded"><p class="eyebrow">{{ t('signalLab.pageKicker') }}</p><h1>{{ t('nav.signalLab') }}</h1></div>
-      <div class="header-actions">
-        <span class="date-pill">{{ today }}</span>
-        <button type="button" class="liquidity-button" :disabled="loading || refreshing" @click="loadLiquidity">{{ t('signalLab.reload') }}</button>
-      </div>
-    </header>
-    <div class="liquidity-content">
-      <div class="section-lead">
-        <p>{{ t('signalLab.intro') }}</p>
         <div class="toolbar">
           <div class="toolbar-control">
             <span>{{ t('signalLab.historyRange') }}</span>
@@ -29,14 +21,18 @@
             {{ t(refreshing ? 'signalLab.refreshing' : 'signalLab.refresh') }}
           </button>
         </div>
+      <div class="header-actions">
+        <span class="date-pill">{{ today }}</span>
+        <button type="button" class="liquidity-button" :disabled="loading || refreshing" @click="loadLiquidity">{{ t('signalLab.reload') }}</button>
       </div>
-
+    </header>
+    <div class="liquidity-content">
       <div v-if="liquidityError" class="notice error" role="alert">
         <strong>{{ t('signalLab.readError') }}</strong>
         <span>{{ liquidityError }}</span>
         <button type="button" class="liquidity-button" @click="loadLiquidity">{{ t('common.retry') }}</button>
       </div>
-      <div v-else class="notice" :class="status.tone" role="status" aria-live="polite">{{ status.text }}</div>
+      <div v-else-if="loading || refreshing || refreshSummary || liquidity?.score === null" class="notice" :class="status.tone" role="status" aria-live="polite">{{ status.text }}</div>
 
       <div v-if="liquidity" class="content-grid">
         <article class="panel score-panel">
@@ -56,7 +52,7 @@
 
         <article class="panel history-panel">
           <div class="panel-head">
-            <div><p class="eyebrow">{{ t('signalLab.pressureKicker') }}</p><h2>{{ t('signalLab.pressureHistory') }}</h2></div>
+            <div><h2>{{ t('signalLab.pressureHistory') }}</h2></div>
             <span class="legend"><i></i>{{ t('signalLab.pressure') }}</span>
           </div>
           <SignalLabChart v-if="liquidity.history.length" :label="t('signalLab.pressureHistory')" :dates="liquidity.history.map(point=>point.date)" :series="[{name:t('signalLab.pressure'),values:liquidity.history.map(point=>point.score)}]" :min="0" :max="100" :thresholds="[liquidity.thresholds.p20,liquidity.thresholds.p50,liquidity.thresholds.p80]" />
@@ -65,7 +61,7 @@
 
         <article class="panel wide">
           <div class="panel-head">
-            <div><p class="eyebrow">{{ t('signalLab.driversKicker') }}</p><h2>{{ t('signalLab.drivers') }}</h2></div>
+            <div><h2>{{ t('signalLab.drivers') }}</h2></div>
             <span class="muted">{{ liquidity.updated_at ? t('signalLab.lastObserved', { date: dateText(liquidity.updated_at) }) : t('signalLab.noObservation') }}</span>
           </div>
           <ol v-if="liquidity.alerts.length" class="driver-grid">
@@ -78,7 +74,7 @@
 
         <article class="panel wide">
           <div class="panel-head">
-            <div><p class="eyebrow">{{ t('signalLab.indicatorsKicker') }}</p><h2>{{ t('signalLab.indicators') }}</h2></div>
+            <div><h2>{{ t('signalLab.indicators') }}</h2></div>
             <span class="muted">{{ t('signalLab.pressureScale') }}</span>
           </div>
           <div class="indicator-scroll">
@@ -93,10 +89,10 @@
                   <th v-for="column in columns" :key="column">{{ t(`signalLab.${column}`) }}</th>
                 </tr>
                 <tr v-for="{ item, component, spark } in group.rows" :key="item.indicator_id" class="indicator-row">
-                  <td class="indicator-name" :data-label="t('signalLab.indicator')"><strong>{{ backendText(item.name) }}</strong><small>{{ backendText(item.description) }}</small></td>
+                  <td class="indicator-name" :data-label="t('signalLab.indicator')"><button type="button" class="indicator-open" aria-haspopup="dialog" :aria-label="t('workspaceViews.openDetail', { name: backendText(item.name) })" @click="selectedId = item.indicator_id"><strong>{{ backendText(item.name) }}<ArrowUpRightIcon aria-hidden="true" /></strong><small>{{ backendText(item.description) }}</small></button></td>
                   <td :data-label="t('signalLab.value')">{{ n(item.current_value) }} <small v-if="item.current_value !== null">{{ backendText(item.unit) }}</small></td>
                   <td :data-label="t('signalLab.trend')">
-                    <svg v-if="spark" class="spark" viewBox="0 0 76 24" role="img" :aria-label="`${backendText(item.name)} · ${t('signalLab.trend')}`"><path :d="spark" /></svg>
+                    <button v-if="spark" type="button" class="indicator-spark-open" aria-haspopup="dialog" :aria-label="t('workspaceViews.openDetail', { name: backendText(item.name) })" @click="selectedId = item.indicator_id"><svg class="spark" viewBox="0 0 76 24" aria-hidden="true"><path :d="spark" /></svg></button>
                     <span v-else>—</span>
                   </td>
                   <td :data-label="t('signalLab.pressureScore')">
@@ -120,7 +116,8 @@
         </article>
 
         <article class="panel wide methodology">
-          <div><p class="eyebrow">{{ t('signalLab.methodKicker') }}</p><h2>{{ t('signalLab.methodTitle') }}</h2></div>
+          <div><h2>{{ t('signalLab.methodTitle') }}</h2></div>
+          <p class="method-intro">{{ t('signalLab.intro') }}</p>
           <div class="method-grid">
             <div v-for="step in methodSteps" :key="step"><strong>{{ t(`signalLab.method${step}`) }}</strong><p>{{ t(`signalLab.method${step}Body`) }}</p></div>
           </div>
@@ -128,12 +125,15 @@
         </article>
       </div>
     </div>
+    <LiquidityIndicatorDialog v-if="selectedIndicator" :indicator="selectedIndicator" :component="selectedComponent" :initial-days="days" :load-history="loadIndicatorHistory" @close="selectedId = ''" />
   </section>
 </template>
 
 <script setup lang="ts">
 import SignalLabChart from '@/components/market/SignalLabChart.vue'
-import { computed, ref, watch } from 'vue'
+import LiquidityIndicatorDialog from '@/components/market/LiquidityIndicatorDialog.vue'
+import { ArrowUpRightIcon } from '@heroicons/vue/24/outline'
+import { computed, onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { apiGet, apiPost } from '@/api/request'
 import { PUBLIC_SITE } from '@/app/publicSite'
@@ -156,6 +156,20 @@ const changeDays = ref(30)
 const refreshing = ref(false)
 const refreshSummary = ref<{ series: number; rows: number }>()
 const { data: liquidity, loading, error: liquidityError, load } = useSignalResource<SignalLabLiquidityResponse>()
+const selectedId = ref('')
+const selectedIndicator = computed(() => liquidity.value?.indicators.find(item => item.indicator_id === selectedId.value))
+const selectedComponent = computed(() => liquidity.value?.components.find(item => item.indicator_id === selectedId.value))
+const detailCache = new Map<string, SignalLabIndicator>()
+watch(liquidity, () => detailCache.clear())
+onDeactivated(() => { selectedId.value = '' })
+async function loadIndicatorHistory(indicatorId: string, period: number, signal: AbortSignal): Promise<SignalLabIndicator> {
+  const key = `${indicatorId}:${period}`
+  const cached = detailCache.get(key)
+  if (cached) return cached
+  const item = await apiGet('signal_lab_liquidity_indicator', { query: { indicator_id: indicatorId, days: period }, signal })
+  if (!signal.aborted) detailCache.set(key, item)
+  return item
+}
 
 const dateText = (value: string) => {
   const date = value.slice(0, 10)

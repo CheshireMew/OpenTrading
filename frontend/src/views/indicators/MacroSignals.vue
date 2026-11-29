@@ -25,11 +25,12 @@ watch(() => route.name, rememberMacroSection, { immediate: true })
 
 <style scoped>
 .macro-signals { min-height: 100%; background: var(--ui-canvas); }
-.macro-header { display: flex; align-items: center; flex-wrap: wrap; gap: 16px 28px; padding: 24px 24px 16px; border-bottom: 1px solid var(--ui-border); background: var(--ui-panel); }
-.macro-header h1 { flex: 0 0 auto; }
+.macro-header { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; padding: 12px 24px; border-bottom: 1px solid var(--ui-border); background: var(--ui-panel); }
+.macro-header h1 { flex: 0 0 auto; font-size:22px; }
 .macro-sections { display: flex; gap: 4px; min-width: 0; max-width: 100%; overflow-x: auto; scrollbar-width: thin; }
-.macro-sections a { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; min-height: 36px; padding: 7px 14px; border-radius: 4px; color: var(--ui-muted); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.macro-sections a { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; min-height: 32px; padding: 5px 10px; border-radius: 4px; color: var(--ui-muted); font-size: 13px; font-weight: 500; white-space: nowrap; }
 .macro-sections a:hover { color: var(--ui-title); background: var(--ui-hover); }
 .macro-sections a.router-link-exact-active { color: var(--ui-title); background: var(--ui-elevated); font-weight: 600; }
-@media (max-width: 767px) { .macro-header { align-items: flex-start; flex-direction: column; gap: 12px; padding: 20px 16px 12px; } .macro-sections { width: 100%; } .macro-sections a { min-height: 40px; } }
+@container app-content (max-width:48rem) { .macro-header { gap:6px 14px; padding:10px 12px; } }
+@media (pointer:coarse) { .macro-sections a { min-height:40px; } }
 </style>

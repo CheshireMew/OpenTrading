@@ -1,14 +1,31 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
+import pandas as pd
 
 from app.contracts.dto.market_catalog import MarketIndexHistoryResponse
 from app.contracts.market_history import build_ohlcv_points
 
 from app.services.market.history_range_coordinator import OhlcvRangeResult
 from app.services.tools.dca_service import DCAService
+from app.services.tools.dca_calculator import prepare_dca_dataset
+
+
+@pytest.mark.parametrize("strategy,column,closes,expected,warmup", [
+    ("rsi_dynamic", "rsi", [100.0] * 30, 50.0, 14),
+    ("rsi_dynamic", "rsi", [100.0 + i % 2 for i in range(15)] + [102.0], 100 * 8.5 / 15, 14),
+    ("ema_deviation", "ema20", [100.0 + 2 * i for i in range(21)], 121.0, 19),
+])
+def test_dca_indicators_follow_shared_smoothing_and_warmup(strategy, column, closes, expected, warmup):
+    start = datetime(2026, 1, 1)
+    rows = [[int((start.replace(tzinfo=timezone.utc) + timedelta(days=i)).timestamp() * 1000), price, price, price, price, 1]
+            for i, price in enumerate(closes)]
+    frame = prepare_dca_dataset(rows, timezone="UTC", start_dt_local=start, target_hour=None, strategy=strategy)
+    assert frame[column].iloc[:warmup].isna().all()
+    assert pd.notna(frame[column].iloc[warmup])
+    assert frame[column].iloc[-1] == pytest.approx(expected)
 
 
 @pytest.mark.parametrize("fee_rate", [0.0, 0.001, 0.01], ids=["zero", "default", "one-percent"])

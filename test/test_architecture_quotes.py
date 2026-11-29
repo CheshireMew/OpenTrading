@@ -35,3 +35,19 @@ async def test_stale_streams_fail_health_and_never_mix_futures_into_spot(monkeyp
     snapshot = await service.get_market_page_snapshot_data()
     assert snapshot["load_errors"]
     assert snapshot["spot_ticker"]["items"] == []
+@pytest.mark.asyncio
+async def test_public_observation_endpoint_preserves_perpetual_identifiers():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from app.routers.market.binance_page import get_market_observations
+    from app.services.market.binance_market_observations import BinanceMarketObservationService
+
+    snapshot = {"spot_ticker": {"items": [{"symbol": "BTCUSDT", "last_price": 95}]},
+                "usdm_ticker": {"items": [{"symbol": "BTCUSDT", "last_price": 105}]}}
+    source = SimpleNamespace(get_market_page_snapshot_data=AsyncMock(return_value=snapshot))
+    service = SimpleNamespace(observations=BinanceMarketObservationService(source, object()))
+
+    result = await get_market_observations("BTC/USDT:PERPETUAL,BTC/USDT", False, service)
+
+    assert result["BTC/USDT:PERPETUAL"]["price"] == 105
+    assert result["BTCUSDT"]["price"] == 95

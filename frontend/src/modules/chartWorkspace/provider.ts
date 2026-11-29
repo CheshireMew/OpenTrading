@@ -1,11 +1,13 @@
 import type { DataProvider, BarRange, SymbolDescriptor, SymbolInfo } from '@luxalgo/vela'
 import type { OHLCV } from '@luxalgo/vela'
-import { chartApi, type ChartSymbol, BASE } from './api'
+import { chartApi, type ChartSymbol } from './api'
+import { sharedMarketStream, type MarketBarMessage, type MarketStatusMessage } from './marketStream'
 import { cw, exchangeLabel } from './locale'
 import { catalogSymbolIcon } from './symbolIcons'
 import { marketLabelKey, marketSymbolType } from './symbolSearch'
 
 export const timeframes:Record<string,string> = {'1':'1m','5':'5m','15':'15m','30':'30m','60':'1h','240':'4h','D':'1d','1D':'1d','W':'1w','1W':'1w','M':'1M','1M':'1M'}
+export const velaTimeframe = (value: string) => Object.keys(timeframes).find(key => timeframes[key] === value) ?? value
 export const velaSymbol = (id:string) => 'opentrading:' + id
 export const fromVela = (id:string) => id.replace(/^(?:opentrading|heimdall|replay\d*):/,'')
 export type LiveQuote = { price: number; observedAt: number }
@@ -14,13 +16,9 @@ type HistoryRepair = { abort: AbortController; bars: Map<number, OHLCV>; failure
 export class OpenTradingProvider implements DataProvider {
   catalog:ChartSymbol[] = []
   statuses = new Map<string,{status:string;error?:string}>()
-  private socket?:WebSocket
-  private retry?:ReturnType<typeof setTimeout>
-  private generation=0
-  private subscriptions=new Map<string,{generation:number;sequence:number}>()
+  private subscriptions=new Map<string,()=>void>()
   private closed = false
   private paused = false
-  private connected = false
   private callbacks = new Map<string,Set<(bar:OHLCV)=>void>>()
   private quoteCallbacks = new Map<string,Set<(quote:LiveQuote)=>void>>()
   private requests = new Set<AbortController>()
@@ -33,8 +31,10 @@ export class OpenTradingProvider implements DataProvider {
   constructor(private status:(symbol:string,status:string,error?:string)=>void,
     private discovered?: (symbol: ChartSymbol) => void) {}
   async resolve(ticker:string):Promise<ChartSymbol> {
-    if (!this.catalog.length) this.catalog = await chartApi.symbols()
     const normalized = fromVela(ticker)
+    if (this.closed) throw new DOMException('Chart disposed', 'AbortError')
+    if (!this.catalog.length) this.catalog = await chartApi.symbols(normalized)
+    if (this.closed) throw new DOMException('Chart disposed', 'AbortError')
     const parts = normalized.split(':')
     const symbol = parts[parts.length-1]!.replace(/\.P$/, '')
     const exchange = parts.length > 1 ? parts[0]!.toLowerCase() : 'binance'
@@ -173,22 +173,22 @@ export class OpenTradingProvider implements DataProvider {
     const wanted = this.quoteCallbacks.has(key) || !this.paused && this.callbacks.has(key)
     const [symbol, tf] = JSON.parse(key)
     if (wanted && !this.subscriptions.has(key)) {
-      this.subscriptions.set(key, { generation: ++this.generation, sequence: 0 })
-      if (this.socket?.readyState === WebSocket.OPEN) this.beginRepair(key)
-      this.send('subscribe', symbol, tf)
+      this.subscriptions.set(key, sharedMarketStream.subscribe(symbol, tf, {
+        bar: message => this.receiveBar(key, message),
+        status: message => this.receiveStatus(key, message),
+        reset: () => this.beginRepair(key),
+      }))
     } else if (!wanted && this.subscriptions.has(key)) {
-      this.send('unsubscribe', symbol, tf)
+      this.subscriptions.get(key)!()
       this.subscriptions.delete(key)
-    }
-    if (this.subscriptions.size) this.connect()
-    else {
-      clearTimeout(this.retry);this.retry=undefined
-      const socket = this.socket;this.socket=undefined;socket?.close()
     }
   }
   private cancelRepair(key: string) {
     const repair = this.repairs.get(key)
     if (repair) { clearTimeout(repair.timer);repair.abort.abort();this.repairs.delete(key) }
+  }
+  refresh(ticker: string, timeframe: string) {
+    if (!this.closed && !this.paused) sharedMarketStream.refresh(fromVela(ticker), timeframes[timeframe] ?? timeframe)
   }
   private publish(key: string, bar: OHLCV) {
     this.rememberBar(key, bar)
@@ -256,56 +256,31 @@ export class OpenTradingProvider implements DataProvider {
       this.syncSubscription(key)
     }
   }
-  private send(type:string,symbol:string,timeframe:string) {
-    if (this.socket?.readyState===WebSocket.OPEN) this.socket.send(JSON.stringify({type,symbol,timeframe,generation:this.subscriptions.get(JSON.stringify([symbol,timeframe]))?.generation}))
+  private receiveBar(key: string, data: MarketBarMessage) {
+    if (this.closed) return
+    if (!this.paused) {
+      const expected = this.lastCloses.get(key)
+      if (expected !== undefined && data.bar.time > expected) this.beginRepair(key)
+      const repair = this.repairs.get(key)
+      if (repair) {
+        repair.bars.set(data.bar.time, data.bar)
+        if (repair.bars.size > 2000) repair.bars.delete(Math.min(...repair.bars.keys()))
+      } else this.publish(key, data.bar)
+    }
+    // Historical repair bars must update charts, never execute live orders.
+    if(data.live===true && typeof data.observed_at === 'number' && Number.isFinite(data.observed_at))
+      for(const cb of this.quoteCallbacks.get(key)??[]) cb({price:data.bar.close,observedAt:data.observed_at})
   }
-  private connect() {
-    if (this.closed || !this.subscriptions.size || this.socket && this.socket.readyState<2) return
-    clearTimeout(this.retry);this.retry=undefined
-    const socket = new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}${BASE}/stream`)
-    this.socket=socket
-    socket.onopen=()=>{
-      if(this.socket!==socket||this.closed)return
-      const reconnect = this.connected; this.connected = true
-      for(const key of this.subscriptions.keys()){
-        this.subscriptions.set(key,{generation:++this.generation,sequence:0})
-        if (reconnect) this.beginRepair(key)
-        const [symbol,tf]=JSON.parse(key);this.send('subscribe',symbol,tf)
-      }
-    }
-    socket.onmessage=e=>{
-      if(this.socket!==socket||this.closed)return
-      const data=JSON.parse(e.data),key=JSON.stringify([data.symbol,data.timeframe]),subscription=this.subscriptions.get(key)
-      if(!subscription||data.generation!==subscription.generation)return
-      if(data.sequence!=null){if(data.sequence<=subscription.sequence)return;subscription.sequence=data.sequence}
-      if(data.type==='bar') {
-        if (!this.paused) {
-          const expected = this.lastCloses.get(key)
-          if (expected !== undefined && data.bar.time > expected) this.beginRepair(key)
-          const repair = this.repairs.get(key)
-          if (repair) {
-            repair.bars.set(data.bar.time, data.bar)
-            if (repair.bars.size > 2000) repair.bars.delete(Math.min(...repair.bars.keys()))
-          } else this.publish(key, data.bar)
-        }
-        // Historical repair bars must update charts, never execute live orders.
-        if(data.live===true && Number.isFinite(data.observed_at))
-          for(const cb of this.quoteCallbacks.get(key)??[]) cb({price:data.bar.close,observedAt:data.observed_at})
-      }
-      if(data.type==='status'){
-        const previous = this.statuses.get(data.symbol)?.status
-        if (data.status === 'live' && previous && previous !== 'live') this.beginRepair(key)
-        this.statuses.set(data.symbol,{status:data.status,error:data.error});this.status(data.symbol,data.status,data.error)
-      }
-    }
-    socket.onclose=()=>{
-      if(this.socket!==socket||this.closed)return
-      this.socket=undefined
-      if(this.subscriptions.size) { for(const key of this.subscriptions.keys()){const id=JSON.parse(key)[0];this.statuses.set(id,{status:'offline'});this.status(id,'offline')}this.retry=setTimeout(()=>this.connect(),2000) }
-    }
+  private receiveStatus(key: string, data: MarketStatusMessage) {
+    if (this.closed) return
+    const previous = this.statuses.get(data.symbol)?.status
+    if (data.status === 'live' && previous && previous !== 'live') this.beginRepair(key)
+    this.statuses.set(data.symbol,{status:data.status,error:data.error})
+    if (!this.historyErrors.has(data.symbol)) this.status(data.symbol,data.status,data.error)
   }
   destroy() {
-    this.closed=true;clearTimeout(this.retry);const socket=this.socket;this.socket=undefined;socket?.close()
+    this.closed=true
+    for (const release of this.subscriptions.values()) release()
     for (const key of this.repairs.keys()) this.cancelRepair(key)
     for(const request of this.requests) request.abort()
     this.callbacks.clear();this.subscriptions.clear()

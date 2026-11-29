@@ -7,6 +7,7 @@ const symbols = ref<MarketSymbolSearchResponse[]>([])
 const loading = ref(false)
 let loaded = false
 let loadingPromise: Promise<void> | null = null
+let loadingCompleteSnapshot = false
 
 export const toBaseSymbol = (symbol: string) => {
   const value = String(symbol || '').trim().toUpperCase()
@@ -53,11 +54,15 @@ export const readCashSymbolPrices = () => (
   ) as Record<string, number>
 )
 
-export const ensureSymbolCatalogLoaded = async () => {
-  if (loaded) return
-  if (loadingPromise) return loadingPromise
+export const ensureSymbolCatalogLoaded = async (waitForRefresh = false): Promise<void> => {
+  if (loadingPromise) {
+    if (waitForRefresh && !loadingCompleteSnapshot) return loadingPromise.then(() => ensureSymbolCatalogLoaded(true))
+    return loadingPromise
+  }
+  if (loaded && !waitForRefresh) return
   loading.value = true
-  loadingPromise = marketCatalogApi.getSymbols()
+  loadingCompleteSnapshot = waitForRefresh
+  loadingPromise = marketCatalogApi.getSymbols(waitForRefresh)
     .then((response) => {
       if (Array.isArray(response)) {
         symbols.value = response
@@ -71,6 +76,7 @@ export const ensureSymbolCatalogLoaded = async () => {
     .finally(() => {
       loading.value = false
       loadingPromise = null
+      loadingCompleteSnapshot = false
     })
   return loadingPromise
 }

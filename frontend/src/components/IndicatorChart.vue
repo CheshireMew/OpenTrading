@@ -1,11 +1,12 @@
 <template>
-  <div class="w-full"><ChartNavigation :controller="navigation" /><div :class="height" ref="chartContainer"></div></div>
+  <div class="w-full indicator-chart"><ChartNavigation :controller="navigation" /><div :class="height" ref="chartContainer"></div><ChartTimeRange :model-value="visibleTimeRange" :domain="timeDomain" :points="timePoints" compact @update:model-value="setTimeRange" /></div>
 </template>
 
 <script setup>
 import { DARK_PALETTE } from '@/theme/palette.mjs'
 import { watch } from 'vue'
 import ChartNavigation from '@/components/ChartNavigation.vue'
+import ChartTimeRange from '@/components/ChartTimeRange.vue'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
 import { GridComponent, TooltipComponent } from 'echarts/components'
@@ -41,6 +42,7 @@ const getChartOption = (indicator, isDark) => {
   const dataValues = indicator.history.map(item => item.value)
 
   return {
+    animation: false,
     tooltip: {
       trigger: 'axis',
        backgroundColor: isDark ? DARK_PALETTE.elevated : 'rgba(255, 255, 255, 0.9)',
@@ -55,7 +57,7 @@ const getChartOption = (indicator, isDark) => {
     grid: {
       left: '3%',
       right: '4%',
-      bottom: 30,
+      bottom: 8,
       top: '10%',
       containLabel: true
     },
@@ -74,7 +76,7 @@ const getChartOption = (indicator, isDark) => {
         color: textColor,
         formatter: (value) => formatIndicatorAxisValue(indicator, Number(value))
       },
-      splitLine: { 
+      splitLine: {
         show: true,
         lineStyle: {
           color: splitLineColor,
@@ -102,9 +104,9 @@ const getChartOption = (indicator, isDark) => {
   }
 }
 
-const { chartContainer, renderChart, navigation } = useEcharts(() => (
+const { chartContainer, renderChart, navigation, timeDomain, visibleTimeRange, timePoints, setTimeRange } = useEcharts(() => (
   props.indicator?.history ? getChartOption(props.indicator, theme.value === 'dark') : {}
-))
+), { externalTimeRange: true, dataKey: () => props.indicator?.indicator_id || props.indicator?.name })
 
 watch(() => props.indicator, () => {
   renderChart()

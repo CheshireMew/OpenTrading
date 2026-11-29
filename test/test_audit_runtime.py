@@ -45,10 +45,10 @@ def test_dca_future_changes_do_not_change_prior_decisions_in_utc8(strategy):
     assert len(results[0]) == 3
 
 
-def test_close_ratio_never_claims_independent_extremes():
+def test_sampled_ratio_never_claims_independent_extremes():
     service = PairCompareService(object(), object())
     point = service._calculate_ratio_ohlc([[0, 100, 120, 80, 110, 1]], [[0, 10, 100, 5, 20, 1]])[0]
-    assert point["open"] == point["high"] == point["low"] == point["close"] == 5.5
+    assert point == {"time": 0, "open": 10, "high": 10, "low": 5.5, "close": 5.5}
 
 
 def test_pages_retain_all_records_without_reopening_large_snapshots(tmp_path, monkeypatch):

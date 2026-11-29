@@ -29,6 +29,43 @@ const mount = factory => {
 }
 const deferred = () => { let resolve, reject; const promise = new Promise((ok, fail) => { resolve = ok; reject = fail }); return { promise, resolve, reject } }
 
+test('shared symbol selection replaces a fast catalog preview with completed exchange listings', async () => {
+  const preview = deferred(), calls = []
+  const catalog = load('modules/market/symbolCatalog.ts', { './api': { marketCatalogApi: {
+    getSymbols(wait) { calls.push(wait); return wait ? Promise.resolve([{ symbol: 'QQQB/USDT', asset_class: 'crypto' }]) : preview.promise },
+  } } })
+  const first = catalog.ensureSymbolCatalogLoaded()
+  const completed = catalog.ensureSymbolCatalogLoaded(true)
+  const shared = catalog.ensureSymbolCatalogLoaded(true)
+  preview.resolve([{ symbol: 'BTC/USDT', asset_class: 'crypto' }])
+  await Promise.all([first, completed, shared])
+  assert.deepEqual(calls, [false, true])
+  assert.ok(catalog.findSymbolCatalogItem('QQQB'))
+  await catalog.ensureSymbolCatalogLoaded()
+  assert.deepEqual(calls, [false, true])
+})
+
+for (const complete of [false, true]) test(`asset observation respects index session coverage: ${complete}`, async () => {
+  const instrument = { id: 'index:US_SP500', symbol: 'US_SP500', market: 'index', timeframes: ['1d'] }
+  const { useAssetObservation } = load('modules/market/useAssetObservation.ts', {
+    'vue-i18n': { useI18n: () => ({ t: key => key }) },
+    '@/api/request': { apiGet: async () => ({ source: 'test', coverage: { complete }, data: [
+      { timestamp: Date.UTC(2026, 0, 1), open: 100, high: 110, low: 90, close: 105, volume: 1 },
+    ] }) },
+    '@/composables/useRequestError': requestErrors,
+    '@/modules/chartWorkspace/api': { chartApi: { symbols: async () => [instrument] } },
+    '@/utils/storage': { getLocalStorage: () => ({ getItem: () => instrument.id }) },
+    './symbolCatalog': { useSymbolCatalog: () => ({}) },
+    './assetObservation': load('modules/market/assetObservation.ts'),
+  })
+  const page = mount(useAssetObservation)
+  await page.state.load()
+  await settle()
+  assert.equal(page.state.data.value.incomplete, !complete)
+  assert.equal(page.state.error.value, '')
+  page.unmount()
+})
+
 test('a stored transport error follows language changes and is cleared after recovery', () => {
   const locale = vue.ref('zh')
   const errors = requestErrors.useRequestError(key => locale.value + ':' + key)
@@ -42,9 +79,10 @@ test('a stored transport error follows language changes and is cleared after rec
 
 test('Web3 details publish successful sources before a slow audit fails and recover on retry', async () => {
   const audit = deferred()
-  const api = { getBinanceWeb3TokenDynamic: async () => ({ price: 12 }),
+  let detailCalls = 0, legacyChartCalls = 0
+  const api = { getBinanceWeb3TokenDynamic: async () => { detailCalls++; return { price: 12 } },
     getBinanceWeb3TokenAudit: () => audit.promise,
-    getBinanceWeb3TokenKline: async () => ({ items: [{ open_time: 60_000, open: 1, high: 2, low: 1, close: 2, volume: 3 }] }) }
+    getBinanceWeb3TokenKline: async () => { legacyChartCalls++; return { items: [] } } }
   const { useWeb3HeatRankPanel } = load('modules/market/useWeb3HeatRankPanel.ts', {
     'vue-i18n': { useI18n: () => ({ t: (key, values) => key + (values?.sources ? ':' + values.sources : '') }) },
     './api': { binanceWeb3Api: api }, './web3MarketShared': {},
@@ -54,13 +92,15 @@ test('Web3 details publish successful sources before a slow audit fails and reco
   state.openWeb3Token({ chain_id: '56', contract_address: '0xA', platform: 'bsc' })
   await settle()
   assert.equal(state.web3Dynamic.value.price, 12)
-  assert.equal(state.web3ChartData.value.length, 1)
   assert.equal(state.web3DetailLoading.value, true)
+  state.web3KlineInterval.value = '1h'
+  await settle()
+  assert.equal(detailCalls, 1)
+  assert.equal(legacyChartCalls, 0)
   audit.reject(new Error('audit only unavailable'))
   await settle()
   assert.equal(state.web3DetailLoading.value, false)
   assert.match(state.web3DetailError.value, /tokenDetailPartialFailed.*detailSources.audit/)
-  assert.equal(state.web3ChartData.value.length, 1)
   api.getBinanceWeb3TokenAudit = async () => ({ status: 'verified' })
   await state.retryWeb3TokenDetail()
   assert.equal(state.web3Audit.value.status, 'verified')
@@ -127,6 +167,53 @@ const contract = {
   dca_defaults: { symbol: 'BTC/USDT', amount: 100, start_date: '', investment_time: '00:00', timezone: 'Asia/Shanghai', strategy: 'standard' },
   dca_strategies: ['standard'], dca_multiplier_default: 1, dca_max_days: 3650,
 }
+
+test('DCA preserves saved dollar budgets across index native currencies and display currency changes', async () => {
+  const selected = symbol => ({ symbol, asset_class: 'index', pricing_currency: symbol === 'CN_CSI300' ? 'CNY' : symbol === 'HK_HSI' ? 'HKD' : 'USD' })
+  const rates = vue.ref({ USD: 1, CNY: 7, HKD: 8 })
+  const displayCurrency = vue.ref('USD')
+  const { useMoney } = load('composables/useMoney.ts', {
+    './useUserPreferences': { useUserPreferences: () => ({ displayCurrency }) },
+    '@/modules/system': { currencyRates: rates, resolveCurrencyAlias: value => value === 'USDT' ? 'USD' : value,
+      readCurrencyMeta: code => ({ code, locale: 'en-US', fraction_digits: 2 }), supportedCurrencies: vue.ref([]) },
+    '@/utils/number': load('utils/number.ts'),
+  })
+  const sent = [], saved = { ...snapshots.createDefaultDcaConfig(contract), symbol: 'CN_CSI300', amount: 100 }
+  const mounted = mount(load('modules/tools/useDcaPage.ts', {
+    'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('en') }) },
+    '@/composables/pageSnapshot': { ...storage, createPersistentPageSnapshot: () => ({ initial: { config: saved }, hasStoredData: true, bind: () => () => {} }) },
+    '@/modules/market': { ensureSymbolCatalogLoaded: async () => {}, isIndexSymbol: () => true, findSymbolCatalogItem: selected },
+    '@/composables/useTheme': { useTheme: () => ({ theme: vue.ref('light') }) },
+    '@/composables/useUserPreferences': { useUserPreferences: () => ({ timezone: vue.ref('UTC'), setTimezone() {} }) },
+    '@/composables/useMoney': { useMoney }, '@/composables/useRequestError': requestErrors,
+    './pageSnapshots': snapshots,
+    './api': { toolsApi: { getContract: async () => contract, runSimulation: async body => { sent.push(body); return { history: [], pricing_currency: 'USD' } } } },
+    './useDcaMarketContext': { createEmptyMarketData: () => ({}), useDcaMarketContext: () => ({ marketData: vue.reactive({}), fetchMarketIndicators: async () => {} }) },
+    './useDcaCharts': { useDcaCharts: () => ({ renderCharts() {} }) },
+    '@/utils/localDate': { localIsoDateDaysAgo: () => '2016-01-01', todayLocalIsoDate: () => '2026-11-29' },
+  }).useDcaPage)
+  try {
+    await settle()
+    const state = mounted.state
+    assert.equal(state.displayAmount.value, 100)
+    await state.runSimulation()
+    assert.equal(sent[0].amount, 100)
+    assert.equal(state.formatMoney(state.resultContext.value.amount, state.result.value.pricing_currency), '$100.00')
+    assert.equal(snapshots.buildDcaSnapshot(state.config).config.amount, 100)
+    displayCurrency.value = 'CNY'
+    assert.equal(state.displayAmount.value, 700)
+    state.displayAmount.value = 1400
+    assert.equal(state.config.amount, 200)
+    state.config.symbol = 'HK_HSI'; await settle(); await state.runSimulation()
+    assert.equal(state.displayAmount.value, 1400)
+    assert.equal(sent[1].amount, 200)
+    displayCurrency.value = 'USD'
+    state.config.symbol = 'US_SP500'; await settle(); await state.runSimulation()
+    assert.equal(state.displayAmount.value, 200)
+    assert.equal(sent[2].amount, 200)
+  } finally { mounted.unmount() }
+})
+
 for (const page of ['Compare', 'Dca']) {
   test(page + ' retries failed initialization and restores usable configuration', async () => {
     let failing = true, loads = 0

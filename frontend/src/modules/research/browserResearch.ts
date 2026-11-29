@@ -7,6 +7,10 @@ import { researchTransaction, researchGet, researchPut, researchAll, researchPag
 import { finishedAlert, missingRecord, revisionConflict, type ResearchKind } from '@/modules/personal/researchSchema'
 
 const now = () => new Date().toISOString()
+const observationSymbol = (symbol: string) => {
+  const value = symbol.trim().toUpperCase()
+  return value.includes(':') ? value : value.replace(/\//g, '')
+}
 const archive = (kind: ResearchKind, id: string, expectedVersion: number, archived: boolean) => researchSetArchived(kind, id, expectedVersion, archived)
 
 export function alertTriggers(rule: ResearchAlertResponse, price: number, time: number) {
@@ -26,13 +30,15 @@ async function evaluateAlerts(signal?: AbortSignal) {
   const prices = new Map<string, Record<string, any>>()
   for (let index = 0; index < ids.length; index += 100) {
     const quotes = await browserJson<Record<string, any>[]>('/api/v1/chart-workspace/quotes?' + new URLSearchParams({ symbols: ids.slice(index, index + 100).join(',') }), {}, 15000, signal)
+      .catch(error => { if (signal?.aborted) throw error; return [] })
     for (const quote of quotes) if (!quote.error && Number.isFinite(quote.price)) prices.set(quote.id, quote)
   }
   const researchRules = rules.filter(row => !row.configuration?.chartSymbolId)
-  const symbols = [...new Set(researchRules.map(row => row.symbol.toUpperCase().replace(/\//g, '')))]
+  const symbols = [...new Set(researchRules.map(row => observationSymbol(row.symbol)))]
   for (let index = 0; index < symbols.length; index += 100) {
     const observations = await browserJson<Record<string, Record<string, any>>>('/api/v1/binance/market/observations?' + new URLSearchParams({
       symbols: symbols.slice(index, index + 100).join(','), extended: String(researchRules.some(row => ['breakout_score', 'oi_change_1h_pct'].includes(row.metric))) }), {}, 15000, signal)
+      .catch(error => { if (signal?.aborted) throw error; return {} })
     for (const [symbol, observation] of Object.entries(observations)) prices.set(symbol, observation)
   }
   if (signal?.aborted) throw signal.reason
@@ -43,7 +49,7 @@ async function evaluateAlerts(signal?: AbortSignal) {
       const rule = await researchGet(tx, 'alerts', snapshot.id)
       if (!rule || !rule.enabled || rule.archivedAt || rule.version !== snapshot.version) continue
       if (rule.lastEvaluatedAt && Date.parse(rule.lastEvaluatedAt) >= started) continue
-      const quote = prices.get(String(rule.configuration?.chartSymbolId ?? rule.symbol.toUpperCase().replace(/\//g, '')))
+      const quote = prices.get(String(rule.configuration?.chartSymbolId ?? observationSymbol(rule.symbol)))
       const metric = rule.metric === 'breakout_score' && ['natural', 'momentum'].includes(String(rule.configuration?.scoreKind)) ? String(rule.configuration!.scoreKind) : rule.metric
       const price = rule.configuration?.chartSymbolId ? quote?.price : quote?.[metric]
       if (!Number.isFinite(price)) { unavailableCount++; continue }

@@ -30,7 +30,6 @@ export const useDesktopAlertNotifications = () => {
     } catch { /* Retain session receipts until persistent storage recovers. */ }
   }
   const deliverPending = async () => {
-      if (PUBLIC_SITE) await evaluateBrowserAlerts(controller.signal)
       const state = await browserNotificationStore.state().catch(() => ({ cursor: memoryCursor, migrated }))
       if (!state.migrated && !migrated) {
         const storage = getLocalStorage()
@@ -65,15 +64,24 @@ export const useDesktopAlertNotifications = () => {
       }
   }
 
+  const checkAndDeliver = async () => {
+    // Stored events do not depend on the next market request succeeding. Deliver
+    // them immediately, then pick up any new events produced by this check.
+    const evaluation = PUBLIC_SITE ? evaluateBrowserAlerts(controller.signal).catch(() => null) : null
+    await deliverPending()
+    const result = await evaluation
+    if (!disposed && result?.triggeredCount) await deliverPending()
+  }
+
   const poll = async () => {
     if (running || disposed) return
     running = true
     try {
       if (navigator.locks) {
         await navigator.locks.request('opentrading:alert-delivery', { ifAvailable: true }, async lock => {
-          if (lock) await deliverPending()
+          if (lock) await checkAndDeliver()
         })
-      } else await deliverPending()
+      } else await checkAndDeliver()
     } catch {
       // 后台轮询不应打断当前页面，下一轮会自动重试。
     } finally {

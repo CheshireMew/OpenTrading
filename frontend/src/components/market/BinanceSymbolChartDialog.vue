@@ -42,6 +42,10 @@
             </button>
           </div>
 
+          <RouterLink :to="{ name: 'Dashboard', query: { symbol: `binance:${market || 'spot'}:${symbol}`, timeframe } }"
+            class="app-icon-button" :aria-label="t('chartControls.openWorkspace')" :title="t('chartControls.openWorkspace')">
+            <ArrowTopRightOnSquareIcon class="h-5 w-5" />
+          </RouterLink>
           <button
             type="button"
             class="inline-flex h-10 w-10 flex-none items-center justify-center border border-[var(--ui-border)] bg-white text-stone-600 transition hover:bg-[var(--ui-hover)] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
@@ -55,24 +59,8 @@
       </header>
 
       <div class="binance-chart-body grid min-h-0 flex-1 overflow-y-auto bg-[var(--ui-panel)] lg:overflow-hidden" :class="hasSidePanel ? 'lg:grid-cols-[minmax(0,1fr)_460px]' : ''">
-        <div class="binance-chart-plot relative min-h-[320px] p-4 sm:min-h-[420px]" :style="{ background: chartColors.bg }">
-          <p v-if="!chartData.length && !chartError" role="status" class="absolute inset-x-4 top-6 z-10 text-center text-sm" :style="{ color: chartColors.text }">{{ loading ? t('binanceMarket.refreshing') : t('common.noHistory') }}</p>
-          <div v-if="chartError" role="alert" class="absolute left-1/2 top-6 z-20 flex -translate-x-1/2 items-center gap-3 border border-rose-500/30 bg-rose-950/90 px-4 py-2 text-sm text-rose-200 shadow-lg">
-            <span>{{ chartError }}</span>
-            <button type="button" class="font-semibold underline" @click="emit('retryChart')">{{ t('app.retry') }}</button>
-          </div>
-          <div
-            v-if="loadingMore"
-            class="absolute left-1/2 top-6 z-10 -translate-x-1/2 bg-[var(--ui-accent)] px-3 py-1 text-xs font-semibold text-[var(--ui-onAccent)] shadow-lg"
-          >
-            {{ t('binanceMarket.loadingMoreHistory') }}
-          </div>
-          <TradingViewChart
-            :data="chartData"
-            :volume-data="volumeData"
-            :colors="chartColors"
-            @load-more="$emit('loadMore')"
-          />
+        <div class="binance-chart-plot relative min-h-[320px] sm:min-h-[420px]">
+          <MarketChart :symbol="`binance:${market || 'spot'}:${symbol}`" :timeframe="timeframe" :title="title" />
         </div>
 
         <aside v-if="hasSidePanel" class="border-t border-slate-800 bg-white p-5 dark:bg-slate-800 lg:overflow-y-auto lg:border-l lg:border-t-0">
@@ -205,12 +193,12 @@
 </template>
 
 <script setup lang="ts">
-import { XMarkIcon } from '@heroicons/vue/24/outline'
+import { XMarkIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
+import { RouterLink } from 'vue-router'
 import AddToResearchButton from '@/components/research/AddToResearchButton.vue'
-import TradingViewChart from '@/components/TradingViewChart.vue'
-import type { TradingViewChartColors } from '@/components/useTradingViewChart'
+import MarketChart from '@/components/MarketChart.vue'
 import { useModalDialog } from '@/composables/useModalDialog'
-import type { BinanceBreakoutMonitorItem, BinanceContractResearchDetail, CandlestickData, VolumeData } from '@/modules/market/contracts'
+import type { BinanceBreakoutMonitorItem, BinanceContractResearchDetail } from '@/modules/market/contracts'
 import { computed, defineComponent, h } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { percentChange } from '@/utils/number'
@@ -221,16 +209,11 @@ const props = defineProps<{
   inline?: boolean
   open: boolean
   marketLabel: string
+  market?: string
   title: string
   symbol: string
   timeframe: string
   timeframes: string[]
-  chartColors: TradingViewChartColors
-  chartData: CandlestickData[]
-  volumeData: VolumeData[]
-  loadingMore: boolean
-  loading?: boolean
-  chartError?: string
   contractDetail?: BinanceContractResearchDetail | null
   contractDetailLoading?: boolean
   contractDetailError?: string
@@ -247,8 +230,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  loadMore: []
-  retryChart: []
   'update:timeframe': [timeframe: string]
 }>()
 
@@ -334,7 +315,7 @@ const MiniSeries = defineComponent({
 
 <style scoped>
 .binance-chart-plot { display: flex; flex-direction: column; }
-.binance-chart-plot > :deep(.trading-chart) { flex: 1; height: auto; }
+.binance-chart-plot > .market-chart { flex: 1; height: auto; }
 @media (max-height: 650px) {
   .binance-chart-body { overflow-y: auto; }
   .binance-chart-plot { min-height: min(320px, calc(88dvh - 130px)); }

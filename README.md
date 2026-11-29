@@ -37,7 +37,7 @@
 | --- | --- |
 | [看盘](docs/CHART_WORKSPACE.md) | 单图、双图或四图，自选列表、绘图、技术指标、Pine 编辑器与策略测试器 |
 | [市场观察](docs/DATA_SOURCES.md) | 市场信号、Binance 合约市场、Web3 排行，以及交易所支持的[股票相关品种](docs/EQUITY_CATALOG.md) |
-| 投资工具 | 币种对比、DCA 模拟、比特币减半周期观察 |
+| 投资工具 | 资产对比、定投模拟、比特币减半周期观察 |
 | [历史模拟](docs/CHART_WORKSPACE.md#策略测试器) | Pine 脚本策略测试、收益曲线与交易记录 |
 | [美元流动性](docs/MARKET_DATA.md) | 美元流动性看板，命令行可查跨资产日线和宏观历史 |
 

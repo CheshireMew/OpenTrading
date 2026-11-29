@@ -119,6 +119,8 @@ import {
   type AppNavIconName,
 } from '@/app/navigation'
 import AppAppearanceControls from '@/components/AppAppearanceControls.vue'
+import { applyPageMetadata, getSearchPage } from '@/app/seo.mjs'
+import { PUBLIC_SITE } from '@/app/publicSite'
 import { IconBrandGithubFilled, IconBrandXFilled } from '@tabler/icons-vue'
 import ResearchNavigation from '@/components/research/ResearchNavigation.vue'
 import { useMoney } from '@/composables/useMoney'
@@ -129,6 +131,7 @@ import PriceAlertNotices from '@/components/chartWorkspace/PriceAlertNotices.vue
 
 const { locale, t } = useI18n()
 const route = useRoute()
+const seoPage = computed(() => getSearchPage(route.path, locale.value, t(typeof route.meta.titleKey === 'string' ? route.meta.titleKey : 'app.title')))
 const sidebarOpen = ref(false)
 const mainContentRef = ref<HTMLElement | null>(null)
 const bootstrapError = ref(false)
@@ -197,11 +200,10 @@ watch(() => route.path, async (next, previous) => {
 })
 
 watchEffect(() => {
-  document.documentElement.lang = locale.value
-  const titleKey = typeof route.meta.titleKey === 'string' ? route.meta.titleKey : 'app.title'
-  const pageTitle = t(titleKey)
-  const appTitle = t('app.title')
-  document.title = pageTitle === appTitle ? appTitle : `${pageTitle} · ${appTitle}`
+  applyPageMetadata(document, seoPage.value, {
+    publicSite: PUBLIC_SITE,
+    origin: import.meta.env.VITE_PUBLIC_ORIGIN,
+  })
 })
 
 onMounted(() => {

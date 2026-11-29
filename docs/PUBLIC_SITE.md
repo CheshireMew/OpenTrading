@@ -15,3 +15,21 @@ Pine 回测在浏览器 Worker 内运行，服务器只提供行情。计算最�
 程序位于 `/srv/opentrading/releases/<commit>`，`current` 指向当前版本，环境和数据位于 `shared`，数据库使用本机 Unix socket。更新先准备新版本、检查数据库迁移及前端资源，再切换指针并重启本站服务。旧版本保留供回退，不在部署过程中清空数据。两项应用服务共用一个 CPU 核心及 1.5 GB 内存上限，公开计算同时只接收一个；实时上游连接按品种和周期复用，全站最多 32 条，每个浏览器连接最多订阅八组。
 
 通过 `systemctl status opentrading-api opentrading-background` 和 `journalctl -u opentrading-api -u opentrading-background` 检查本站；`https://trade.blacknico.com/health` 检查实际公开链路。配置和凭据不进入 Git。公开部署的安全限制应使用 `test/test_public_site.py` 回归；依赖更新后重新查询漏洞数据库。
+
+## 搜索与链接分享
+
+公开构建会为首页和九个公开工具页生成独立 HTML，在 head 中提供标题、简短描述、正式网址（canonical）、Open Graph / X 分享信息和 JSON-LD 页面信息。元信息来自 `frontend/src/app/seo.mjs`，只概括页面已有功能，不在工具界面增加介绍长文、使用说明入口或关键词区块。未启用 JavaScript 时，仅显示工具名称、启用提示和可访问的工具链接；正常访问仍直接进入原有界面。分享配图为 `frontend/public/social-card.png`，可编辑源文件为同目录的 `social-card.svg`。
+
+`/robots.txt` 和 `/sitemap.xml` 由构建自动生成，网站地图只包含公开工具的正式地址。设置、个人研究、筛选记录及其他非公开内容使用 `noindex`，不进入网站地图；普通本地构建还会禁止抓取。工具内切换页面和语言会同步更新页面信息，并将查询参数、锚点与末尾斜杠从正式网址中排除。当前公开 HTML 使用中文，英文为界面偏好，没有单独的英文收录地址。
+
+生产 Nginx 按路径读取对应的 `index.html`，直接访问 `index.html` 地址会以 HTTP 308 转到对应的正式路径并保留参数，旧宏观入口也使用 HTTP 308 跳转；不存在的页面返回 404 和可继续导航的页面，不再返回首页的 200 响应。个人资产研究路径仍交给浏览器路由处理，所用 `app.html` 仅供 Nginx 内部返回。更新这些规则与页面需要按部署流程执行，修改本地代码不会自动更新服务器。
+
+JSON-LD 只输出网站和页面信息，不包含界面没有展示的引用或面包屑。数据来源仍放在工具原有的信息位置与项目文档中。搜索爬虫沿用现有公开抓取规则；没有为 GEO 增设专用文本文件、问答或虚构的评价。股票目录的翻页和市场榜单的筛选属于工具交互，目前不生成独立的收录地址；个人研究详情同样不作为公开内容收录。本站没有视频观看页，因此没有视频站点地图。
+
+默认正式域名为 `https://trade.blacknico.com`。更换域名时，公开构建设置 `VITE_PUBLIC_ORIGIN`，并同步修改 Nginx 的域名与证书。Google Search Console 的 HTML 标签验证可通过构建变量 `VITE_GOOGLE_SITE_VERIFICATION` 写入 Google 提供的原始验证码，自动生成验证标签；也可以使用 Google 提供的 DNS TXT 记录验证，无需更改代码。未设置验证码时不生成空标签。
+
+网站更新到服务器后，在 [Google Search Console](https://search.google.com/search-console) 添加网址前缀资源 `https://trade.blacknico.com/`，按界面完成所有权验证，提交 `https://trade.blacknico.com/sitemap.xml`。使用「网址检查」确认首页、定投、资产对比、减半周期和美元流动性页面能被读取，再请求编入索引。验证码与账户验证必须使用实际账号提供的信息，不能用示例值代替。
+
+Search Console 的「效果」可查看实际带来展示和点击的搜索词、入口页与变化，无需为此加载访问者追踪脚本。推广时直接链接到对应工具，例如定投计算使用 `/tools/dca`、比价使用 `/tools/compare`；可以附上自己的操作过程和结果图。先观察真实搜索词和反馈，再调整页面内容，避免批量生成只有品种名不同的重复页面。搜索量、排名与收录时间需要实际数据确认。
+
+相关官方说明：[JavaScript 页面与搜索](https://developers.google.com/search/docs/crawling-indexing/javascript/javascript-seo-basics)、[网站地图](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap)。

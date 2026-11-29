@@ -8,7 +8,7 @@ function load(name, modules = {}) {
   const exports = {}
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  new Function('require', 'exports', code)(id => modules[id] ?? (() => { throw Error('Unexpected import ' + id) })(), exports)
+  new Function('require', 'exports', code)(id => id === './marketStream' ? load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } }) : modules[id] ?? (() => { throw Error('Unexpected import ' + id) })(), exports)
   return exports
 }
 

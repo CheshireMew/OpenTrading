@@ -17,6 +17,7 @@ from app.infra.persistence.market.history.projections import DatabaseProjection
 
 
 from app.domain.market.liquidity_definitions import (
+    DEFINITION_BY_ID,
     DISPLAY_DEFINITIONS,
     FRESHNESS_DAYS_BY_FREQUENCY,
     GROUP_DESCRIPTIONS,
@@ -217,6 +218,28 @@ class LiquidityService:
         self.series_builder = LiquiditySeriesBuilder()
         self.score_engine = LiquidityScoreEngine()
 
+    def indicator_history(
+        self, indicator_id: str, *, days: int = 365, as_of: datetime | None = None,
+    ) -> dict[str, Any]:
+        definition = DEFINITION_BY_ID.get(indicator_id)
+        if definition is None:
+            raise ValueError(f"Unknown liquidity indicator: {indicator_id}")
+        now = (as_of or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        dependencies = {
+            "SOFR_IORB": ("SOFR", "IORB"),
+            "SRF_USAGE": ("RPONTSYD",),
+            "BANK_CASH_BUFFER": ("CASACBW027SBOG", "TLAACBW027SBOG"),
+            "US10Y_REAL": ("DFII10",),
+            "NET_LIQUIDITY": ("FED_BALANCE", "TGA", "ONRRP"),
+        }.get(indicator_id, (indicator_id,))
+        # Keep the same carry-forward inputs as the overview, without rebuilding
+        # composite scores or fetching official data when a chart is opened.
+        source_history = self._indicators.indicator_history(dependencies, start_at=now - timedelta(days=3650))
+        history = self.series_builder.with_derived_indicators(source_history).get(indicator_id, [])
+        cutoff = now - timedelta(days=max(30, min(days, 3650)))
+        rows = [item for item in history if cutoff <= item["timestamp"] <= now]
+        return self._indicator_payload(definition, rows, now)
+
     def build(
         self,
         *,
@@ -306,39 +329,37 @@ class LiquidityService:
                 item for item in history_map.get(definition.indicator_id, [])
                 if item["timestamp"] >= display_cutoff
             ][-50:]
-            history = [{"date": item["date"], "value": item["value"]} for item in rows]
-            last_timestamp = rows[-1]["timestamp"] if rows else None
-            data_lag_days = (
-                None
-                if last_timestamp is None
-                else max(0, (as_of.date() - last_timestamp.date()).days)
-            )
-            freshness_days = FRESHNESS_DAYS_BY_FREQUENCY[definition.frequency]
-            output.append(
-                {
-                    "indicator_id": definition.indicator_id,
-                    "name": definition.name,
-                    "short_label": definition.short_label,
-                    "category": "Macro",
-                    "unit": definition.unit,
-                    "group": definition.group_id,
-                    "group_label": definition.group_label,
-                    "group_description": GROUP_DESCRIPTIONS.get(definition.group_id, "补充监控指标。"),
-                    "polarity": definition.polarity,
-                    "description": definition.description,
-                    "is_scored": definition.is_scored,
-                    "frequency": definition.frequency,
-                    "freshness_days": freshness_days,
-                    "current_value": history[-1]["value"] if history else None,
-                    "last_updated": history[-1]["date"] if history else None,
-                    "data_lag_days": data_lag_days,
-                    "is_stale": (
-                        data_lag_days is not None and data_lag_days > freshness_days
-                    ),
-                    "history": history,
-                }
-            )
+            output.append(LiquidityService._indicator_payload(definition, rows, as_of))
         return output
+
+    @staticmethod
+    def _indicator_payload(
+        definition: LiquidityIndicatorDefinition, rows: list[dict[str, Any]], as_of: datetime,
+    ) -> dict[str, Any]:
+        history = [{"date": item["date"], "value": item["value"]} for item in rows]
+        last_timestamp = rows[-1]["timestamp"] if rows else None
+        data_lag_days = None if last_timestamp is None else max(0, (as_of.date() - last_timestamp.date()).days)
+        freshness_days = FRESHNESS_DAYS_BY_FREQUENCY[definition.frequency]
+        return {
+            "indicator_id": definition.indicator_id,
+            "name": definition.name,
+            "short_label": definition.short_label,
+            "category": "Macro",
+            "unit": definition.unit,
+            "group": definition.group_id,
+            "group_label": definition.group_label,
+            "group_description": GROUP_DESCRIPTIONS.get(definition.group_id, "补充监控指标。"),
+            "polarity": definition.polarity,
+            "description": definition.description,
+            "is_scored": definition.is_scored,
+            "frequency": definition.frequency,
+            "freshness_days": freshness_days,
+            "current_value": history[-1]["value"] if history else None,
+            "last_updated": history[-1]["date"] if history else None,
+            "data_lag_days": data_lag_days,
+            "is_stale": data_lag_days is not None and data_lag_days > freshness_days,
+            "history": history,
+        }
 
 
 def _cached_liquidity_build(

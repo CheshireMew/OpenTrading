@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="background" x2="1" y2="1"><stop stop-color="#102c27"/><stop offset="1" stop-color="#0e171a"/></linearGradient>
+    <linearGradient id="area" x2="0" y2="1"><stop stop-color="#72dbb4" stop-opacity=".16"/><stop offset="1" stop-color="#72dbb4" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#background)"/>
+  <g stroke="#c7e5da" stroke-opacity=".07"><path d="M0 130H1200M0 260H1200M0 390H1200M0 520H1200"/><path d="M130 0V630M330 0V630M530 0V630M730 0V630M930 0V630M1130 0V630"/></g>
+  <path d="M0 550L90 520 165 542 255 470 330 492 420 410 500 450 595 375 660 401 755 290 825 320 920 210 1010 240 1110 125 1200 150V630H0Z" fill="url(#area)"/>
+  <path d="M0 550L90 520 165 542 255 470 330 492 420 410 500 450 595 375 660 401 755 290 825 320 920 210 1010 240 1110 125 1200 150" stroke="#72dbb4" stroke-opacity=".5" stroke-width="3" fill="none"/>
+  <g font-family="Segoe UI,Microsoft YaHei,Arial,sans-serif">
+    <rect x="72" y="70" width="10" height="46" rx="2" fill="#72dbb4"/>
+    <text x="104" y="109" fill="#f0f7f3" font-size="48" font-weight="650" letter-spacing="-1.5">OpenTrading</text>
+    <text x="72" y="263" fill="#f0f7f3" font-size="62" font-weight="650" letter-spacing="-1">行情图表与投资研究工具</text>
+    <text x="74" y="329" fill="#bfcec9" font-size="30">定投模拟 · 资产对比 · 市场观察</text>
+    <text x="74" y="383" fill="#bfcec9" font-size="26">Market charts · DCA · Pine backtesting</text>
+    <path d="M74 477H1126" stroke="#bfcec9" stroke-opacity=".25"/>
+    <text x="74" y="535" fill="#72dbb4" font-size="24">trade.blacknico.com</text>
+    <text x="1126" y="535" fill="#bfcec9" font-size="22" text-anchor="end">开源 · 无需登录</text>
+  </g>
+</svg>

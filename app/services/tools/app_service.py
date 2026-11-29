@@ -9,8 +9,7 @@ from datetime import timedelta
 from app.application.errors import InvalidRequestError
 
 from app.infra.cache import CacheService, optional_cache_aget, optional_cache_aset
-from app.domain.market.index_catalog import get_index_instrument
-from app.services.market.symbol_catalog import get_supported_crypto_symbols, resolve_market_asset
+from app.services.market.symbol_catalog import get_market_symbol_source, resolve_market_asset
 from app.infra.executor import run_tool
 from app.contracts.tools import ComparePairsCommand, DCA_MAX_DAYS, DCA_STRATEGY_KEYS, SimulateDcaCommand
 from app.services.tools.dca_service import DCAService
@@ -55,7 +54,7 @@ class ToolsAppService:
             f"{command.symbol}:{start_date_str}:{command.amount}:{command.investment_time}:"
             f"{command.timezone}:{command.strategy}:{json.dumps(command.strategy_params or {}, sort_keys=True)}"
         )
-        return f"dca:v3:{hashlib.md5(raw.encode()).hexdigest()}"
+        return f"dca:v4:{hashlib.md5(raw.encode()).hexdigest()}"
 
     def _validate_dca(self, command: SimulateDcaCommand) -> None:
         resolved_asset = resolve_market_asset(command.symbol)
@@ -67,15 +66,21 @@ class ToolsAppService:
     def _validate_compare(self, command: ComparePairsCommand) -> tuple[str, str]:
         if command.timeframe not in {"5m", "15m", "1h", "4h", "1d", "1w", "1M"}:
             raise InvalidRequestError("对比周期不受支持")
-        symbol_a = command.symbol_a.upper()
-        symbol_b = command.symbol_b.upper()
-        valid_symbols = set(get_supported_crypto_symbols())
-        valid_bases = {symbol.split("/")[0] for symbol in valid_symbols}
-        if symbol_a not in valid_bases and symbol_a not in valid_symbols and get_index_instrument(symbol_a) is None:
+        symbol_a = command.symbol_a.strip().upper()
+        symbol_b = command.symbol_b.strip().upper()
+        resolved_a = resolve_market_asset(symbol_a)
+        resolved_b = resolve_market_asset(symbol_b)
+        # Configured favourites are not the exchange's listing universe. Use
+        # the same resolver as the history reader, including qualified venues.
+        if resolved_a is None or resolved_a["asset_class"] == "cash":
             raise InvalidRequestError(f"无效标的 {symbol_a}")
-        if symbol_b not in valid_bases and symbol_b not in valid_symbols and get_index_instrument(symbol_b) is None:
+        if resolved_b is None or resolved_b["asset_class"] == "cash":
             raise InvalidRequestError(f"无效标的 {symbol_b}")
-        if symbol_a == symbol_b:
+        source_a = get_market_symbol_source(symbol_a) if resolved_a["asset_class"] == "crypto" else None
+        source_b = get_market_symbol_source(symbol_b) if resolved_b["asset_class"] == "crypto" else None
+        if resolved_a["symbol"] == resolved_b["symbol"] or (
+            source_a is not None and source_b is not None and source_a.storage_symbol == source_b.storage_symbol
+        ):
             raise InvalidRequestError("两个标的不能相同")
         return symbol_a, symbol_b
 

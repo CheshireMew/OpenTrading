@@ -4,7 +4,7 @@ OpenTrading uses a small set of public data sources. Runtime configuration lives
 
 ## Required
 
-- `DATABASE_URL`: the only database entrypoint. Use PostgreSQL for normal use; SQLite is used by tests.
+- `DATABASE_URL`: the only database entrypoint. Local use supports SQLite or PostgreSQL; database preparation and migrations run through the launcher or `scripts.prepare_db`.
 - Binance public APIs: spot, USD-M futures, and Web3 endpoints are configured by the `BINANCE_*` settings.
 - All 19 index charts use Yahoo Finance's free native chart feed for delayed intraday candles. US benchmarks and ICE DXY also use native daily OHLC; VIX retains Cboe's daily archive, while Chinese/Hong Kong indices prefer Tencent's free, paged daily archive with the existing long-history fallbacks (including pre-launch back series). `HSTECH.HK` is the verified Hang Seng TECH index identity. Index charts use points, localized names and ticker badges; ETF research pricing remains separate. Weekly/monthly candles aggregate daily observations; 30m uses 15m and 4h uses hourly observations with matching candle boundaries. The shared adapter validates index identity/period, limits HTTP connections to 3 and the response cache to 32 entries/32,000 candles, and persists confirmed intraday history. Conservative rolling history windows are 29 days (1m), 59 days (other minutes) and 729 days (hourly); delayed status and limits are displayed with the instrument. No paid feeds are configured.
 - Crypto candles and Bitcoin technical indicators use native public REST endpoints. The supported exchange gateways are `binance`, `binanceusdm`, and `okx`; they reuse bounded connection pools without loading exchange-wide market tables. Chart candles share the existing history store with research and CLI readers. Failed upstream reads remain errors and are never cached as an empty history boundary.
@@ -18,7 +18,7 @@ Fetched and confirmed index intraday source periods are saved automatically, inc
 - Alternative.me provides Fear & Greed data.
 - Mempool.space and DefiLlama provide selected on-chain and stablecoin liquidity inputs.
 
-Market signals collect on-chain, sentiment, and Bitcoin technical data. Macro indicator collection and FRED integration were retired on 2026-10-17. Existing macro history remains stored for reference, but is excluded from indicator responses and data-health freshness checks. Stock catalogs, index price history and benchmark currency conversion remain available without a FRED API key. Retired source snapshots are kept only in local archives and are not included in this repository.
+The Bitcoin section of Macro Signals collects on-chain, sentiment, and Bitcoin technical data. The former Macro indicator category was retired on 2026-10-17; its stored history is excluded from those indicator responses and their freshness checks. The separate Dollar Liquidity section uses the current market-history service with FRED and US Treasury sources. Latest FRED observations can use the public CSV feed without a key; complete vintage history requires `FRED_API_KEY`. Stock catalogs, index price history and benchmark currency conversion remain available without that key. Retired source snapshots are kept only in local archives and are not included in this repository.
 
 ## Diagnostics
 

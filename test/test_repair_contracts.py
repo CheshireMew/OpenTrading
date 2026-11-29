@@ -42,7 +42,7 @@ def test_correct_dca_reaches_the_public_tools_response(api_harness, monkeypatch)
 
         async def aget(self, key):
             self.keys.append(key)
-            return {"old_incorrect_result": True} if not key.startswith("dca:v3:") else None
+            return {"old_incorrect_result": True} if not key.startswith("dca:v4:") else None
 
         async def aset(self, *_args, **_kwargs):
             pass
@@ -60,7 +60,7 @@ def test_correct_dca_reaches_the_public_tools_response(api_harness, monkeypatch)
     assert value["final_value"] == 2000
     assert value["total_invested"] == -6982.01
     assert value["history"][-1]["coins"] == 2
-    assert cache.keys and all(key.startswith("dca:v3:") for key in cache.keys)
+    assert cache.keys and all(key.startswith("dca:v4:") for key in cache.keys)
     export_fixture("dca.json", {"command": command, "response": value})
     export_fixture("tools-contract.json", client.get("/api/v1/tools/contract").json())
     export_fixture("symbols.json", client.get("/api/v1/symbols").json())

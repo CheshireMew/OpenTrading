@@ -18,7 +18,10 @@ BINANCE_CHART_INTERVALS = {"5m", "15m", "1h", "4h", "1d"}
 async def get_market_observations(symbols: str = Query(max_length=4096), extended: bool = False,
         service=Depends(get_binance_market_intel_service)):
     """Shared public observations. Visitors evaluate their own alert rules."""
-    requested = set(symbol.upper().replace("/", "") for symbol in symbols.split(",") if symbol)
+    # Qualified spot/perpetual identities need their slash for the shared
+    # market resolver. Only bare spot pairs use the compact legacy key.
+    requested = {value if ":" in value else value.replace("/", "")
+                 for symbol in symbols.split(",") if (value := symbol.strip().upper())}
     if len(requested) > 100:
         from fastapi import HTTPException
         raise HTTPException(422, "At most 100 symbols are allowed")

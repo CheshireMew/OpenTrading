@@ -51,6 +51,10 @@
               {{ item }}
             </button>
           </div>
+          <RouterLink :to="{ name: 'Dashboard', query: { symbol: chartSymbol, timeframe: interval.replace('min', 'm') } }"
+            class="app-icon-button" :aria-label="t('chartControls.openWorkspace')" :title="t('chartControls.openWorkspace')">
+            <ArrowTopRightOnSquareIcon class="h-5 w-5" />
+          </RouterLink>
           <button
             type="button"
             class="inline-flex h-10 w-10 flex-none items-center justify-center border border-[var(--ui-border)] bg-white text-stone-600 transition hover:bg-[var(--ui-hover)] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
@@ -175,13 +179,10 @@
           </div>
         </aside>
 
-        <main class="web3-chart-plot min-h-[320px] min-w-0 overflow-hidden bg-[var(--ui-panel)] p-4 lg:min-h-0">
-          <p v-if="!chartData.length && detailLoading" role="status" class="text-center text-sm app-muted">{{ t('web3Rank.refreshing') }}</p>
-          <TradingViewChart
-            :data="chartData"
-            :volume-data="volumeData"
-            :colors="chartColors"
-          />
+        <main class="web3-chart-plot min-h-[320px] min-w-0 overflow-hidden bg-[var(--ui-panel)] lg:min-h-0">
+          <MarketChart v-if="token?.platform && token?.contract_address"
+            :symbol="chartSymbol"
+            :timeframe="interval.replace('min', 'm')" :title="token.symbol || ''" />
         </main>
       </div>
     </section>
@@ -189,10 +190,10 @@
 </template>
 
 <script setup lang="ts">
-import { XMarkIcon } from '@heroicons/vue/24/outline'
+import { XMarkIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
+import { RouterLink } from 'vue-router'
 import AddToResearchButton from '@/components/research/AddToResearchButton.vue'
-import TradingViewChart from '@/components/TradingViewChart.vue'
-import type { TradingViewChartColors } from '@/components/useTradingViewChart'
+import MarketChart from '@/components/MarketChart.vue'
 import Web3TokenIcon from '@/components/market/Web3TokenIcon.vue'
 import { useModalDialog } from '@/composables/useModalDialog'
 import { computed } from 'vue'
@@ -201,8 +202,6 @@ import type {
   BinanceWeb3HeatRankItem,
   BinanceWeb3TokenAudit,
   BinanceWeb3TokenDynamic,
-  CandlestickData,
-  VolumeData,
 } from '@/modules/market/contracts'
 
 const { t } = useI18n()
@@ -217,9 +216,6 @@ const props = defineProps<{
   detailError: string
   dynamic: BinanceWeb3TokenDynamic | null
   audit: BinanceWeb3TokenAudit | null
-  chartData: CandlestickData[]
-  volumeData: VolumeData[]
-  chartColors: TradingViewChartColors
   formatScore: (value: number | null | undefined) => string
   formatPrice: (value: number | null | undefined) => string
   formatSigned: (value: number | null | undefined, digits?: number, suffix?: string, withSign?: boolean) => string
@@ -234,6 +230,10 @@ const emit = defineEmits<{
 }>()
 
 const { dialogRef } = useModalDialog(computed(() => props.open && !props.inline), () => emit('close'))
+const chartSymbol = computed(() => {
+  const platform = props.token?.platform || '', address = props.token?.contract_address?.trim() || ''
+  return `web3:${platform}:${platform === 'solana' ? address : address.toLowerCase()}`
+})
 const sentimentLabel = (value?: string | null) => value && ['bullish', 'bearish', 'neutral'].includes(value.toLowerCase())
   ? t('web3Rank.sentiments.' + value.toLowerCase()) : value || '--'
 const riskLabel = (value?: string | null) => value && ['low', 'medium', 'high', 'unknown'].includes(value.toLowerCase())
@@ -242,7 +242,7 @@ const riskLabel = (value?: string | null) => value && ['low', 'medium', 'high', 
 
 <style scoped>
 .web3-chart-plot { display: flex; flex-direction: column; }
-.web3-chart-plot > :deep(.trading-chart) { flex: 1; height: auto; }
+.web3-chart-plot > .market-chart { flex: 1; height: auto; }
 @media (max-width: 1023px) {
   .web3-chart-body { display:flex; flex-direction:column; }
   .web3-chart-body > aside { flex:none; }

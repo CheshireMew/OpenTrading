@@ -1,18 +1,14 @@
-import { DARK_PALETTE } from '@/theme/palette.mjs'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { useTheme } from '@/composables/useTheme'
 import { binanceMarketApi } from './api'
 import type {
   BinanceContractResearchDetailResponse,
 } from './contracts'
 import { displaySymbol, type ChartDialogState } from './binanceMarketShared'
-import { useKlineSeries } from './useKlineSeries'
 
 export function useBinanceSymbolChart() {
   const { t } = useI18n()
-  const { theme } = useTheme()
   const chartDialog = ref<ChartDialogState>({
     open: false,
     rawSymbol: '',
@@ -32,52 +28,7 @@ export function useBinanceSymbolChart() {
     if (chartDialog.value.market === 'usdm') return t('binanceMarket.market.usdm')
     return t('binanceMarket.marketFallback')
   })
-  const chartEnabled = computed(() => chartDialog.value.open && Boolean(chartSymbol.value))
   const contractDetailEnabled = computed(() => chartDialog.value.open && chartDialog.value.market === 'usdm' && Boolean(chartDialog.value.rawSymbol))
-  const chartColors = computed(() => {
-    const isDark = theme.value === 'dark'
-    return {
-      bg: isDark ? DARK_PALETTE.canvas : '#ffffff',
-      grid: isDark ? DARK_PALETTE.grid : '#e2e8f0',
-      text: isDark ? DARK_PALETTE.muted : '#475569',
-      upColor: isDark ? DARK_PALETTE.positive : '#10b981',
-      downColor: isDark ? DARK_PALETTE.negative : '#ef4444',
-    }
-  })
-  const {
-    chartData,
-    volumeData,
-    loadingMore: chartLoadingMore,
-    loading: chartLoading,
-    loadError: chartLoadError,
-    loadMore: loadMoreChartHistory,
-    retry: retryChart,
-  } = useKlineSeries(chartSymbol, chartTimeframe, {
-    enabled: chartEnabled,
-    source: {
-      key: computed(() => `binance:${chartDialog.value.market}:${chartSymbol.value}:${chartTimeframe.value}`),
-      latest: async (limit) => (await binanceMarketApi.getBinanceMarketKlines({
-        symbol: chartSymbol.value,
-        market: chartDialog.value.market || 'spot',
-        interval: chartTimeframe.value,
-        limit,
-      })).items || [],
-      tail: async (limit) => (await binanceMarketApi.getBinanceMarketKlines({
-        symbol: chartSymbol.value,
-        market: chartDialog.value.market || 'spot',
-        interval: chartTimeframe.value,
-        limit,
-      })).items || [],
-      before: async (endTime, limit) => (await binanceMarketApi.getBinanceMarketKlines({
-        symbol: chartSymbol.value,
-        market: chartDialog.value.market || 'spot',
-        interval: chartTimeframe.value,
-        limit,
-        end_time: endTime,
-      })).items || [],
-    },
-  })
-
   const openChart = (
     item: { symbol?: string | null; market?: string | null; market_label?: string | null },
   ) => {
@@ -132,19 +83,11 @@ export function useBinanceSymbolChart() {
     chartMarketLabel,
     chartTimeframe,
     chartTimeframes,
-    chartColors,
-    chartData,
-    volumeData,
-    chartLoadingMore,
-    chartLoading,
-    chartError: computed(() => chartLoadError.value ? t('binanceMarket.chartLoadFailed') : ''),
     contractDetail,
     contractDetailLoading,
     contractDetailError,
     openChart,
     closeChart,
-    loadMoreChartHistory,
-    retryChart,
   }
 }
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
 from app.infra.market_data.chart import ChartMarketClient
 from app.infra.market_data.symbol_icons import SymbolIconClient
@@ -49,6 +50,9 @@ class ChartWorkspaceMarket:
         self.channels: dict[tuple[str, str], tuple[asyncio.Task, set[asyncio.Queue]]] = {}
         self.channel_status: dict[tuple[str,str],dict] = {}
         self.replay_requests: dict[tuple, asyncio.Task] = {}
+        self.bar_requests: dict[tuple, asyncio.Task] = {}
+        self.bar_cache: OrderedDict[tuple, tuple[float, ChartBars]] = OrderedDict()
+        self.bar_waiters: dict[tuple, int] = {}
 
     async def replay_bars(self, key, timeframe, limit, start, end):
         """Share concurrent public history reads; personal replay stays in the browser."""
@@ -175,6 +179,53 @@ class ChartWorkspaceMarket:
         return found
 
     async def bars(self, key: str, timeframe: str, limit=1000, start=None, end=None) -> ChartBars:
+        """Share history reads across visitors; keep the changing tail short-lived."""
+        if self._closed:
+            raise RuntimeError("行情服务已关闭")
+        now = int(time.time() * 1000)
+        end = min(end if end is not None else now, now)
+        latest = end >= now - 2000
+        identity = (key, timeframe, limit, start, ("latest", end // 60000) if latest else end)
+        cached = self.bar_cache.get(identity)
+        if cached and cached[0] > time.monotonic():
+            self.bar_cache.move_to_end(identity)
+            return cached[1]
+        task = self.bar_requests.get(identity)
+        if task is None:
+            async def load():
+                result = await self._load_bars(key, timeframe, limit, start, end)
+                changing = latest or not result.bars or any(not bar.closed or bar.closeTime > now for bar in result.bars)
+                if not self._closed:
+                    self.bar_cache[identity] = (time.monotonic() + (2 if changing else 1800), result)
+                    self.bar_cache.move_to_end(identity)
+                    bar_count = sum(len(value[1].bars) for value in self.bar_cache.values())
+                    while len(self.bar_cache) > 64 or bar_count > 32000:
+                        _, expired = self.bar_cache.popitem(last=False)
+                        bar_count -= len(expired[1].bars)
+                return result
+            task = asyncio.create_task(load())
+            self.bar_requests[identity] = task
+            def finished(completed):
+                if self.bar_requests.get(identity) is completed:
+                    self.bar_requests.pop(identity, None)
+                if not completed.cancelled():
+                    completed.exception()
+            task.add_done_callback(finished)
+        self.bar_waiters[identity] = self.bar_waiters.get(identity, 0) + 1
+        try:
+            return await asyncio.shield(task)
+        finally:
+            remaining = self.bar_waiters[identity] - 1
+            if remaining:
+                self.bar_waiters[identity] = remaining
+            else:
+                self.bar_waiters.pop(identity, None)
+                if not task.done():
+                    task.cancel()
+                    if self.bar_requests.get(identity) is task:
+                        self.bar_requests.pop(identity, None)
+
+    async def _load_bars(self, key: str, timeframe: str, limit=1000, start=None, end=None) -> ChartBars:
         info = await self.resolve(key)
         if timeframe not in info.timeframes:
             raise ValueError(f"{info.name} 不支持 {timeframe} 周期")
@@ -464,11 +515,12 @@ class ChartWorkspaceMarket:
     async def close(self):
         self._closed = True
         tasks = ([task for task,_ in self.channels.values()] + list(self.replay_requests.values())
-                 + list(self._catalog_tasks.values()))
+                 + list(self._catalog_tasks.values()) + list(self.bar_requests.values()))
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self.channels.clear()
+        self.bar_cache.clear()
         await self.indices.close()
         if self.daily_history is not None:
             await self.daily_history.close()

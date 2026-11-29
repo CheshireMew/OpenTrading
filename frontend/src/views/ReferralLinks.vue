@@ -18,7 +18,7 @@
                 <span class="referral-icon" :class="{ 'referral-icon--app': section.id === 'wallets', 'referral-icon--monochrome': provider.icon.monochrome }" aria-hidden="true"><img :src="provider.icon.src" alt="" width="26" height="26" /></span>
                 <h3>{{ t('referrals.' + provider.name) }}</h3>
               </div>
-              <a :href="provider.url" target="_blank" rel="noopener noreferrer" :class="section.id === 'exchanges' ? 'app-button-primary' : 'app-button-secondary'">
+              <a :href="provider.url" target="_blank" rel="sponsored noopener noreferrer" :class="section.id === 'exchanges' ? 'app-button-primary' : 'app-button-secondary'">
                 {{ t('referrals.' + section.action) }}<ArrowUpRightIcon aria-hidden="true" />
               </a>
             </header>

@@ -29,6 +29,9 @@ class LiquidityView:
     def liquidity(self, *, days: int = 365, change_days: int = 30) -> dict[str, Any]:
         return LiquidityService(self._database).build(days=days, change_days=change_days)
 
+    def indicator_history(self, indicator_id: str, *, days: int = 365) -> dict[str, Any]:
+        return LiquidityService(self._database).indicator_history(indicator_id, days=days)
+
     def refresh(self, *, request_id: str | None = None) -> dict[str, Any]:
         scheduler = JobScheduler(self._config, self._database)
         job = scheduler.ensure_preset(LIQUIDITY_REFRESH_JOB)

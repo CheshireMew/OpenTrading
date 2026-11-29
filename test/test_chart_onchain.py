@@ -140,7 +140,7 @@ async def test_source_prices_and_persisted_history_never_mix(chain_market):
 
 
 @pytest.mark.asyncio
-async def test_sparse_chain_history_uses_actual_records_without_assuming_cached_gaps_are_complete(chain_market):
+async def test_sparse_chain_history_uses_actual_records_without_assuming_cached_gaps_are_complete(chain_market, monkeypatch):
     market, _, client, store = chain_market
     await market.symbols(wait_for_refresh=True)
     key = f"web3:bsc:{ADDRESS}"
@@ -153,6 +153,11 @@ async def test_sparse_chain_history_uses_actual_records_without_assuming_cached_
     now = int(time.time() * 1000)
     opening = now // 60000 * 60000
     client.rows = [client.rows[-1], [opening, 100, 103, 99, 101, 10]]
+    # After the short live-tail TTL, a newly observed trade must refresh the tape.
+    from types import SimpleNamespace
+    import app.services.chart_workspace_market as module
+    clock = time.monotonic
+    monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock() + 3))
     live = await market.bars(key, "1m", 2)
     assert live.bars[-1].closed is False
     assert opening not in [row[0] for row in store.get_before(market._storage_symbol(live.symbol), "1m", now + 1, 10)]

@@ -33,23 +33,26 @@ function setup() {
 test('moving averages retain legacy inputs and safely read saved additional lines', () => {
   const { movingAverageLines } = setup()
   const legacy = { length: 120, source: 'Open', offset: -2, color: '#ff0000' }
-  assert.deepEqual(movingAverageLines(legacy), [{ id: 'primary', ...legacy }])
-  assert.deepEqual(movingAverageLines({ ...legacy, additionalLines: '{invalid' }), [{ id: 'primary', ...legacy }])
+  assert.deepEqual(movingAverageLines(legacy), [{ id: 'primary', ...legacy, width: 2 }])
+  assert.deepEqual(movingAverageLines({ ...legacy, additionalLines: '{invalid' }), [{ id: 'primary', ...legacy, width: 2 }])
   const lines = movingAverageLines({ ...legacy, additionalLines: JSON.stringify([
     { id: 'primary', length: 200, color: '#00ff00' }, { id: 'primary', length: 60 },
   ]) })
   assert.deepEqual(lines.map(line => line.length), [120, 200, 60])
   assert.ok(lines.every(line => line.source === 'Open'))
   assert.equal(new Set(lines.map(line => line.id)).size, 3)
+  assert.deepEqual(movingAverageLines({ width: 3, additionalLines: JSON.stringify([
+    { width: 0 }, { width: 99 }, { width: 'invalid' },
+  ]) }).map(line => line.width), [3, 1, 5, 2])
 })
 
 test('each average line owns its native inputs and stable series while updates are batched', () => {
   const { descriptors, registerMovingAverageDefinitions, instances, output, context } = setup()
   const descriptor = descriptors.get('ema')
   registerMovingAverageDefinitions(); assert.equal(descriptors.get('ema'), descriptor)
-  const instance = descriptor.create(), inputs = { ...descriptor.defaultInputs(), additionalLines: JSON.stringify([
-    { id: 'slow', length: 120, source: 'Open', offset: 1, color: '#ff0000' },
-    { id: 'long', length: 200, source: 'High', offset: -2, color: '#00ff00' },
+  const instance = descriptor.create(), inputs = { ...descriptor.defaultInputs(), width: 3, additionalLines: JSON.stringify([
+    { id: 'slow', length: 120, source: 'Open', offset: 1, color: '#ff0000', width: 5 },
+    { id: 'long', length: 200, source: 'High', offset: -2, color: '#00ff00', width: 1 },
   ]) }
   instance.start(context, inputs)
   assert.equal(output.length, 1)
@@ -57,6 +60,7 @@ test('each average line owns its native inputs and stable series while updates a
   assert.deepEqual(instances.map(child => child.values.source), ['Close', 'Close', 'Close'])
   assert.deepEqual(instances.map(child => child.values.offset), [0, 1, -2])
   assert.equal(new Set(output.at(-1).series.map(series => series.id)).size, 3)
+  assert.deepEqual(output.at(-1).series.map(series => series.style.width), [3, 5, 1])
   const ids = output.at(-1).series.map(series => series.id)
   instance.setInputs({ color: '#123456' })
   assert.deepEqual(instances.map(child => child.updates), [1, 0, 0])
@@ -96,6 +100,10 @@ test('MA and EMA edit compact rows in a fixed dialog, cancel/reset, and restore 
       const workspace=new VelaWorkspace(host,{symbol:'TEST',timeframe:'60',data:bars,live:false,volume:false,watermark:false,persist:false,renderer:WorkspaceRenderer});
       const originals=new Map(['sma','ema'].map(type=>[type,getNativeIndicator(type)]));
       registerMovingAverageDefinitions();
+      // Constructing another chart must preserve the app's multi-line definitions.
+      const siblingHost=document.createElement('div');shell.append(siblingHost);
+      const sibling=new VelaWorkspace(siblingHost,{symbol:'TEST',timeframe:'60',data:bars,live:false,volume:false,persist:false});
+      await sibling.active.chart.ready();sibling.destroy();siblingHost.remove();
       const offHelp=installIndicatorHelp(host,()=>workspace), offLocale=localizeChart(host);
       const chart=workspace.active.chart, renderer=WorkspaceRenderer.forHost(workspace.active.host);
       const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -112,24 +120,29 @@ test('MA and EMA edit compact rows in a fixed dialog, cancel/reset, and restore 
           const initialHeight=host.querySelector('.vela-ind-dialog').offsetHeight;
           const compact=rows().every(row=>[...row.querySelectorAll('input,select')].every(control=>Math.abs(control.getBoundingClientRect().top-row.querySelector('input').getBoundingClientRect().top)<2));
           host.querySelector('.cw-ma-add').click();host.querySelector('.cw-ma-add').click();
-          change(1,'length','120');change(2,'length','200');change(1,'offset','1');change(2,'color','#ff0000');
+          change(1,'length','50');change(2,'length','200');change(1,'offset','1');change(2,'color','#ff0000');
+          change(0,'width','1');change(1,'width','4');change(2,'width','5');
           const sourceControl=host.querySelector('[data-ma-source]');sourceControl.value='Open';sourceControl.dispatchEvent(new Event('change',{bubbles:true}));await settle();
           const multiHeight=host.querySelector('.vela-ind-dialog').offsetHeight;
           const before=JSON.parse(JSON.stringify(handle.inputValues()));
+          const preview=renderer.readFeature('opentrading.indicatorPicking').geometry(handle.id);
+          const previewWidths=preview.map(line=>line.width);
           const output=renderOutput(getNativeIndicator(type),before);
           const extras=JSON.parse(before.additionalLines), lines=[before,...extras];
           const maths=output.series.every((series,index)=>JSON.stringify(series.points)===JSON.stringify(renderOutput(originals.get(type),{...lines[index],source:before.source}).series[0].points));
           const uniqueIds=new Set(output.series.map(series=>series.id)).size===3;
           footer(2);await settle();
           await open(handle);rows()[0].querySelector('.cw-ma-remove').click();await settle();const promoted=Number(rows()[0].querySelector('[data-field=length]').value);
+          const promotedWidth=Number(rows()[0].querySelector('[data-field=width]').value);
           footer(1);await settle();const cancelled=JSON.stringify(handle.inputValues())===JSON.stringify(before);
-          await open(handle);footer(0);await settle();const reset=rows().length===1&&rows()[0].querySelector('[data-field=length]').value==='20';footer(1);await settle();
+          await open(handle);footer(0);await settle();const reset=rows().length===1&&rows()[0].querySelector('[data-field=length]').value==='20'&&rows()[0].querySelector('[data-field=width]').value==='2';footer(1);await settle();
           const resetCancelled=JSON.stringify(handle.inputValues())===JSON.stringify(before);
           const state=workspace.getState();handle.setInputs({additionalLines:'[]'});workspace.applyState(state);await settle();
           const restored=chart.indicators().find(item=>item.nativeType===type);await open(restored);
           const savedLengths=rows().map(row=>Number(row.querySelector('[data-field=length]').value));
+          const savedWidths=rows().map(row=>Number(row.querySelector('[data-field=width]').value));
           const geometry=renderer.readFeature('opentrading.indicatorPicking').geometry(restored.id);
-          checked.push({type,initialHeight,multiHeight,compact,maths,uniqueIds,promoted,cancelled,reset,resetCancelled,savedLengths,sharedSource:host.querySelectorAll('[data-ma-source]').length===1&&host.querySelector('[data-ma-source]').value==='Open',paintedLines:geometry.length});
+          checked.push({type,initialHeight,multiHeight,compact,maths,uniqueIds,previewWidths,promoted,promotedWidth,cancelled,reset,resetCancelled,savedLengths,savedWidths,restoredWidths:geometry.map(line=>line.width),sharedSource:host.querySelectorAll('[data-ma-source]').length===1&&host.querySelector('[data-ma-source]').value==='Open',paintedLines:geometry.length});
           footer(2);await settle();
         }
         return checked;
@@ -138,8 +151,10 @@ test('MA and EMA edit compact rows in a fixed dialog, cancel/reset, and restore 
     for (const item of result) {
       assert.equal(item.initialHeight, 440, JSON.stringify(item));assert.equal(item.multiHeight, item.initialHeight, JSON.stringify(item))
       assert.equal(item.compact, true, JSON.stringify(item));assert.equal(item.maths, true, JSON.stringify(item));assert.equal(item.uniqueIds, true, JSON.stringify(item))
-      assert.equal(item.promoted, 120, JSON.stringify(item));assert.equal(item.cancelled, true, JSON.stringify(item));assert.equal(item.reset, true, JSON.stringify(item));assert.equal(item.resetCancelled, true, JSON.stringify(item))
-      assert.deepEqual(item.savedLengths, [20, 120, 200]);assert.equal(item.paintedLines, 3)
+      assert.deepEqual(item.previewWidths, [1, 4, 5]);assert.equal(item.promotedWidth, 4)
+      assert.equal(item.promoted, 50, JSON.stringify(item));assert.equal(item.cancelled, true, JSON.stringify(item));assert.equal(item.reset, true, JSON.stringify(item));assert.equal(item.resetCancelled, true, JSON.stringify(item))
+      assert.deepEqual(item.savedLengths, [20, 50, 200]);assert.equal(item.paintedLines, 3)
+      assert.deepEqual(item.savedWidths, [1, 4, 5]);assert.deepEqual(item.restoredWidths, [1, 4, 5])
       assert.equal(item.sharedSource, true)
     }
   } finally { await page.close() }

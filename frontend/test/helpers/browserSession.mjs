@@ -142,7 +142,8 @@ export async function browserSession({ publicSite = true } = {}) {
       await protocol.send('Page.navigate', { url: origin + '/__tests__/blank' }, sessionId)
       await loaded
       return {
-        viewport: (width, height) => protocol.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, sessionId),
+        viewport: (width, height, deviceScaleFactor = 1) => protocol.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false }, sessionId),
+        mouse: (type, x, y, buttons = 0) => protocol.send('Input.dispatchMouseEvent', { type, x, y, buttons, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 }, sessionId),
         screenshot: async () => Buffer.from((await protocol.send('Page.captureScreenshot', { format: 'png' }, sessionId)).data, 'base64'),
         async evaluate(body, value) {
           const result = await protocol.send('Runtime.evaluate', {

@@ -1,8 +1,6 @@
-import { DARK_PALETTE } from '@/theme/palette.mjs'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
-import { useTheme } from '@/composables/useTheme'
 import { formatAdaptivePrice, formatCompactNumber, formatSignedPercent, formatRatioPercent } from '@/modules/format'
 import { binanceWeb3Api } from './api'
 import type {
@@ -23,7 +21,6 @@ const changeClass = (value: number | null | undefined) => {
 
 export function useWeb3MarketRankPage() {
   const { t } = useI18n()
-  const { theme } = useTheme()
   const loading = ref(false)
   const errorKey = ref('')
   const error = computed(() => (errorKey.value ? t(errorKey.value) : ''))
@@ -40,17 +37,6 @@ export function useWeb3MarketRankPage() {
       ...WEB3_SUPPORTED_CHAIN_OPTIONS,
     ]
   ))
-
-  const web3ChartColors = computed(() => {
-    const isDark = theme.value === 'dark'
-    return {
-      bg: isDark ? DARK_PALETTE.canvas : '#ffffff',
-      grid: isDark ? DARK_PALETTE.grid : '#e2e8f0',
-      text: isDark ? DARK_PALETTE.muted : '#475569',
-      upColor: isDark ? DARK_PALETTE.positive : '#10b981',
-      downColor: isDark ? DARK_PALETTE.negative : '#ef4444',
-    }
-  })
 
   const addressPnlRequestKey = () => addressChainId.value
 
@@ -127,9 +113,6 @@ export function useWeb3MarketRankPage() {
     retryWeb3TokenDetail: heatRank.retryWeb3TokenDetail,
     web3KlineInterval: heatRank.web3KlineInterval,
     web3KlineIntervals: WEB3_KLINE_INTERVALS,
-    web3ChartData: heatRank.web3ChartData,
-    web3VolumeData: heatRank.web3VolumeData,
-    web3ChartColors,
     web3Sort: heatRank.web3Sort,
     fetchWeb3HeatRank: heatRank.fetchWeb3HeatRank,
     toggleWeb3Sort: heatRank.toggleWeb3Sort,

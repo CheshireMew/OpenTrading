@@ -2,6 +2,31 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { browserSession } from './helpers/browserSession.mjs'
 
+test('the shared symbol dialog completes its catalog when opened and selects a newly discovered listing', {
+  timeout: 30_000, skip: !process.env.OPENTRADING_TEST_BROWSER,
+}, async () => {
+  const browser = await browserSession(), page = await browser.page(await browser.context())
+  try {
+    const result = await page.evaluate(`
+      const {createApp,ref,h,nextTick}=await import('/test/helpers/vuePage.ts');
+      const i18n=(await import('/src/i18n/index.ts')).default;i18n.global.locale.value='zh-CN';
+      await import('/src/style.css');
+      const {marketCatalogApi}=await import('/src/modules/market/api.ts');
+      const item=base=>({symbol:base+'/USDT',name:base+'/USDT',asset_class:'crypto',market:'CRYPTO',exchange:'BINANCE',currency:'USDT',aliases:[base]});
+      const calls=[];marketCatalogApi.getSymbols=async wait=>{calls.push(wait);return wait?[item('BTC'),item('QQQB')]:[item('BTC')]};
+      const component=(await import('/src/components/SymbolSearchBox.vue')).default, selected=ref('BTC');
+      const app=createApp({setup:()=>()=>h(component,{modelValue:selected.value,outputMode:'base','onUpdate:modelValue':value=>selected.value=value})}).use(i18n);app.mount('#app');
+      const wait=async check=>{const end=performance.now()+4000;while(!check()){if(performance.now()>end)throw Error('Symbol selection did not settle');await new Promise(r=>setTimeout(r,20))}await nextTick()};
+      await wait(()=>calls.length===1);document.querySelector('.symbol-trigger').click();
+      await wait(()=>[...document.querySelectorAll('.symbol-result')].some(row=>row.textContent.includes('QQQB')));
+      const search=document.querySelector('input[type=search]');search.value='QQQB';search.dispatchEvent(new Event('input',{bubbles:true}));await nextTick();
+      document.querySelector('.symbol-result').click();await nextTick();
+      const result={calls,selected:selected.value,closed:!document.querySelector('[role=dialog]'),title:i18n.global.t('nav.compare'),label:i18n.global.t('compare.symbolB')};app.unmount();return result;
+    `)
+    assert.deepEqual(result, { calls: [false, true], selected: 'QQQB', closed: true, title: '资产对比', label: '资产 B' })
+  } finally { await page.close(); await browser.close() }
+})
+
 test('the chart automatically publishes new catalog entries and pauses refreshes with its lifecycle', {
   timeout: 45_000, skip: !process.env.OPENTRADING_TEST_BROWSER,
 }, async () => {

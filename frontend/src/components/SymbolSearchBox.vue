@@ -79,7 +79,7 @@
             </div>
             <div v-else-if="catalogError" role="alert" class="px-5 py-10 text-center text-sm text-rose-700 dark:text-rose-300">
               <p>{{ catalogError }}</p>
-              <button type="button" class="app-button-secondary app-touch-target mt-4" @click="loadCatalog">{{ t('common.retry') }}</button>
+              <button type="button" class="app-button-secondary app-touch-target mt-4" @click="loadCatalog(true)">{{ t('common.retry') }}</button>
             </div>
             <button
               v-else
@@ -201,17 +201,17 @@ const outputValue = (item: MarketSymbolSearchItem) => props.outputMode === 'base
 const openSearch = async () => {
   if (props.disabled) return
   open.value = true
-  await loadCatalog()
+  await loadCatalog(true)
 }
 
-const loadCatalog = async () => {
-  if (symbols.value.length) return
-  catalogLoading.value = true
+const loadCatalog = async (waitForRefresh = false) => {
+  if (symbols.value.length && !waitForRefresh) return
+  catalogLoading.value = !symbols.value.length
   catalogError.value = ''
   try {
-    await loadSymbols()
+    await loadSymbols(waitForRefresh)
   } catch {
-    catalogError.value = t('symbolSearch.loadFailed')
+    if (!symbols.value.length) catalogError.value = t('symbolSearch.loadFailed')
   } finally {
     catalogLoading.value = false
   }

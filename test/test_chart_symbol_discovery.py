@@ -144,7 +144,8 @@ async def test_discovered_products_load_history_replay_and_quotes_from_their_own
     assert quote.error is None and quote.price == 101 and quote.change_pct == 1
     spot = ":spot:" in key
     host, prefix = ("api.binance.com", "/api/v3") if spot else ("fapi.binance.com", "/fapi/v1")
-    assert state["calls"][(host, prefix + "/klines")] == 2
+    # Replay reuses the identical closed history page instead of downloading it again.
+    assert state["calls"][(host, prefix + "/klines")] == 1
     assert state["calls"][(host, prefix + "/ticker/24hr")] == 1
     if not spot:
         assert market._storage_symbol(history.symbol) == key

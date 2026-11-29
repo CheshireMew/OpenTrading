@@ -75,7 +75,7 @@ export function useAssetObservation() {
   async function readHistory(instrument: ChartSymbol, signal: AbortSignal): Promise<AssetHistory> {
     if (instrument.market === 'index') {
       const history = await apiGet('get_index_history', { query: { symbol: instrument.symbol, timeframe: '1d', start_date: '1970-01-01' }, timeout: 90000, signal })
-      return { bars: history.data ?? [], source: history.source, closeOnly: !!history.is_close_only, incomplete: false }
+      return { bars: history.data ?? [], source: history.source, closeOnly: !!history.is_close_only, incomplete: history.coverage?.complete !== true }
     }
     // The shared market store only covers its configured spot pairs.
     // Other chart symbols keep their own exchange and market via chart bars.

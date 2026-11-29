@@ -4,7 +4,8 @@ import type { InputValue, NativeIndicator, NativeIndicatorContext, NativeIndicat
 export const MA_LINES_KEY = 'additionalLines'
 export const MA_SOURCES = ['Close', 'Open', 'High', 'Low', 'HL2', 'HLC3', 'OHLC4', 'HLCC4'] as const
 export const MA_COLORS = ['#3786ff', '#f5a623', '#9b6dff', '#089981', '#e85d75', '#26c6da']
-export type MovingAverageLine = { id: string; length: number; source: string; offset: number; color: string }
+export const MA_WIDTHS = [1, 2, 3, 4, 5] as const
+export type MovingAverageLine = { id: string; length: number; source: string; offset: number; color: string; width: number }
 type Inputs = Record<string, InputValue>
 const integer = (value: unknown, fallback: number, min: number, max: number) =>
   typeof value === 'number' && Number.isFinite(value) ? Math.max(min, Math.min(max, Math.trunc(value))) : fallback
@@ -13,7 +14,7 @@ export function movingAverageLines(inputs: Inputs): MovingAverageLine[] {
   const source = MA_SOURCES.includes(inputs.source as typeof MA_SOURCES[number]) ? String(inputs.source) : 'Close'
   const read = (line: Record<string, unknown>, id: string): MovingAverageLine => ({
     id, length: integer(line.length, 20, 1, 5000), offset: integer(line.offset, 0, -500, 500),
-    source,
+    source, width: integer(line.width, 2, 1, 5),
     color: typeof line.color === 'string' && /^#[\da-f]{6}$/i.test(line.color) ? line.color : MA_COLORS[0]!,
   })
   // The first line keeps the original input keys, so existing layouts and scripts
@@ -39,16 +40,20 @@ export function registerMovingAverageDefinitions() {
     const label = type === 'sma' ? 'MA' : 'EMA'
     const descriptor: NativeIndicatorDescriptor = {
       ...original,
-      inputsSchema: () => [...original.inputsSchema(), { key: MA_LINES_KEY, title: 'Additional lines', type: 'string', defval: '[]' }],
-      defaultInputs: () => ({ ...original.defaultInputs(), [MA_LINES_KEY]: '[]' }),
+      inputsSchema: () => [...original.inputsSchema(),
+        { key: 'width', title: 'Width', type: 'int', defval: 2, min: 1, max: 5, step: 1 },
+        { key: MA_LINES_KEY, title: 'Additional lines', type: 'string', defval: '[]' }],
+      defaultInputs: () => ({ ...original.defaultInputs(), width: 2, [MA_LINES_KEY]: '[]' }),
       create() {
         let context: NativeIndicatorContext | undefined, inputs: Inputs = {}, batching = false, suspended = false
         const children = new Map<string, { line: MovingAverageLine; instance: NativeIndicator; output: NativeIndicatorOutput }>()
         const publish = () => {
           if (!context || batching || suspended) return
-          context.emit({ series: [...children.values()].flatMap(({ line, output }) => (output.series ?? []).map(series => ({
-            ...series, id: `${series.id}:${line.id}`, title: `${label} ${line.length}`,
-          }))) })
+          context.emit({ series: [...children.values()].flatMap(({ line, output }) => (output.series ?? []).map(series => {
+            const next = { ...series, id: `${series.id}:${line.id}`, title: `${label} ${line.length}` }
+            if (next.kind === 'line') next.style = { ...next.style, width: line.width }
+            return next
+          })) })
         }
         const batch = (run: () => void) => { batching = true; try { run() } finally { batching = false; publish() } }
         const configure = () => {

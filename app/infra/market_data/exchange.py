@@ -57,6 +57,7 @@ class ExchangeGateway:
         self._next_request = 0.0
         self._closed = False
         self._request_interval = 0.12 if exchange_id == "okx" else 0.1
+        self._spot_pair_cache: dict[str, tuple[float, bool]] = {}
 
     @property
     def client(self) -> httpx.Client:
@@ -99,6 +100,39 @@ class ExchangeGateway:
         if since is not None:
             params["startTime"] = since
         return base.rstrip("/") + ("/fapi/v1/klines" if futures else "/api/v3/klines"), params
+
+    def has_spot_pair(self, symbol: str) -> bool:
+        """Verify a cross pair without downloading an exchange-wide catalog."""
+        if self.exchange_id not in {"binance", "okx"}:
+            return False
+        pair = symbol.upper()
+        with self._lock:
+            cached = self._spot_pair_cache.get(pair)
+            if cached and cached[0] > time.monotonic():
+                return cached[1]
+        self._wait_for_slot(time.monotonic() + self.max_task_seconds)
+        if self.exchange_id == "binance":
+            response = self.client.get(settings.BINANCE_PUBLIC_BASE_URL.rstrip("/") + "/api/v3/exchangeInfo", params={"symbol": pair.replace("/", "")})
+            if response.status_code == 400 and response.json().get("code") == -1121:
+                exists = False
+            else:
+                response.raise_for_status()
+                payload = response.json()
+                if not isinstance(payload, dict) or not isinstance(payload.get("symbols"), list):
+                    raise MarketDataError("交易所品种信息格式无效")
+                exists = any(row.get("symbol") == pair.replace("/", "") and row.get("status") == "TRADING" for row in payload["symbols"])
+        else:
+            response = self.client.get("https://www.okx.com/api/v5/public/instruments", params={"instType": "SPOT", "instId": pair.replace("/", "-")})
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or payload.get("code") != "0" or not isinstance(payload.get("data"), list):
+                raise MarketDataError("交易所品种信息格式无效")
+            exists = any(row.get("instId") == pair.replace("/", "-") and row.get("state") == "live" for row in payload["data"])
+        with self._lock:
+            if len(self._spot_pair_cache) >= 128:
+                self._spot_pair_cache.pop(next(iter(self._spot_pair_cache)))
+            self._spot_pair_cache[pair] = (time.monotonic() + 600, exists)
+        return exists
 
     def fetch_ohlcv(
         self,

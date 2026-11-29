@@ -1,10 +1,11 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import './scripts/patch-vela.mjs'
 import { chartWorkspaceNotices } from './scripts/chart-workspace-notices.mjs'
+import { searchPages } from './scripts/search-pages.mjs'
 
 const velaPatchRevision = createHash('sha256')
   .update(readFileSync(path.resolve(__dirname, 'scripts/patch-vela.mjs')))
@@ -16,10 +17,19 @@ const DEV_API_HOST = process.env.OPENTRADING_API_HOST ?? '127.0.0.1'
 const DEV_API_PORT = Number(process.env.OPENTRADING_API_PORT ?? 8000)
 const DEV_API_TARGET = `http://${DEV_API_HOST}:${DEV_API_PORT}`
 
+function searchOptions(mode) {
+  const env = loadEnv(mode, __dirname, 'VITE_')
+  return {
+    publicSite: env.VITE_PUBLIC_SITE === 'true',
+    origin: env.VITE_PUBLIC_ORIGIN,
+    verification: env.VITE_GOOGLE_SITE_VERIFICATION,
+  }
+}
+
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   define: { __INTLIFY_JIT_COMPILATION__: true },
-  plugins: [vue(), chartWorkspaceNotices()],
+  plugins: [vue(), chartWorkspaceNotices(), searchPages(searchOptions(mode))],
   // Re-optimize the chart runtime when a local Vela correction changes.
   optimizeDeps: {
     esbuildOptions: {
@@ -87,4 +97,4 @@ export default defineConfig({
       },
     },
   }
-})
+}))

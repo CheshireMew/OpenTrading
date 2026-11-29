@@ -1,84 +1,57 @@
 <template>
-  <div class="app-page market-page">
-    <div class="app-page-inner-wide">
+  <div class="app-page market-page binance-market-page">
+    <div class="app-page-inner-wide binance-market-inner">
       <header class="app-workspace-header">
         <h1 class="app-title">{{ t('nav.binanceMarket') }}</h1>
-        <div class="flex flex-wrap items-center gap-3">
+        <div class="binance-header-actions">
           <AppLayoutSwitch v-model="pageLayout" :options="layoutOptions" />
           <button type="button" class="app-button-secondary" :aria-pressed="autoRefresh" @click="autoRefresh = !autoRefresh">
             <span class="binance-live-dot" :class="{ 'is-active': autoRefresh }" aria-hidden="true" />
             {{ t('binanceMarket.autoRefresh') }} · {{ autoRefresh ? t('binanceMarket.autoRefreshOn') : t('binanceMarket.autoRefreshOff') }}
           </button>
-          <button type="button" class="app-button-secondary" :disabled="loading" @click="fetchData">{{ loading ? t('binanceMarket.refreshing') : t('binanceMarket.refresh') }}</button>
+          <button type="button" class="app-icon-button binance-refresh" :disabled="loading" :aria-label="t('binanceMarket.refresh')" :title="loading ? t('binanceMarket.refreshing') : t('binanceMarket.refresh')" @click="fetchData"><ArrowPathIcon :class="{ 'animate-spin': loading }" aria-hidden="true" /></button>
         </div>
       </header>
-      <dl class="app-metric-strip">
-        <div v-for="card in summaryCards" :key="card.label"><dt :title="card.hint">{{ card.label }}</dt><dd>{{ card.value }}</dd></div>
-      </dl>
       <div v-if="error" role="alert" class="app-inline-note text-rose-700 dark:text-rose-300">{{ error }} <button type="button" class="ml-3 underline" :disabled="loading" @click="fetchData">{{ t('common.retry') }}</button></div>
-      <AppTabs id="binance" v-model="activeView" :label="t('nav.binanceMarket')" :tabs="viewTabs" />
-      <AppTabs v-show="activeView === 'rankings'" id="binance-rank" v-model="activeRank" :label="t('binanceMarket.rankTitle')" :tabs="rankTabs" />
-      <div class="market-workspace" :class="{ 'is-split': pageLayout === 'split', 'is-filters': pageLayout === 'filters' }">
-        <div class="market-search-toolbar">
-          <label class="block"><span class="sr-only">{{ t('workspaceViews.search') }}</span><input v-model="query" type="search" class="app-control w-full" :placeholder="t('workspaceViews.search')" /></label>
-          <button v-if="activeView === 'monitor'" type="button" class="market-filter-toggle app-button-secondary" :aria-expanded="filtersOpen" aria-controls="binance-filters" @click="filtersOpen = !filtersOpen">{{ t('ui.filters') }}</button>
-        </div>
-        <div v-if="activeView === 'monitor'" class="market-filter-summary flex flex-wrap items-center gap-3 text-xs app-muted" style="grid-column:1/-1">
-          <span>{{ t('binanceMarket.filters.' + mode) }} · {{ t('binanceMarket.market.' + marketFilter) }} · {{ t('binanceMarket.minRisePct') }} ≥ {{ minRisePct }}%</span>
-          <button v-if="mode !== 'all' || marketFilter !== 'all' || minRisePct !== 5" type="button" class="underline" @click="mode = 'all'; marketFilter = 'all'; minRisePct = 5">{{ t('ui.clearFilters') }}</button>
-        </div>
-        <aside v-show="activeView === 'monitor'" id="binance-filters" class="market-filters" :class="{ 'is-open': filtersOpen }">
-<div v-show="activeView === 'monitor'" class="binance-monitor-toolbar flex flex-col gap-3">
-              <div class="flex flex-col gap-4 px-2 xl:flex-row xl:items-center xl:justify-between">
-                <div class="flex flex-wrap items-baseline gap-3">
-
-                  <span class="bg-[var(--ui-accent)] px-2 py-0.5 text-xs font-semibold text-[var(--ui-onAccent)]">{{ monitor.quote_asset }}</span>
-                  <span class="text-xs text-slate-500 dark:text-slate-400">{{ t('binanceMarket.updatedAt', { time: formatTime(monitor.updated_at) }) }}</span>
-                </div>
-
-                <label class="app-control flex w-fit items-center gap-2 px-3 py-1.5 text-sm">
-                  <span class="text-slate-500 dark:text-slate-400">{{ t('binanceMarket.minRisePct') }}</span>
-                  <input v-model.number="minRisePct" type="number" min="1" max="30" step="0.5" class="w-14 bg-transparent text-center font-semibold text-slate-900 outline-none dark:text-white" />
-                </label>
+      <div class="binance-overview-row">
+        <AppTabs id="binance" v-model="activeView" :label="t('nav.binanceMarket')" :tabs="viewTabs" />
+        <dl class="binance-summary">
+          <div v-for="card in summaryCards" :key="card.label"><dt :title="card.hint">{{ card.label }}</dt><dd>{{ card.value }}</dd></div>
+        </dl>
+        <div class="binance-update"><span>{{ monitor.quote_asset }}</span><time>{{ t('binanceMarket.updatedAt', { time: formatTime(monitor.updated_at) }) }}</time></div>
+      </div>
+      <div class="market-workspace" :class="{ 'is-split': pageLayout === 'split', 'is-filters': pageLayout === 'filters' && activeView === 'monitor' }">
+        <div class="binance-controls">
+          <div class="market-search-toolbar">
+            <label class="block"><span class="sr-only">{{ t('workspaceViews.search') }}</span><input v-model="query" type="search" class="app-control w-full" :placeholder="t('workspaceViews.search')" /></label>
+            <button v-if="activeView === 'monitor'" type="button" class="market-filter-toggle app-button-secondary" :aria-expanded="filtersOpen" aria-controls="binance-filters" @click="filtersOpen = !filtersOpen"><AdjustmentsHorizontalIcon aria-hidden="true" />{{ t('ui.filters') }}</button>
+          </div>
+          <aside v-show="activeView === 'monitor'" id="binance-filters" class="market-filters" :class="{ 'is-open': filtersOpen }">
+            <div class="market-filter-group">
+              <div class="market-filter-options" role="group" :aria-label="t('binanceMarket.tables.monitor')">
+                <button v-for="item in [
+                  { key: 'focus', label: t('binanceMarket.filters.focus') },
+                  { key: 'momentum', label: t('binanceMarket.filters.momentum') },
+                  { key: 'natural', label: t('binanceMarket.filters.natural') },
+                  { key: 'all', label: t('binanceMarket.filters.all') },
+                ]" :key="item.key" type="button" @click="mode = item.key" class="app-segment-button" :class="{ 'is-active': mode === item.key }" :aria-pressed="mode === item.key">{{ item.label }}</button>
               </div>
-              <div class="market-filter-group flex flex-wrap items-center gap-3">
-                <div class="market-filter-options flex flex-wrap gap-2 border border-stone-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
-                  <button
-                    v-for="item in [
-                      { key: 'focus', label: t('binanceMarket.filters.focus') },
-                      { key: 'momentum', label: t('binanceMarket.filters.momentum') },
-                      { key: 'natural', label: t('binanceMarket.filters.natural') },
-                      { key: 'all', label: t('binanceMarket.filters.all') },
-                    ]"
-                    :key="item.key"
-                    @click="mode = item.key"
-                    class="app-segment-button"
-                    :class="{ 'is-active': mode === item.key }"
-                    :aria-pressed="mode === item.key"
-                  >
-                    {{ item.label }}
-                  </button>
-                </div>
-
-                <div class="market-filter-options flex flex-wrap gap-2 border border-stone-200 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
-                  <button
-                    v-for="item in [
-                      { key: 'all', label: t('binanceMarket.market.all') },
-                      { key: 'spot', label: t('binanceMarket.market.spot') },
-                      { key: 'usdm', label: t('binanceMarket.market.usdm') },
-                    ]"
-                    :key="item.key"
-                    @click="marketFilter = item.key"
-                    class="app-segment-button"
-                    :class="{ 'is-active': marketFilter === item.key }"
-                    :aria-pressed="marketFilter === item.key"
-                  >
-                    {{ item.label }}
-                  </button>
-                </div>
+              <div class="market-filter-options" role="group" :aria-label="t('binanceMarket.market.all')">
+                <button v-for="item in [
+                  { key: 'all', label: t('binanceMarket.market.all') },
+                  { key: 'spot', label: t('binanceMarket.market.spot') },
+                  { key: 'usdm', label: t('binanceMarket.market.usdm') },
+                ]" :key="item.key" type="button" @click="marketFilter = item.key" class="app-segment-button" :class="{ 'is-active': marketFilter === item.key }" :aria-pressed="marketFilter === item.key">{{ item.label }}</button>
               </div>
+              <label class="binance-rise-filter app-control">
+                <span>{{ t('binanceMarket.minRisePct') }}</span>
+                <input v-model.number="minRisePct" type="number" min="1" max="30" step="0.5" /><span>%</span>
+              </label>
+              <button v-if="mode !== 'all' || marketFilter !== 'all' || minRisePct !== 5" type="button" class="binance-clear-filters" @click="mode = 'all'; marketFilter = 'all'; minRisePct = 5">{{ t('ui.clearFilters') }}</button>
             </div>
-        </aside>
+          </aside>
+          <AppTabs v-show="activeView === 'rankings'" id="binance-rank" v-model="activeRank" :label="t('binanceMarket.rankTitle')" :tabs="rankTabs" />
+        </div>
         <div class="market-results" :id="`binance-panel-${activeView}`" role="tabpanel" :aria-labelledby="`binance-tab-${activeView}`" tabindex="0">
           <div v-if="pageLayout === 'split'" class="market-quick-list" :aria-label="t('nav.binanceMarket')">
             <button v-for="item in listRows" :key="toItemKey(item)" type="button" :aria-pressed="chartDialog.open && chartSymbol === item.symbol && chartDialog.market === item.market" :aria-label="t('workspaceViews.openDetail', { name: `${displaySymbol(item.symbol)} · ${formatMarketLabel(item)}` })" @click="selectRow(item)">
@@ -314,16 +287,11 @@
       :inline="pageLayout === 'split'"
       :class="{ 'market-detail': pageLayout === 'split' }"
       :market-label="chartMarketLabel"
+      :market="chartDialog.market"
       :title="chartTitle"
       :symbol="chartSymbol"
       :timeframe="chartTimeframe"
       :timeframes="chartTimeframes"
-      :chart-colors="chartColors"
-      :chart-data="chartData"
-      :volume-data="volumeData"
-      :loading-more="chartLoadingMore"
-      :loading="chartLoading"
-      :chart-error="chartError"
       :contract-detail="contractDetail"
       :contract-detail-loading="contractDetailLoading"
       :contract-detail-error="contractDetailError"
@@ -337,8 +305,6 @@
       :format-follow-status="formatFollowStatus"
       :format-reason="formatReason"
       @close="closeChart"
-      @load-more="loadMoreChartHistory"
-      @retry-chart="retryChart"
       @update:timeframe="chartTimeframe = $event"
     />
       </div>
@@ -352,6 +318,7 @@ import { usePageLayout } from "@/composables/usePageLayout"
 defineOptions({ name: 'BinanceMarket' })
 
 import { computed, ref } from 'vue'
+import { AdjustmentsHorizontalIcon, ArrowPathIcon } from '@heroicons/vue/24/outline'
 import AppTabs from '@/components/AppTabs.vue'
 import AppLoadingState from '@/components/AppLoadingState.vue'
 import BinanceSymbolChartDialog from '@/components/market/BinanceSymbolChartDialog.vue'
@@ -393,20 +360,12 @@ const {
   chartMarketLabel,
   chartTimeframe,
   chartTimeframes,
-  chartColors,
-  chartData,
-  volumeData,
-  chartLoadingMore,
-  chartLoading,
-  chartError,
   contractDetail,
   contractDetailLoading,
   contractDetailError,
   openChart,
   closeChart,
   openMonitorDetail,
-  loadMoreChartHistory,
-  retryChart,
   summaryCards,
   fetchData,
   toggleSpotSort,
@@ -445,7 +404,90 @@ const selectRow = (item: any) => {
 </script>
 
 <style scoped>
-.binance-monitor-toolbar { padding: 0 0 4px; }
+/* Keep market data near the top; these overrides apply only to this page. */
+.binance-market-inner { padding:16px 24px 24px; max-width:none; }
+.binance-market-inner > :not([hidden]) ~ :not([hidden]) { margin-top:10px; }
+.app-workspace-header { gap:8px 16px; }
+.app-title { font-size:22px; }
+.binance-header-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.binance-header-actions .app-button-secondary { min-height:32px; padding:5px 10px; font-size:12px; }
+.binance-header-actions :deep(.app-layout-switch) { padding:2px; gap:2px; }
+.binance-header-actions :deep(.app-layout-switch button) { min-height:30px; padding:4px 8px; font-size:12px; gap:5px; }
+.binance-refresh { width:32px; height:32px; min-width:32px; min-height:32px; }
+.binance-refresh svg,.market-filter-toggle svg { width:16px; height:16px; }
+.binance-overview-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 20px; border-bottom:1px solid var(--ui-border); }
+.binance-overview-row :deep(.app-tabs) { flex:none; border:0; gap:4px; }
+.binance-overview-row :deep(.app-tabs > button) { min-height:34px; padding:5px 10px; font-size:13px; }
+.binance-summary { display:flex; flex-wrap:wrap; align-items:center; gap:8px 18px; margin:0; }
+.binance-summary > div { display:flex; align-items:baseline; gap:7px; }
+.binance-summary dt { font-size:12px; color:var(--ui-muted); }
+.binance-summary dd { margin:0; font-size:15px; font-weight:600; color:var(--ui-title); font-variant-numeric:tabular-nums; }
+.binance-update { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-left:auto; font-size:11px; color:var(--ui-muted); }
+.binance-update > span { font-weight:600; }
+.market-workspace { gap:10px 14px; }
+.binance-controls { display:grid; grid-template-columns:minmax(180px,240px) minmax(0,1fr); align-items:start; gap:8px 12px; grid-column:1/-1; }
+.market-search-toolbar { grid-column:auto; gap:8px; }
+.market-search-toolbar input { min-height:34px; padding:6px 10px; font-size:13px; }
+.market-filter-group { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
+.market-filter-options { display:flex; flex-wrap:wrap; align-items:center; gap:2px; padding:2px; border:1px solid var(--ui-border); border-radius:5px; }
+.market-filter-options .app-segment-button { min-height:28px; padding:4px 8px; font-size:12px; }
+.binance-rise-filter { display:inline-flex; align-items:center; gap:5px; min-height:34px; padding:4px 8px; color:var(--ui-muted); font-size:12px; }
+.binance-rise-filter input { width:42px; min-width:0; padding:0; border:0; background:transparent; color:var(--ui-text); font:inherit; font-weight:600; text-align:center; }
+.binance-clear-filters { min-height:30px; padding:4px 2px; color:var(--ui-muted); font-size:12px; text-decoration:underline; text-underline-offset:3px; }
+.binance-controls :deep(.app-tabs) { border:0; gap:4px; }
+.binance-controls :deep(.app-tabs > button) { min-height:34px; padding:5px 10px; font-size:13px; }
+.market-quick-list > button { min-height:52px; padding:8px 12px; gap:10px; }
+.market-quick-list small { margin-top:2px; }
+.market-detail-empty { min-height:160px; padding:48px 16px; }
+.app-panel-header { padding:8px 12px; }
+.app-panel-header > div { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 12px; }
+.app-panel-header h2 { font-size:14px; }
+.app-panel-header p { font-size:12px; }
+.app-data-table :is(th,td) { padding:6px 12px; }
+.app-data-table .app-touch-target { min-height:24px; }
+@container app-content (min-width:64rem) {
+  .binance-controls > .market-filters { grid-column:2; }
+  .market-workspace.is-split { grid-template-columns:260px minmax(0,1fr); }
+  .is-split .market-results { position:sticky; top:12px; }
+  .is-split .market-quick-list { max-height:calc(100dvh - 192px); }
+  .is-split :deep(.market-inline-dialog > section > header) { padding:10px 12px; gap:6px 12px; }
+  .is-split :deep(.market-inline-dialog > section > header > div) { width:auto; }
+  .is-split :deep(.market-inline-dialog > section > header h3) { font-size:18px; }
+  .is-split :deep(.market-inline-dialog .app-segment-button) { min-height:30px; padding:4px 8px; font-size:12px; }
+  .is-split :deep(.binance-chart-plot) { height:clamp(300px,calc(100dvh - 252px),800px)!important; min-height:300px!important; }
+  .market-workspace.is-filters { grid-template-columns:190px minmax(0,1fr); }
+  .is-filters .binance-controls { display:contents; }
+  .is-filters .market-search-toolbar { grid-column:1/-1; }
+  .is-filters .market-filters { grid-column:1; padding:12px; gap:12px; top:12px; }
+  .is-filters .market-filter-group { gap:10px; align-items:stretch; }
+  .is-filters .market-filter-options { gap:2px; }
+  .is-filters .binance-rise-filter { width:100%; }
+  .is-filters .market-results { grid-column:2; }
+}
+@container app-content (max-width:63.99rem) {
+  .binance-controls { grid-template-columns:minmax(0,1fr); }
+  .market-filters { grid-column:1/-1; }
+  .market-filters:not(.is-open) { display:none; }
+  .market-search-toolbar > label { flex:1; }
+  .binance-summary { gap:6px 14px; }
+  .binance-update { margin-left:0; }
+  .is-split:has(.market-detail) .market-quick-list { max-height:168px; }
+  .is-split :deep(.market-inline-dialog > section > header) { padding:10px 12px; gap:6px; }
+  .is-split :deep(.market-inline-dialog > section > header h3) { font-size:18px; }
+}
+@container app-content (max-width:48rem) {
+  .binance-market-inner { padding:12px; }
+  .binance-header-actions { gap:6px; }
+  .binance-overview-row { gap:6px 12px; padding-bottom:6px; }
+  .binance-summary { width:100%; }
+  .binance-summary > div { min-width:calc(50% - 8px); }
+  .binance-update { width:100%; }
+  .app-data-table :is(th,td) { padding:6px 10px; }
+}
+@media(pointer:coarse) {
+  .binance-header-actions :deep(.app-layout-switch button),.binance-header-actions .app-button-secondary,.market-filter-options .app-segment-button,.market-filter-toggle { min-height:40px; }
+  .market-quick-list > button { min-height:56px; }
+}
 .binance-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ui-faint); }
 .binance-live-dot.is-active { background: var(--ui-accent); }
 [role=tabpanel]:focus { outline: none; }

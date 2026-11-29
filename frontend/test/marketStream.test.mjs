@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import ts from 'typescript'
+
+function load(name, modules = {}) {
+  const code = ts.transpileModule(readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const exports = {}
+  new Function('require', 'exports', code)(id => modules[id], exports)
+  return exports
+}
+const { createMarketStream } = load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } })
+const bar = time => ({ time, open: 100, high: 102, low: 99, close: 101, volume: 10 })
+function sockets(t) {
+  const originalSocket = globalThis.WebSocket, originalLocation = globalThis.location, result = []
+  class Socket {
+    static OPEN = 1
+    readyState = 0
+    sent = []
+    constructor() { result.push(this) }
+    send(value) { this.sent.push(JSON.parse(value)) }
+    close() { this.readyState = 3; this.onclose?.() }
+    open() { this.readyState = 1; this.onopen() }
+    emit(message) { this.onmessage({ data: JSON.stringify(message) }) }
+  }
+  globalThis.WebSocket = Socket; globalThis.location = { protocol: 'http:', host: 'localhost' }
+  t.after(() => { globalThis.WebSocket = originalSocket; globalThis.location = originalLocation })
+  return result
+}
+
+test('many chart consumers share one connection and one subscription per venue, symbol and period', t => {
+  const wires = sockets(t), stream = createMarketStream(), received = [], statuses = []
+  const listener = id => ({ bar: message => received.push([id, message.bar.time]), status: message => statuses.push([id, message.status]), reset() {} })
+  const releases = Array.from({ length: 30 }, (_, i) => stream.subscribe('binance:spot:BTCUSDT', '1h', listener(i)))
+  const different = stream.subscribe('binance:usdm:BTCUSDT', '1h', listener('futures'))
+  assert.equal(wires.length, 1)
+  wires[0].open()
+  assert.equal(wires[0].sent.filter(message => message.type === 'subscribe').length, 2)
+  const spot = wires[0].sent.find(message => message.symbol === 'binance:spot:BTCUSDT')
+  wires[0].emit({ ...spot, type: 'bar', sequence: 1, bar: bar(1) })
+  assert.equal(received.length, 30)
+  releases.shift()()
+  assert.equal(wires[0].sent.filter(message => message.type === 'unsubscribe').length, 0)
+  releases.forEach(release => release())
+  assert.equal(wires[0].sent.filter(message => message.type === 'unsubscribe').length, 1)
+  assert.equal(wires[0].readyState, 1)
+  different()
+  assert.equal(wires[0].readyState, 3)
+  assert.deepEqual(stream.inspect(), { channels: 0, listeners: 0, connected: false })
+})
+
+test('reconnect resubscribes once, rejects old generations and releases its retry after the last consumer', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const wires = sockets(t), stream = createMarketStream(), received = [], resets = [], status = []
+  const release = stream.subscribe('binance:spot:ETHUSDT', '15m', { bar: message => received.push(message.bar.time), status: message => status.push(message.status), reset: () => resets.push(true) })
+  wires[0].open()
+  const first = wires[0].sent[0]
+  wires[0].emit({ ...first, type: 'bar', sequence: 1, bar: bar(1) })
+  wires[0].emit({ ...first, type: 'bar', sequence: 1, bar: bar(9) })
+  wires[0].close()
+  assert.equal(status.at(-1), 'offline')
+  t.mock.timers.tick(2000)
+  wires[1].open()
+  assert.equal(resets.length, 1)
+  wires[1].emit({ ...first, type: 'bar', sequence: 2, bar: bar(8) })
+  wires[1].emit({ ...wires[1].sent[0], type: 'bar', sequence: 1, bar: bar(2) })
+  assert.deepEqual(received, [1, 2])
+  wires[1].close(); release(); t.mock.timers.tick(60_000)
+  assert.equal(wires.length, 2)
+  assert.equal(stream.inspect().channels, 0)
+})
+
+test('providers pause and release their own chart listeners without stopping another provider or live-order quotes', async t => {
+  const wires = sockets(t), sharedMarketStream = createMarketStream(), plots = [], quotes = []
+  const { OpenTradingProvider } = load('provider', { './marketStream': { sharedMarketStream }, './api': {}, './locale': { cw: key => key }, './symbolIcons': {}, './symbolSearch': {} })
+  const a = new OpenTradingProvider(() => {}), b = new OpenTradingProvider(() => {})
+  t.after(() => { a.destroy(); b.destroy() })
+  const offA = a.subscribe('binance:spot:BTCUSDT', '60', value => plots.push(['a', value.time]))
+  const offB = b.subscribe('binance:spot:BTCUSDT', '60', value => plots.push(['b', value.time]))
+  const offQuote = a.subscribeQuotes('binance:spot:BTCUSDT', '60', value => quotes.push(value.price))
+  wires[0].open()
+  const emit = time => wires[0].emit({ ...wires[0].sent[0], type: 'bar', sequence: time, bar: bar(time), live: true, observed_at: time })
+  emit(1); a.setPaused(true); emit(2); b.destroy(); emit(3)
+  assert.deepEqual(plots, [['a', 1], ['b', 1], ['b', 2]])
+  assert.deepEqual(quotes, [101, 101, 101])
+  assert.equal(wires[0].sent.filter(item => item.type === 'subscribe').length, 1)
+  offQuote(); offA(); offB(); a.destroy()
+  assert.equal(wires[0].readyState, 3)
+})
+
+test('joining a live channel repairs its history, rejects corrupt bars and supports an explicit feed retry', t => {
+  const wires=sockets(t), stream=createMarketStream(), resets=[], received=[]
+  const listener=id=>({bar:message=>received.push([id,message.bar.time]),status(){},reset:()=>resets.push(id)})
+  const first=stream.subscribe('web3:solana:CaseSensitiveToken','15m',listener('first'))
+  wires[0].open()
+  const second=stream.subscribe('web3:solana:CaseSensitiveToken','15m',listener('second'))
+  assert.deepEqual(resets,['second'])
+  const subscription=wires[0].sent[0]
+  wires[0].emit({...subscription,type:'bar',sequence:1,bar:{...bar(1),close:null}})
+  assert.equal(received.length,0)
+  stream.refresh(subscription.symbol,subscription.timeframe)
+  assert.deepEqual(resets,['second','first','second'])
+  const renewed=wires[0].sent.at(-1)
+  assert.notEqual(renewed.generation,subscription.generation)
+  wires[0].emit({...subscription,type:'bar',sequence:2,bar:bar(2)})
+  wires[0].emit({...renewed,type:'bar',sequence:1,bar:bar(3)})
+  assert.deepEqual(received,[['first',3],['second',3]])
+  second();first()
+})
+
+test('catalog reads are shared and bounded while failed and empty symbols remain retryable', async () => {
+  const {createSymbolRequests}=load('symbolRequests'),calls=[]
+  let fail=true
+  const symbols=createSymbolRequests(async (id,wait)=>{calls.push([id,wait]);await Promise.resolve();
+    if(id==='missing')return [];if(id==='failure'&&fail)throw Error('unavailable');return [{id}]})
+  const values=await Promise.all(Array.from({length:40},()=>symbols('binance:spot:ETHUSDT')))
+  assert.equal(calls.length,1);assert.equal(values.length,40)
+  await symbols('binance:spot:ETHUSDT');assert.equal(calls.length,1)
+  await symbols('binance:spot:ETHUSDT',{waitForRefresh:true});assert.equal(calls.length,2)
+  await symbols('binance:usdm:ETHUSDT');assert.equal(calls.length,3)
+  await symbols('missing');await symbols('missing');assert.equal(calls.length,5)
+  await assert.rejects(symbols('failure'));fail=false;await symbols('failure');assert.equal(calls.length,7)
+  for(let i=0;i<140;i++)await symbols('token'+i)
+  await symbols('binance:spot:ETHUSDT');assert.equal(calls.at(-1)[0],'binance:spot:ETHUSDT');assert.equal(calls.length,148)
+})

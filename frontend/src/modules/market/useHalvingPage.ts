@@ -8,7 +8,7 @@ import { useMoney } from '@/composables/useMoney'
 import { useTheme } from '@/composables/useTheme'
 import { formatMoney as formatDisplayMoney } from '@/modules/format'
 import { loadHalvingChartRuntime } from './halvingChartRuntime'
-import { buildHalvingChartConfig, buildHalvingTimeline, daysUntil } from './halvingTimeline'
+import { buildHalvingChartConfig, buildHalvingTimeline, daysUntil, halvingChartRanges } from './halvingTimeline'
 import { buildHalvingSnapshot, createDefaultHalvingSnapshot, normalizeHalvingSnapshot } from './pageSnapshots'
 import { useHalvingMarketData } from './useHalvingMarketData'
 
@@ -28,16 +28,15 @@ export function useHalvingPage() {
     createDefaultHalvingSnapshot(),
   )
   const chartCanvas = ref<HTMLCanvasElement | null>(null)
-  const chartHeight = ref<number>()
   const showPhases = ref(snapshot.initial.showPhases)
   const scaleType = ref<'logarithmic' | 'linear'>(snapshot.initial.scaleType)
   const compactChart = ref(false)
   const now = ref(Date.now())
+  const selectedRange = ref<[number, number] | null>(null)
   let clockTimer: number | null = null
   let chartInstance: Chart | null = null
   let renderToken = 0
   let resizeObserver: ResizeObserver | null = null
-  let resizeFrame = 0
 
   const timeline = computed(() => buildHalvingTimeline(marketData.halvingEstimate.value))
   const lastHalvingDate = computed(() => new Date(timeline.value.last.timestamp).toISOString().slice(0, 10))
@@ -54,6 +53,17 @@ export function useHalvingPage() {
     x: row.timestamp,
     y: toDisplayAmount(row.close, 'USDT') ?? 0,
   })))
+  const chartRanges = computed(() => {
+    const data = seriesData.value
+    return halvingChartRanges(timeline.value, data[0]?.x ?? timeline.value.history[0]!.timestamp,
+      data[data.length - 1]?.x ?? now.value, now.value)
+  })
+  const visibleRange = computed(() => selectedRange.value ?? chartRanges.value.recent)
+  const rangePresets = computed(() => [{ label: translate('halving.recentCycles', { count: 3 }), range: chartRanges.value.recent }])
+  const overviewPoints = computed(() => seriesData.value.map(point => ({ time: point.x, value: point.y })))
+  function setVisibleRange(range: [number, number]) {
+    selectedRange.value = range.every((time, index) => Math.abs(time - chartRanges.value.recent[index]!) < 1) ? null : range
+  }
 
   const syncChart = async () => {
     if (!chartCanvas.value || !seriesData.value.length) return
@@ -76,6 +86,7 @@ export function useHalvingPage() {
       seriesData: seriesData.value,
       formatTick: (value) => formatMoney(value, displayCurrency.value, { maximumFractionDigits: 0 }),
       compact: compactChart.value,
+      visibleRange: visibleRange.value,
     })
     if (!chartInstance) {
       chartInstance = new runtime.Chart(context, config)
@@ -86,33 +97,17 @@ export function useHalvingPage() {
     chartInstance.update('none')
   }
 
-  watch([seriesData, showPhases, scaleType, theme, displayCurrency, compactChart, timeline, now], () => {
+  watch([seriesData, showPhases, scaleType, theme, displayCurrency, compactChart, timeline, now, visibleRange], () => {
     void syncChart()
   }, { deep: true })
   onMounted(() => {
     clockTimer = window.setInterval(() => { now.value = Date.now() }, 60_000)
     const container = chartCanvas.value?.parentElement
     if (container) {
-      const scrollport = container.closest<HTMLElement>('.app-main')
-      const page = container.closest<HTMLElement>('.app-page-inner-wide')
-      const updateSize = () => {
-        cancelAnimationFrame(resizeFrame)
-        resizeFrame = requestAnimationFrame(() => {
-          compactChart.value = container.clientWidth < 640
-          if (!scrollport || !page || !container.clientWidth) return
-          const top = container.getBoundingClientRect().top - scrollport.getBoundingClientRect().top + scrollport.scrollTop
-          const panelStyle = getComputedStyle(container.parentElement!)
-          const bottom = parseFloat(panelStyle.paddingBottom) + parseFloat(panelStyle.borderBottomWidth) + parseFloat(getComputedStyle(page).paddingBottom)
-          const preferred = window.innerWidth >= 1024 ? 600 : window.innerWidth >= 640 ? 520 : 420
-          // Keep the chart readable when the content above it fills a small screen.
-          chartHeight.value = Math.floor(Math.min(preferred, Math.max(260, scrollport.clientHeight - top - bottom)))
-        })
-      }
+      const updateSize = () => { compactChart.value = container.clientWidth < 640 }
       updateSize()
       resizeObserver = new ResizeObserver(updateSize)
       resizeObserver.observe(container)
-      if (scrollport) resizeObserver.observe(scrollport)
-      if (page) resizeObserver.observe(page)
     }
     void loadHalvingChartRuntime().then(syncChart)
   })
@@ -134,7 +129,6 @@ export function useHalvingPage() {
     if (clockTimer !== null) window.clearInterval(clockTimer)
     renderToken += 1
     resizeObserver?.disconnect()
-    cancelAnimationFrame(resizeFrame)
     resizeObserver = null
     chartInstance?.destroy()
     chartInstance = null
@@ -145,7 +139,11 @@ export function useHalvingPage() {
     error: marketData.error,
     retry: marketData.retry,
     chartCanvas,
-    chartHeight,
+    visibleRange,
+    setVisibleRange,
+    chartRanges,
+    rangePresets,
+    overviewPoints,
     currentPrice: marketData.currentPrice,
     currentPriceUpdatedAt: marketData.currentPriceUpdatedAt,
     showPhases,

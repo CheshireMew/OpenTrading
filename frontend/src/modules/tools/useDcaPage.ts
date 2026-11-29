@@ -39,7 +39,7 @@ export function useDcaPage() {
   const { error: initializationError, setError: setInitializationError, clearError: clearInitializationError } = useRequestError(t)
   const result = ref<DCAResponse | null>(null)
   const resultContext = ref<SimulateDcaCommand | null>(null)
-  let inputVersion = 0, requestVersion = 0
+  let requestVersion = 0
   let requestController: AbortController | undefined
   const { marketData, fetchMarketIndicators } = useDcaMarketContext({
     symbol: () => config.symbol,
@@ -66,23 +66,23 @@ export function useDcaPage() {
     }
     loading.value = true
     requestController?.abort(); requestController = undefined
-    const request = ++requestVersion, inputs = inputVersion
-    const current = () => !disposed && request === requestVersion && inputs === inputVersion
+    const request = ++requestVersion
+    const current = () => !disposed && request === requestVersion
+    const payload: SimulateDcaCommand = {
+      symbol: config.symbol,
+      amount: config.amount,
+      start_date: config.start_date || undefined,
+      investment_time: config.investment_time,
+      timezone: config.timezone,
+      strategy: config.strategy || undefined,
+      strategy_params: { ...config.strategy_params },
+    }
     clearError()
     result.value = null
     resultContext.value = null
     try {
       await ensureSymbolCatalogLoaded()
       if (!current()) return
-      const payload: SimulateDcaCommand = {
-        symbol: config.symbol,
-        amount: config.amount,
-        start_date: config.start_date || undefined,
-        investment_time: config.investment_time,
-        timezone: config.timezone,
-        strategy: config.strategy || undefined,
-        strategy_params: { ...config.strategy_params },
-      }
       const controller = requestController = new AbortController()
       const response = await toolsApi.runSimulation(payload, controller.signal)
       if (!current()) return
@@ -137,13 +137,6 @@ export function useDcaPage() {
     if (marketReady.value) void fetchMarketIndicators()
   })
 
-  watch(config, () => {
-    inputVersion++
-    if (requestController) { requestController.abort(); requestController = undefined; loading.value = false }
-    if (result.value) result.value = null
-    resultContext.value = null
-  }, { deep: true, flush: 'sync' })
-
   watch([theme, displayCurrency, locale], () => {
     if (result.value) {
       renderCharts()
@@ -164,9 +157,11 @@ export function useDcaPage() {
     multiplierDefault.value = contractResponse.dca_multiplier_default
     dcaMaxDays.value = contractResponse.dca_max_days
     const defaultConfig = createDefaultDcaConfig(contractResponse)
+    defaultConfig.start_date = localIsoDateDaysAgo(365)
     const restoredConfig = pageSnapshot.hasStoredData
       ? normalizeDcaSnapshot(restoredSnapshot, { config: defaultConfig }, strategyKeys.value).config
       : defaultConfig
+    if (!restoredConfig.start_date) restoredConfig.start_date = defaultConfig.start_date
     Object.assign(config, restoredConfig)
     config.timezone = timezone.value
     if (!snapshotStop) {

@@ -1,11 +1,16 @@
-import { NativeRenderer, type ChartConfig, type OHLCV, type VelaTheme, type VisibleRange } from '@luxalgo/vela'
-import { registerRendererLayer } from '@luxalgo/vela/plugin'
+import { NativeRenderer, type ChartConfig, type OHLCV, type Vela, type VelaTheme, type VisibleRange } from '@luxalgo/vela'
+import { registerRendererDefaults, registerRendererLayer } from '@luxalgo/vela/plugin'
 import { DARK_PALETTE, LIGHT_PALETTE } from '@/theme/palette.mjs'
 import { PRICE_ALERT_LAYER, type PriceAlertLayerSource } from './priceAlertLayer'
 import { localizeCanvasDates } from './canvasLocale'
 import { REPLAY_ORDER_LAYER, type ReplayLayerSource } from './replayOrderLayer'
 import { INDICATOR_SELECTION_LAYER, installIndicatorInteraction, type IndicatorPicking } from './indicatorInteraction'
+import { installMeasurementHover, type MeasurementPicking } from './measurementHover'
 import './closeOnlyHistory'
+import './priceDeviationLayer'
+
+// The library permits a visible project link in place of its expanding logo.
+registerRendererDefaults({ attribution: '<a class="cw-chart-attribution" href="https://luxalgo.com/vela" target="_blank" rel="noopener" style="font:12px/20px Arial,sans-serif;color:inherit;text-decoration:none">Vela</a>' })
 
 export const CHART_FONT = 'Arial, "Microsoft YaHei", sans-serif'
 // Native candle bodies occupy 70% of this pitch: 14px gives a roughly 10px
@@ -17,6 +22,17 @@ export function chartTheme(mode: 'light' | 'dark'): VelaTheme {
   const colors = chartPalette(mode)
   return { background: colors.panel, textColor: colors.text, gridColor: colors.grid,
     borderColor: colors.border, upColor: colors.positive, downColor: colors.negative, fontFamily: CHART_FONT }
+}
+export function applyChartAppearance(chart: Vela, mode: 'light' | 'dark') {
+  const colors = chartPalette(mode)
+  chart.renderer.applyConfig({
+    layout: { background: colors.panel, textColor: colors.text, fontFamily: CHART_FONT, fontSize: 12 },
+    grid: { vertLines: { color: colors.grid }, horzLines: { color: colors.grid } },
+    priceScale: { borderColor: colors.border }, panes: { separatorColor: colors.borderStrong },
+    candles: { upColor: colors.positive, downColor: colors.negative, wickUpColor: colors.positive, wickDownColor: colors.negative,
+      borderUpColor: colors.positive, borderDownColor: colors.negative },
+    bars: { upColor: colors.positive, downColor: colors.negative },
+  })
 }
 
 const GRID_LAYER = 'opentrading-dense-grid'
@@ -146,10 +162,11 @@ export class WorkspaceRenderer extends NativeRenderer {
   priceAtClient(x: number, y: number, clamp = false) { return this.priceAlerts.pointAt?.(x, y, clamp) }
   get latestPrice() { return this.priceBars[this.priceBars.length - 1]?.close }
   private chartHost?: HTMLElement
-  private priceBars: readonly OHLCV[] = []
+  private priceBars: OHLCV[] = []
   private framed = false
   private disposeLocale?: () => void
   private disposeIndicatorInteraction?: () => void
+  private disposeMeasurementHover?: () => void
   private historyViewport?: (range: VisibleRange) => void
   cursorSurface?: { plot: HTMLElement; canvas: HTMLCanvasElement }
   get hasReadableViewport() { return this.framed }
@@ -178,6 +195,8 @@ export class WorkspaceRenderer extends NativeRenderer {
     // changing the user's saved crosshair colors or width for cursor modes.
     const canvases = container.querySelectorAll('canvas'), canvas = canvases[canvases.length - 1]
     if (canvas?.parentElement) this.cursorSurface = { plot: canvas.parentElement, canvas }
+    const measurementPicking = this.readFeature('opentrading.measurementHover') as MeasurementPicking | undefined
+    if (this.cursorSurface && measurementPicking) this.disposeMeasurementHover = installMeasurementHover(this.cursorSurface.plot, measurementPicking)
     this.disposeLocale = localizeCanvasDates(container, () => this.applyConfig({}))
     WorkspaceRenderer.mounted.add(this)
     this.priceAlerts.host = container
@@ -190,14 +209,22 @@ export class WorkspaceRenderer extends NativeRenderer {
 
   override setBars(bars: OHLCV[], options?: { preserveView?: boolean }) {
     super.setBars(bars, options)
-    this.priceBars = bars
+    this.priceBars = bars.slice()
     if (!this.framed) this.frameRecentCandles()
+  }
+
+  override updateBar(bar: OHLCV) {
+    super.updateBar(bar)
+    const last = this.priceBars[this.priceBars.length - 1]
+    if (!last || bar.time > last.time) this.priceBars.push(bar)
+    else if (bar.time === last.time) this.priceBars[this.priceBars.length - 1] = bar
   }
 
   override destroy() {
     this.historyViewport = undefined
     this.disposeIndicatorInteraction?.()
     this.disposeLocale?.()
+    this.disposeMeasurementHover?.()
     WorkspaceRenderer.mounted.delete(this)
     super.destroy()
   }

@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from app.domain.market.technical_analysis import TechnicalAnalysis
 from config import settings
 from utils.time import get_timezone
 
@@ -28,12 +29,11 @@ def prepare_dca_dataset(
     if requested or target_hour is None:
         daily_df = all_df.set_index("datetime").resample("D").agg({"close": "last"}).dropna()
         if "ema20" in requested:
-            daily_df["ema20"] = daily_df["close"].ewm(span=20, adjust=False).mean()
+            values = TechnicalAnalysis.calculate_ema_series(daily_df["close"].tolist(), 20)
+            daily_df["ema20"] = [np.nan] * (len(daily_df) - len(values)) + values
         if "rsi" in requested:
-            delta = daily_df["close"].diff()
-            gain = delta.where(delta > 0, 0).rolling(window=14).mean()
-            loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-            daily_df["rsi"] = 100 - (100 / (1 + (gain / loss).fillna(0)))
+            values = TechnicalAnalysis.calculate_rsi_series(daily_df["close"].tolist(), 14)
+            daily_df["rsi"] = [np.nan] * (len(daily_df) - len(values)) + values
         if "ahr999" in requested:
             daily_df["ma200"] = daily_df["close"].rolling(window=settings.DCA_MA_PERIOD).mean()
             genesis_date = datetime.strptime(settings.BTC_GENESIS_DATE, "%Y-%m-%d")

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from math import sqrt
+from math import isfinite, sqrt
 
 from app.domain.market.candles import current_candle_open_ms
 from app.domain.market.constants import timeframe_to_milliseconds
-from app.services.market.symbol_catalog import resolve_market_asset
+from app.services.market.symbol_catalog import get_market_symbol_source, resolve_market_asset
 from app.services.market.market_data_service import MarketDataService
 from app.services.market.index_data_service import IndexDataService
 from utils.logger import logger
@@ -29,8 +29,6 @@ class PairCompareService:
             resolved_timeframe = "1d" if resolved_a["asset_class"] == "index" or resolved_b["asset_class"] == "index" else timeframe
             logger.info(f"开始对比: {resolved_a['symbol']} vs {resolved_b['symbol']}, {days}天, 显示周期{resolved_timeframe}")
 
-            # Both charts and statistics use this period. Loading five-minute
-            # candles first adds no information to a daily/weekly comparison.
             base_timeframe = resolved_timeframe
             start_date, end_date = self._closed_history_window(days, base_timeframe)
             klines_a = self._fetch_history(resolved_a, start_date, end_date, base_timeframe)
@@ -42,26 +40,90 @@ class PairCompareService:
             if not aligned["timestamps"]:
                 return {"error": "数据时间戳无法对齐"}
 
-            statistics = self._calculate_statistics(aligned["data_a"], aligned["data_b"])
+            native = self._native_ratio(resolved_a, resolved_b, start_date, end_date, resolved_timeframe)
+            if native is not None:
+                ratio_ohlc, ratio_source = native
+            else:
+                sample_timeframe = "1d" if resolved_a["asset_class"] == "index" or resolved_b["asset_class"] == "index" else self._ratio_sample_timeframe(start_date, end_date, resolved_timeframe)
+                samples_a, samples_b = klines_a, klines_b
+                if sample_timeframe != resolved_timeframe:
+                    samples_a = self._fetch_history(resolved_a, start_date, end_date, sample_timeframe)
+                    samples_b = self._fetch_history(resolved_b, start_date, end_date, sample_timeframe)
+                ratio_ohlc = self._calculate_ratio_ohlc(samples_a, samples_b, resolved_timeframe)
+                ratio_source = {"ratio_price_basis": "sampled_open_close", "ratio_sample_timeframe": sample_timeframe}
+            available = {row["time"] for row in ratio_ohlc}
+            rows_a = [row for row in aligned["data_a"] if int(row[0] / 1000) in available]
+            rows_b = [row for row in aligned["data_b"] if int(row[0] / 1000) in available]
+            available = {int(row[0] / 1000) for row in rows_a}
+            ratio_ohlc = [row for row in ratio_ohlc if row["time"] in available]
+            if not ratio_ohlc:
+                return {"error": "比价 K 线与资产行情没有可对齐的时间段"}
+            statistics = self._calculate_statistics(rows_a, rows_b)
+            if len(ratio_ohlc) > 1:
+                statistics["ratio_change_pct"] = round((ratio_ohlc[-1]["close"] / ratio_ohlc[0]["close"] - 1) * 100, 4)
 
             return {
                 "symbol_a": resolved_a["symbol"],
                 "symbol_b": resolved_b["symbol"],
-                "data_a": self._format_for_chart(aligned["data_a"]),
-                "data_b": self._format_for_chart(aligned["data_b"]),
-                "ratio_ohlc": self._calculate_ratio_ohlc(aligned["data_a"], aligned["data_b"]),
+                "data_a": self._format_for_chart(rows_a),
+                "data_b": self._format_for_chart(rows_b),
+                "ratio_ohlc": ratio_ohlc,
                 "ratio_symbol": f"{resolved_a['symbol']}/{resolved_b['symbol']}",
-                "ratio_price_basis": "close",
+                **ratio_source,
                 "timeframe": resolved_timeframe,
                 "relative_strength": statistics["excess_return_pct"],
                 "statistics": statistics,
             }
         except ValueError as exc:
-            logger.warning(f"币种对比参数无效: {exc}")
+            logger.warning(f"资产对比参数无效: {exc}")
             return {"error": str(exc)}
         except Exception as exc:
-            logger.exception(f"币种对比失败: {exc}")
+            logger.exception(f"资产对比失败: {exc}")
             return {"error": "对比所需行情暂时不完整，请稍后重试"}
+
+    def _native_ratio(self, left, right, start_date, end_date, timeframe):
+        if left["asset_class"] != "crypto" or right["asset_class"] != "crypto":
+            return None
+        source_a, source_b = get_market_symbol_source(left["symbol"]), get_market_symbol_source(right["symbol"])
+        if not source_a or not source_b or source_a.exchange_id != source_b.exchange_id or source_a.exchange_id not in {"binance", "okx"}:
+            return None
+        base_a, quote_a = source_a.symbol.split("/")
+        base_b, quote_b = source_b.symbol.split("/")
+        if quote_a != quote_b:
+            return None
+        try:
+            gateway = self.market_data_service.symbol_routing.gateway_for_symbol(left["symbol"])
+            for pair, inverse in ((f"{base_a}/{base_b}", False), (f"{base_b}/{base_a}", True)):
+                if not gateway.has_spot_pair(pair):
+                    continue
+                venue = source_a.exchange_id
+                market_id = f"{venue}:spot:{pair.replace('/', '-' if venue == 'okx' else '')}"
+                rows = self._fetch_history({"asset_class": "crypto", "symbol": market_id}, start_date, end_date, timeframe)
+                if not rows:
+                    continue
+                candles = self._format_for_chart(rows)
+                if inverse:
+                    for row in candles:
+                        if not all(isfinite(row[key]) and row[key] > 0 for key in ("open", "high", "low", "close")):
+                            raise ValueError("反向交易对价格无效")
+                        row["open"], row["high"], row["low"], row["close"] = 1 / row["open"], 1 / row["low"], 1 / row["high"], 1 / row["close"]
+                return candles, {"ratio_price_basis": "inverse_exchange_pair" if inverse else "exchange_pair",
+                    "ratio_source_symbol": pair, "ratio_source_exchange": venue}
+        except Exception as exc:
+            logger.warning("原生比价交易对暂不可用，改用同步价格采样: %s", type(exc).__name__)
+        return None
+
+    @staticmethod
+    def _ratio_sample_timeframe(start_date, end_date, timeframe):
+        # Keep long API requests bounded; the page's <=90-day range uses 1m.
+        span = (end_date - start_date).total_seconds() * 1000
+        for candidate in ("1m", "5m", "15m", "1h", "4h", "1d"):
+            interval = timeframe_to_milliseconds(candidate)
+            if interval > timeframe_to_milliseconds(timeframe):
+                break
+            if span / interval <= 150_000:
+                return candidate
+        return timeframe
 
     @staticmethod
     def _closed_history_window(
@@ -113,7 +175,7 @@ class PairCompareService:
             resolved["symbol"],
             base_timeframe,
             start_date,
-            end_date,
+            end_date - timedelta(milliseconds=1),
         ).require_complete(symbol=resolved["symbol"], timeframe=base_timeframe)
 
     def _aggregate_klines(self, klines: list[list[float]], target_timeframe: str) -> list[list[float]]:
@@ -159,22 +221,17 @@ class PairCompareService:
             for row in klines
         ]
 
-    def _calculate_ratio_ohlc(self, klines_a: list[list[float]], klines_b: list[list[float]]) -> list[dict[str, float]]:
-        ratio_klines = []
-        for left, right in zip(klines_a, klines_b):
-            if not left[4] or not right[4]:
-                continue
-            ratio = left[4] / right[4]
-            ratio_klines.append(
-                {
-                    "time": int(left[0] / 1000),
-                    "open": ratio,
-                    "high": ratio,
-                    "low": ratio,
-                    "close": ratio,
-                }
-            )
-        return ratio_klines
+    def _calculate_ratio_ohlc(self, klines_a: list[list[float]], klines_b: list[list[float]], timeframe: str = "1h") -> list[dict[str, float]]:
+        aligned = self._align_timestamps(klines_a, klines_b)
+        samples = []
+        for left, right in zip(aligned["data_a"], aligned["data_b"]):
+            if not all(isfinite(row[key]) and row[key] > 0 for row in (left, right) for key in (1, 4)):
+                raise ValueError("比价采样价格无效")
+            opening, closing = left[1] / right[1], left[4] / right[4]
+            # Only same-timestamp open/close observations are known. Independent
+            # highs/lows are not simultaneous and must not invent ratio wicks.
+            samples.append([left[0], opening, max(opening, closing), min(opening, closing), closing, 0])
+        return self._format_for_chart(self._aggregate_klines(samples, timeframe))
 
     @staticmethod
     def _calculate_statistics(klines_a: list[list[float]], klines_b: list[list[float]]) -> dict[str, float | int | None]:

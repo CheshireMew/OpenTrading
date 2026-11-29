@@ -21,7 +21,7 @@ const load = (path, modules) => {
 
 test('default candle bodies remain about 10px wide across chart widths and history depths', () => {
   const { readableCandleRange } = load('chartPresentation.ts', {
-    '@luxalgo/vela': { NativeRenderer: class {} }, '@luxalgo/vela/plugin': { registerRendererLayer() {} },
+    '@luxalgo/vela': { NativeRenderer: class {} }, '@luxalgo/vela/plugin': { registerRendererLayer() {}, registerRendererDefaults() {} },
     '@/theme/palette.mjs': {}, './priceAlertLayer': {}, './canvasLocale': {},
   })
   const interval = 15 * 60_000
@@ -195,6 +195,61 @@ async function withCharts(body) {
   } finally { await page.close() }
 }
 
+test('hovered price levels show signed deviation from the latest price and follow live updates', browserOptions, async () => {
+  const result = await withCharts(`
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const cell = workspace.cells()[0], native = WorkspaceRenderer.forHost(cell.host);
+    const canvas = [...cell.host.querySelectorAll('canvas')].find(canvas => getComputedStyle(canvas).pointerEvents !== 'none');
+    const label = cell.host.querySelector('.cw-price-deviation');
+    const rect = canvas.getBoundingClientRect(), x = rect.left + rect.width * .4;
+    const yFor = price => {
+      const samples = Array.from({ length: 201 }, (_, index) => rect.top + rect.height * index / 200)
+        .filter(y => native.priceAtClient(x, y) !== undefined);
+      let top = samples[0], bottom = samples.at(-1);
+      for (let i = 0; i < 40; i++) {
+        const middle = (top + bottom) / 2;
+        if (native.priceAtClient(x, middle) > price) top = middle; else bottom = middle;
+      }
+      return (top + bottom) / 2;
+    };
+    let point;
+    const hover = async (price, clientX = x) => {
+      point = { clientX, clientY: yFor(price) };
+      canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', ...point })); await settle();
+      return { text: label.textContent, color: label.style.color, visible: label.style.display !== 'none' };
+    };
+    const up = await hover(111), down = await hover(100), zero = await hover(110);
+    const empty = await hover(100, rect.right - 90);
+    const independent = workspace.cells().slice(1).every(other => other.host.querySelector('.cw-price-deviation').style.display === 'none');
+    const latest = { time: Date.now(), open: 112, high: 112, low: 112, close: 112, volume: 20 };
+    native.updateBar(latest);
+    const expectedTick = () => '−' + Math.abs((native.priceAtClient(point.clientX, point.clientY) - 112) / 112 * 100).toFixed(2) + '%';
+    try { await waitFor(() => label.textContent === expectedTick()); }
+    catch { throw Error(JSON.stringify({ up, down, zero, empty, text: label.textContent, display: label.style.display, expected: expectedTick(), point, errors })); }
+    const tick = { text: label.textContent, expected: expectedTick(), changed: label.textContent !== empty.text };
+    canvas.dispatchEvent(new PointerEvent('pointerleave', { pointerType: 'mouse' })); await settle();
+    const left = label.style.display === 'none';
+    cell.chart.addNativeIndicator('rsi'); await settle();
+    canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: x, clientY: rect.bottom - 35 })); await settle();
+    const study = label.style.display === 'none';
+    await hover(100);
+    const bounds = label.getBoundingClientRect(), plot = native.cursorSurface.plot.getBoundingClientRect();
+    const inside = bounds.left >= plot.left && bounds.right <= plot.right && bounds.top >= plot.top && bounds.bottom <= plot.bottom;
+    return { up, down, zero, empty, independent, tick, left, study, inside, errors };
+  `)
+  assert.equal(result.up.text, '+0.91%')
+  assert.equal(result.down.text, '−9.09%')
+  assert.equal(result.zero.text, '0.00%')
+  assert.notEqual(result.up.color, result.down.color)
+  assert.equal(result.up.visible && result.down.visible && result.empty.visible, true)
+  assert.equal(result.empty.text, '−9.09%')
+  assert.equal(result.independent, true)
+  assert.equal(result.tick.text, result.tick.expected)
+  assert.equal(result.tick.changed, true)
+  assert.equal(result.left && result.study && result.inside, true)
+  assert.deepEqual(result.errors, [])
+})
+
 test('each chart title switches its own supported periods and survives layout and locale changes', browserOptions, async () => {
   const result = await withCharts(`
     const ids = workspace.cells().map(cell => cell.id), initial = values();
@@ -262,5 +317,93 @@ test('four-chart zoom is independent by default and old layouts migrate while ex
   assert.equal(result.othersUnchanged, true)
   assert.equal(result.restoredSync, true)
   assert.equal(result.followsWhenEnabled, true)
+  assert.deepEqual(result.errors, [])
+})
+
+test('measurement boxes show quiet delayed readouts and save editable border and fill colors', browserOptions, async () => {
+  const result = await withCharts(`
+    await controller.setLayout('1'); await settle();
+    const cell = workspace.active, chart = cell.chart, drawings = chart.drawings;
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const renderer = WorkspaceRenderer.forHost(cell.host);
+    const picking = renderer.readFeature('opentrading.measurementHover');
+    const range = chart.getVisibleRange(), span = range.to - range.from;
+    const painted = { labels: [], fills: [], borders: [] };
+    const proto = CanvasRenderingContext2D.prototype;
+    const original = { fillText: proto.fillText, fillRect: proto.fillRect, strokeRect: proto.strokeRect };
+    const colorContext = document.createElement('canvas').getContext('2d');
+    colorContext.fillStyle = '#b4833214'; const fill = colorContext.fillStyle;
+    proto.fillText = function(text, ...args) {
+      if (String(text).includes(' bars, ') || text === '-10.00 (-9.09%)') painted.labels.push(text);
+      return original.fillText.call(this, text, ...args);
+    };
+    proto.fillRect = function(...args) {
+      if (this.fillStyle === fill) painted.fills.push({ color: this.fillStyle, alpha: this.globalAlpha });
+      return original.fillRect.apply(this, args);
+    };
+    proto.strokeRect = function(...args) {
+      if (this.strokeStyle === '#7c9fcc') painted.borders.push(this.strokeStyle);
+      return original.strokeRect.apply(this, args);
+    };
+    try {
+      const drawing = drawings.add('datepricerange', { anchors: [
+        { time: range.from + span * .15, price: 110 }, { time: range.from + span * .85, price: 100 },
+      ], props: { showPrice: false, showDate: false } });
+      const paths = drawing.schema().fields.map(field => field.path);
+      drawings.openSettings(drawing.id); await settle();
+      const tips = [...cell.host.querySelectorAll('.vela-dpop [data-tip]')].map(el => el.dataset.tip);
+      for (const [tip, color] of [['Border color', '#7c9fcc'], ['Fill color', '#b48332']]) {
+        const trigger = cell.host.querySelector('[data-tip="' + tip + '"]');
+        if (!trigger) throw Error('Missing measurement control: ' + tip + '; paths=' + paths + '; tips=' + tips);
+        trigger.click(); await settle();
+        const input = cell.host.querySelector('input[type=color]');
+        if (!input) throw Error('Missing color picker: ' + tip);
+        input.value = color; input.dispatchEvent(new Event('change', { bubbles: true })); await settle();
+        const openTrigger = cell.host.querySelector('[data-tip="' + tip + '"]');
+        if (!openTrigger) throw Error('Missing measurement control after color edit: ' + tip);
+        openTrigger.click(); await settle();
+      }
+      const readStyle = () => drawings.all().find(item => item.id === drawing.id).style;
+      const changed = readStyle();
+      drawings.undo(); const undone = readStyle(); drawings.redo(); const redone = readStyle();
+      const saved = drawings.toJSON(); drawings.fromJSON(saved); await settle();
+      const restored = readStyle(); drawings.select([]); await settle();
+      const canvas = [...cell.host.querySelectorAll('canvas')].find(el => getComputedStyle(el).pointerEvents !== 'none');
+      const rect = canvas.getBoundingClientRect();
+      let point;
+      for (let y = rect.height / 2; y < rect.height - 20 && !point; y += 10)
+        for (let x = rect.width / 2; x < rect.width - 40; x += 10)
+          if (picking.at(x, y)?.id === drawing.id && picking.at(x + 20, y)?.id === drawing.id) { point = { x, y }; break; }
+      if (!point) throw Error('Measurement hit area was not found');
+      const hover = (offset = 0) => canvas.dispatchEvent(new PointerEvent('pointermove', { bubbles: true,
+        pointerType: 'mouse', clientX: rect.left + point.x + offset, clientY: rect.top + point.y }));
+      const tooltip = cell.host.querySelector('.cw-measure-tooltip');
+      hover(); const immediate = tooltip.hidden;
+      await new Promise(resolve => setTimeout(resolve, 250)); hover(20);
+      await new Promise(resolve => setTimeout(resolve, 350)); const moving = tooltip.hidden;
+      await waitFor(() => !tooltip.hidden);
+      const text = tooltip.textContent, style = getComputedStyle(tooltip), bounds = tooltip.getBoundingClientRect();
+      const quiet = style.fontSize === '12px' && style.pointerEvents === 'none' && bounds.height < 60;
+      const contained = bounds.left >= rect.left && bounds.right <= rect.right && bounds.top >= rect.top && bounds.bottom <= rect.bottom;
+      canvas.parentElement.dispatchEvent(new PointerEvent('pointerleave')); const left = tooltip.hidden;
+      hover(); canvas.parentElement.dispatchEvent(new PointerEvent('pointerleave'));
+      await new Promise(resolve => setTimeout(resolve, 650)); const cancelled = tooltip.hidden;
+      hover(); await waitFor(() => !tooltip.hidden);
+      canvas.parentElement.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); const pressed = tooltip.hidden;
+      return { paths, tips, changed, undone, redone, restored, immediate, moving, text, quiet, contained, left, cancelled, pressed, painted, errors };
+    } finally { Object.assign(proto, original); }
+  `)
+  assert.deepEqual(result.paths, ['style.lineColor', 'style.lineWidth', 'style.lineStyle', 'style.fillColor'])
+  assert.ok(result.tips.includes('Border color') && result.tips.includes('Fill color'))
+  assert.ok(!result.tips.some(tip => ['Show price', 'Show date', 'Text color', 'Text size'].includes(tip)))
+  assert.equal(result.changed.lineColor, '#7c9fcc')
+  assert.equal(result.changed.fillColor, '#b4833214')
+  assert.equal(result.undone.fillColor, '#78787814')
+  assert.deepEqual(result.redone, result.changed)
+  assert.deepEqual(result.restored, result.changed)
+  for (const key of ['immediate', 'moving', 'quiet', 'contained', 'left', 'cancelled', 'pressed']) assert.equal(result[key], true, key)
+  assert.match(result.text, /-10\.00 \(-9\.09%\)\n\d+ 根 K 线 · /)
+  assert.deepEqual(result.painted.labels, [])
+  assert.ok(result.painted.fills.length > 0 && result.painted.borders.length > 0)
   assert.deepEqual(result.errors, [])
 })

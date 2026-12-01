@@ -78,6 +78,39 @@ async def test_public_defaults_are_code_defaults_without_personal_repository_acc
 
 
 @pytest.mark.asyncio
+async def test_public_pattern_search_can_create_poll_and_cancel_without_private_records(public_app):
+    import asyncio
+    from app.routers.chart_workspace import services
+    from app.services.chart_pattern_search import ChartPatternSearch
+    from test.test_chart_patterns import Market, dataset, SYMBOL, START, STEP
+
+    patterns = ChartPatternSearch(Market(dataset()))
+    public_app.dependency_overrides[services] = lambda: SimpleNamespace(patterns=patterns)
+    body = {"symbol": SYMBOL.id, "timeframe": "5m", "end": START + 2360 * STEP,
+            "search_start": START, "bars": 60, "horizon": 20}
+    base = "/api/v1/chart-workspace/pattern-searches"
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app), base_url="https://trade.blacknico.com") as client:
+            created = await client.post(base, json=body)
+            assert created.status_code == 200, created.text
+            key = created.json()["id"]
+            await asyncio.gather(*list(patterns.tasks.values()))
+            polled = await client.get(base + "/" + key)
+            assert polled.status_code == 200
+            result = polled.json()
+            assert result["status"] == "completed" and result["result"]["matches"]
+            second = await client.post(base, json=body)
+            assert second.status_code == 200
+            cancelled = await client.post(base + "/" + second.json()["id"] + "/cancel")
+            assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+            assert (await client.get(base + "/missing")).status_code == 404
+            assert (await client.get("/api/v1/chart-workspace/scripts")).status_code == 404
+            assert (await client.post("/api/v1/chart-workspace/pine-runs", json={})).status_code in {404, 405}
+    finally:
+        await patterns.close()
+
+
+@pytest.mark.asyncio
 async def test_public_limits_actual_body_and_rejects_arbitrary_hosts(public_app):
     async def chunks():
         for _ in range(9):

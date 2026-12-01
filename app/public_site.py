@@ -8,6 +8,7 @@ from config import settings
 
 PUBLIC_COMPUTATIONS = {"dca_simulate", "compare_pairs", "evaluate_browser_screener"}
 PUBLIC_READS = {"get_config", "get_currencies", "get_tools_contract", "workspace_defaults", "chart_symbols", "chart_symbol_icon", "chart_bars", "chart_replay_bars", "chart_quotes", "chart_capabilities", "chart_stream", "get_asset_research"}
+PUBLIC_PATTERN_SEARCH_ROUTES = {"chart_pattern_search", "chart_pattern_search_status", "chart_pattern_search_cancel"}
 
 
 def public_route(route):
@@ -16,7 +17,7 @@ def public_route(route):
     module = getattr(endpoint, "__module__", "")
     market_read = module.startswith("app.routers.market.") and "GET" in (getattr(route, "methods", None) or ()) and name != "signal_lab_inventory"
     market_stream = module == "app.routers.market.realtime" and name == "websocket_realtime"
-    return market_read or market_stream or name in PUBLIC_READS | PUBLIC_COMPUTATIONS
+    return market_read or market_stream or name in PUBLIC_READS | PUBLIC_COMPUTATIONS | PUBLIC_PATTERN_SEARCH_ROUTES
 
 
 class PublicRequestMiddleware:

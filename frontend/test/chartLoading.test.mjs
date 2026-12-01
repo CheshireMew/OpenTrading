@@ -93,3 +93,86 @@ test('market switches and replay paint promptly while full history continues loa
   assert.ok(result.metrics.coldSymbol.paintMs < result.metrics.coldSymbol.completeMs)
   assert.ok(result.metrics.replayStart.paintMs < result.metrics.replayStart.completeMs)
 })
+
+test('native charts keep streamed BTC and QQQB snapshots across repeated symbol switches', {
+  timeout: 60_000, skip: !process.env.OPENTRADING_TEST_BROWSER,
+}, async t => {
+  const browser = await browserSession(), page = await browser.page(await browser.context())
+  t.after(async () => { await page.close(); await browser.close() })
+  const result = await page.evaluate(`
+    const { ref } = await import('/test/helpers/vuePage.ts');
+    const { chartApi } = await import('/src/modules/chartWorkspace/api.ts');
+    const { createWorkspaceChart } = await import('/src/modules/chartWorkspace/workspaceChart.ts');
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    await import('/src/style.css');
+    const catalog = ['BTC', 'QQQB'].map(base => ({ id: 'binance:spot:' + base + 'USDT', symbol: base + 'USDT', name: base + '/USDT',
+      exchange: 'binance', market: 'spot', currency: 'USDT', timezone: 'Etc/UTC', session: '24x7',
+      timeframes: ['5m'], metadata: { mintick: .01, pricescale: 100, minmove: 1 } }));
+    const now = Math.floor(Date.now() / 300000) * 300000, wires = [], requests = [], errors = [];
+    const candle = (symbol, time, close) => { const base = symbol.includes('BTC') ? 60000 : 660; return {
+      time, closeTime: time + 300000, open: base, high: base + 10, low: base - 10, close: close ?? base + 1,
+      volume: 10, closed: time < now }; };
+    const NativeSocket = window.WebSocket;
+    class FeedSocket {
+      static OPEN = 1; readyState = 0; sent = []; sequences = new Map();
+      constructor(url, protocols) {
+        if (!String(url).endsWith('/api/v1/chart-workspace/stream')) return new NativeSocket(url, protocols);
+        wires.push(this); queueMicrotask(() => { this.readyState = 1; this.onopen?.() });
+      }
+      send(value) { this.sent.push(JSON.parse(value)); }
+      close() { this.readyState = 3; this.onclose?.(); }
+      emit(symbol, close) { const channel = this.sent.findLast(value => value.type === 'subscribe' && value.symbol === symbol);
+        if (!channel) throw Error('Market has no subscription: ' + symbol);
+        const sequence = (this.sequences.get(channel.generation) ?? 0) + 1; this.sequences.set(channel.generation, sequence);
+        this.onmessage({data: JSON.stringify({...channel, type: 'bar', sequence, live: true, observed_at: Date.now(), bar: candle(symbol, now, close)})}); }
+    }
+    window.WebSocket = FeedSocket;
+    chartApi.bars = async (query, signal) => {
+      requests.push({...query});
+      await new Promise((resolve, reject) => { const timer = setTimeout(resolve, query.limit > 200 && query.start === undefined ? 220 : 30);
+        signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted','AbortError')) }, {once:true}); });
+      const symbol = catalog.find(value => value.id === query.symbol), last = Math.floor(query.end / 300000) * 300000;
+      const first = query.start ?? last - (query.limit - 1) * 300000;
+      return {symbol, bars: Array.from({length: Math.min(query.limit, Math.floor((query.end - first) / 300000) + 1)}, (_, i) => candle(symbol.id, first + i * 300000))};
+    };
+    chartApi.cachedBars = () => undefined;
+    const host = document.createElement('div'); host.style.cssText = 'width:1000px;height:600px'; document.body.append(host);
+    const control = createWorkspaceChart({host:ref(host),theme:ref('dark'),dirty(){},log(){},refreshQuotes(){},onError:error=>errors.push(String(error))});
+    const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const wait = async check => {const deadline=performance.now()+8000;while(!check()){if(performance.now()>deadline)throw Error('Switch timed out: '+JSON.stringify({requests,errors}));await settle();}};
+    try {
+      control.initialize(catalog); const cell=control.workspace.value.active, chart=cell.chart, renderer=WorkspaceRenderer.forHost(cell.host);
+      await chart.ready(); await wait(()=>wires[0]?.sent.some(value=>value.type==='subscribe'));
+      wires[0].emit(catalog[0].id,60005); await settle();
+      const firstPaintHistory=control.historyText.value;
+      await chart.historyComplete(); await settle();
+      const afterHistory=renderer.priceBars.at(-1).close;
+      await control.selectSymbol(catalog[1].id); await wait(()=>chart.market.symbol.endsWith('QQQBUSDT') && renderer.priceBars.at(-1)?.close===661);
+      await wait(()=>wires.at(-1).sent.some(value=>value.type==='subscribe' && value.symbol===catalog[1].id));
+      wires.at(-1).emit(catalog[1].id,665); await chart.historyComplete(); await settle();
+      const firstFrames=[],metrics=[];const off=chart.on('load:end',()=>firstFrames.push({symbol:chart.market.symbol,last:renderer.priceBars.at(-1)?.close,count:renderer.priceBars.length}));
+      for (let i=0;i<4;i++) {
+        const index=i%2, expected=index===0?60005:665, began=performance.now(), before=requests.length;
+        await control.selectSymbol(catalog[index].id);
+        await wait(()=>firstFrames.length>i); metrics.push({paintMs:Math.round(performance.now()-began),requests:requests.length-before});
+        // The first frame retains the previous stream snapshot while its HTTP tail refreshes.
+        if (firstFrames[i].last!==expected) throw Error('Stale first frame: '+JSON.stringify(firstFrames[i]));
+        wires.at(-1).emit(catalog[index].id,expected);await settle();
+        await chart.historyComplete(); await settle();
+        if (renderer.priceBars.at(-1).close!==expected) throw Error('Late HTTP response rewound the streamed candle');
+      }
+      off();
+      return {afterHistory,firstPaintHistory,firstFrames,metrics,wireCount:wires.length,
+        fullRequests:requests.filter(value=>value.start===undefined).length,tailRequests:requests.filter(value=>value.start!==undefined).length,errors};
+    } finally { control.dispose(); window.WebSocket=NativeSocket; }
+  `)
+  console.log('Repeated BTC/QQQB switching:', JSON.stringify(result))
+  assert.deepEqual(result.errors, [])
+  assert.equal(result.afterHistory, 60005, 'background history must preserve an already streamed forming candle')
+  assert.match(result.firstPaintHistory, /200/, 'the loaded count must update on first paint')
+  assert.equal(result.firstFrames.length, 4)
+  assert.ok(result.firstFrames.every(frame => frame.count === 1000))
+  assert.equal(result.wireCount, 1)
+  assert.equal(result.fullRequests, 4, 'only the first visit to each symbol should download head and older history')
+  assert.ok(result.tailRequests >= 4)
+})

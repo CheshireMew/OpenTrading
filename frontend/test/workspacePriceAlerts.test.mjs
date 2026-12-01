@@ -12,10 +12,11 @@ new Function('exports', ts.transpileModule(fs.readFileSync(new URL('../src/modul
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(replayMatcher)
 function setup(api = {}, options = {}) {
   global.window = new EventTarget()
-  const host = new EventTarget(), writes = [], delivered = [], values = [rule()]
+  const host = new EventTarget(), writes = [], delivered = [], values = [rule()], actions = []
+  const storage = options.storage ?? new Map()
   let quoteCalls = 0
   Object.assign(host, { contains: () => true, getBoundingClientRect: () => ({ top: 0 }), tagName: 'DIV' })
-  const renderer = { priceAlerts: { host, hitAt: () => 'A' }, priceAtClient: (_x, y) => 200 - y,
+  const renderer = { latestPrice: 95, priceAlerts: { host, hitAt: () => 'A' }, priceAtClient: (_x, y) => 200 - y,
     setPriceAlerts(lines) { this.priceAlerts.alerts = lines; this.priceAlerts.geometry?.({ left: 0, right: 500, top: 0, bottom: 200, lines: lines.map(line => ({ ...line, y: 200 - line.price })) }) } }
   const researchApi = {
     getWorkbench: async () => ({ alerts: values }),
@@ -24,9 +25,10 @@ function setup(api = {}, options = {}) {
     updateAlert: async (id, body) => { writes.push({ id, ...body }); return { ...rule(), ...body, id, version: 2 } }, ...api,
   }
   const modules = {
-    vue, '@luxalgo/vela/plugin': { registerWidgetAction: () => () => {} },
+    vue, '@luxalgo/vela/plugin': { registerWidgetAction: action => { actions.push(action); return () => {} } },
+    '@/utils/storage': { getLocalStorage: () => ({ getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) }) },
     '@/modules/research/api': { researchApi }, '@/modules/research/alertDelivery': { prepareAlertAudio: async () => true, enableAlertDelivery: options.enableDelivery ?? (async () => {}), deliverAlertEvent: async event => { delivered.push(event) } },
-    './chartPresentation': { WorkspaceRenderer: { forHost: () => renderer } }, './api': { chartApi: { quotes: async () => { quoteCalls++; return [{ price: 95 }] } } },
+    './chartPresentation': { WorkspaceRenderer: { forHost: () => renderer } }, './api': { chartApi: { quotes: async () => { quoteCalls++; return options.quotes ?? [{ price: 95, updated_at: Date.now() }] } } },
     './replayPriceAlerts': replayMatcher,
     './provider': { fromVela: () => 'binance:spot:BTCUSDT' }, './locale': { cw: key => key, formatNumber: String, workspaceMarketLabel: id => id },
   }
@@ -59,8 +61,19 @@ function setup(api = {}, options = {}) {
     replay.now.value = bar.closeTime; replay.account.price = bar.close
     for (const cb of callbacks) cb({ sessionId: replay.sessionId.value, symbolId: 'binance:spot:BTCUSDT', bar })
   }
-  return { controller, renderer, host, writes, pointer, delivered, replay, minute, quoteCalls: () => quoteCalls }
+  return { controller, renderer, host, writes, pointer, delivered, replay, minute, storage, actions, quoteCalls: () => quoteCalls }
 }
+
+test('a closed-session quote permits setting an alert without inventing a current crossing baseline', async () => {
+  const {controller,writes}=setup({}, {quotes:[{price:95,updated_at:Date.now()-86400000}]})
+  try {
+    await flush()
+    await controller.add({symbolId:'binance:spot:BTCUSDT',price:100})
+    assert.equal(writes[0].create.threshold,100)
+    assert.equal(writes[0].create.configuration.initialPrice,undefined)
+    assert.equal(controller.open.value,false)
+  } finally {controller.dispose()}
+})
 
 test('a paused workspace does not restart alert polling when its chart finishes initializing', async t => {
   let reads = 0, timers = 0
@@ -134,22 +147,72 @@ test('a one-shot trigger removes its chart line immediately, without enabling it
   } finally { active.controller.dispose() }
 })
 
-test('saving a live alert returns to the chart even while desktop permission is pending', async () => {
-  const test = setup({}, { enableDelivery: () => new Promise(() => {}) }), c = test.controller
+test('quick creation stays on the chart and does not request notification permission', async () => {
+  const delivery = []
+  const test = setup({}, { enableDelivery: (...args) => { delivery.push(args); return new Promise(() => {}) } }), c = test.controller
   try {
-    await flush(); c.startForm({ symbolId: 'binance:spot:BTCUSDT', price: 100 })
-    await c.save()
+    await flush()
+    const pending = c.add({ symbolId: 'binance:spot:BTCUSDT', price: 100.004 })
+    assert.equal(c.open.value, false)
+    assert.equal(c.editing.value, false)
+    await pending
     assert.equal(c.open.value, false)
     assert.equal(c.editing.value, false)
     assert.equal(test.writes[0].create.configuration.initialPrice, 95)
+    assert.equal(test.writes[0].create.threshold, 100)
+    assert.deepEqual(delivery, [[true, true, { requestPermission: false }]])
   } finally { c.dispose() }
 })
 
-test('a failed save keeps the alert editor and the entered value available', async () => {
+test('saved defaults survive reopening and apply to new alerts without changing existing rules', async () => {
+  const first = setup(), c = first.controller
+  let storage
+  try {
+    await flush(); c.showSettings()
+    Object.assign(c.settingsForm, { operator: 'crosses_below', once: false, sound: false, windows: false })
+    c.saveSettings(); c.open.value = false
+    await c.add()
+    assert.equal(c.open.value, false)
+    assert.equal(first.writes[0].create.threshold, 95)
+    assert.equal(first.writes[0].create.operator, 'crosses_below')
+    assert.deepEqual(first.writes[0].create.notificationChannels, ['in_app'])
+    assert.equal(first.writes[0].create.configuration.once, false)
+    assert.equal(c.alerts.value.find(alert => alert.id === 'A').operator, 'crosses')
+    storage = first.storage
+  } finally { c.dispose() }
+  const reopened = setup({}, { storage, replay: true }), next = reopened.controller
+  try {
+    await flush(); next.showSettings()
+    assert.deepEqual({ ...next.settingsForm }, { operator: 'crosses_below', once: false, sound: false, windows: false })
+    next.settingsForm.once = true; next.settingsOpen.value = false; next.open.value = false
+    await next.add({ symbolId: 'binance:spot:BTCUSDT', price: 100 })
+    assert.equal(next.open.value, false)
+    assert.equal(next.alerts.value[0].configuration.once, false)
+    assert.equal(next.alerts.value[0].operator, 'crosses_below')
+    assert.deepEqual(next.alerts.value[0].notificationChannels, ['in_app'])
+    assert.equal(reopened.quoteCalls(), 0)
+    assert.deepEqual(reopened.writes, [])
+  } finally { next.dispose() }
+})
+
+test('context-menu creation uses the selected price directly', async () => {
+  const test = setup(), c = test.controller
+  try {
+    await flush(); test.renderer.priceAlerts.hitAt = () => undefined
+    const context = new Event('contextmenu'); Object.assign(context, { clientX: 100, clientY: 77.77 })
+    test.host.dispatchEvent(context)
+    const action = test.actions.find(item => item.id === 'opentrading-price-alert-0')
+    assert.equal(action.when(), true); action.run()
+    assert.equal(c.open.value, false); await flush()
+    assert.equal(test.writes.length, 1); assert.equal(test.writes[0].create.threshold, 122.23)
+    assert.equal(c.open.value, false)
+  } finally { c.dispose() }
+})
+
+test('a failed quick add keeps the editor and target price available for retry', async () => {
   const { controller: c } = setup({ createAlert: async () => { throw new Error('Save failed') } })
   try {
-    await flush(); c.startForm({ symbolId: 'binance:spot:BTCUSDT', price: 100 })
-    await c.save()
+    await flush(); await c.add({ symbolId: 'binance:spot:BTCUSDT', price: 100 })
     assert.equal(c.open.value, true)
     assert.equal(c.editing.value, true)
     assert.equal(c.form.price, '100')
@@ -160,8 +223,7 @@ test('a failed save keeps the alert editor and the entered value available', asy
 test('a replay wick crossing triggers sound delivery even when both closes stay below the alert', async () => {
   const test = setup({}, { replay: true }), c = test.controller
   try {
-    await flush(); c.startForm({ symbolId: 'binance:spot:BTCUSDT', price: 100 })
-    await c.save()
+    await flush(); await c.add({ symbolId: 'binance:spot:BTCUSDT', price: 100 })
     assert.equal(c.open.value, false)
     assert.equal(c.replayMode.value, true)
     assert.equal(c.alerts.value[0].lastValue, 90)
@@ -181,8 +243,8 @@ test('a replay wick crossing triggers sound delivery even when both closes stay 
 test('repeating replay alerts use replay minutes and do not reuse an old wick on a later candle', async () => {
   const test = setup({}, { replay: true }), c = test.controller
   try {
-    await flush(); c.startForm({ symbolId: 'binance:spot:BTCUSDT', price: 100 }); c.form.once = false
-    await c.save()
+    await flush(); c.showSettings(); c.settingsForm.once = false; c.saveSettings(); c.open.value = false
+    await c.add({ symbolId: 'binance:spot:BTCUSDT', price: 100 })
     test.minute(0); test.minute(0)
     assert.equal(test.delivered.length, 1)
     test.minute(1)
@@ -200,7 +262,7 @@ test('replay alert baselines ignore candles revealed before creation and stay se
   const test = setup({}, { replay: true }), c = test.controller
   try {
     await flush(); test.minute(0)
-    c.startForm({ symbolId: 'binance:spot:BTCUSDT', price: 100 }); await c.save()
+    await c.add({ symbolId: 'binance:spot:BTCUSDT', price: 100 })
     test.minute(0)
     assert.equal(test.delivered.length, 0)
     test.replay.active.value = false

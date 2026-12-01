@@ -46,15 +46,16 @@ class MarketHistoryQueryService:
         limit: int,
     ) -> MarketHistoryResponse:
         validate_market_request(symbol, timeframe)
-        rows = await run_external_io(
-            lambda: self.market_data_service.get_recent_candles(
+        snapshot = await run_external_io(
+            lambda: self.market_data_service.get_recent_candle_snapshot(
                 symbol,
                 timeframe,
                 limit,
                 allow_cached_response=True,
             )
         )
-        return build_market_history_response(symbol=symbol, timeframe=timeframe, rows=rows)
+        return build_market_history_response(symbol=symbol, timeframe=timeframe, rows=snapshot.rows,
+                                             missing_ranges=list(snapshot.missing_ranges))
 
     async def get_live_kline_tail(
         self,

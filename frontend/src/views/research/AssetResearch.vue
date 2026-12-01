@@ -120,6 +120,6 @@ const compareTarget = computed(() => {
 })
 const researchSourceContext = computed(() => ({ route: route.fullPath, ...(asset.value?.assetClass === 'web3' ? { chainId: web3Context.value.chainId, platform: web3Context.value.platform, contractAddress: web3Context.value.contractAddress } : {}) }))
 onBeforeUnmount(() => { loadVersion++ })
-watch(() => [route.params.symbol, route.query.asset_class, route.query.chain_id, route.query.platform], loadRoute)
+watch(() => [timeframe.value, route.params.symbol, route.query.asset_class, route.query.chain_id, route.query.platform], loadRoute)
 onMounted(loadRoute); onActivated(loadRoute)
 </script>

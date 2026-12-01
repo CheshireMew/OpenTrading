@@ -5,7 +5,7 @@
         <div class="flex flex-col gap-4 xl:flex-row xl:items-end xl:justify-between">
           <div>
             <h1 class="app-title">{{ t('web3Rank.title') }}</h1>
-            <p v-if="updatedAt" class="app-muted mt-2 text-xs">{{ t('web3Rank.updatedAt', { time: formatDateTime(updatedAt) }) }}</p>
+            <p class="app-muted mt-2 text-xs">{{ updatedAt ? t('web3Rank.updatedAt', { time: formatDateTime(updatedAt) }) : '\u00a0' }}</p>
           </div>
 
           <div class="flex flex-wrap items-end gap-4">

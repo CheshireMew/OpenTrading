@@ -12,7 +12,7 @@ type AlertPoint = { symbolId: string; price: number }
 export function createWorkspaceAlertInteraction(deps: {
   workspace: Ref<VelaWorkspace | undefined>; rulesForCell: (id: string) => ResearchAlertResponse[]
   roundPrice: (price: number, id: string) => number; busy: () => boolean; invalidate: () => void; attached: () => void
-  startForm: (point?: AlertPoint) => void; edit: (alert: ResearchAlertResponse) => void
+  add: (point?: AlertPoint) => Promise<void>; edit: (alert: ResearchAlertResponse) => void
   editId: (id: string) => void; removeId: (id: string) => void
   movePrice: (alert: ResearchAlertResponse, price: number) => Promise<void>
 }) {
@@ -138,7 +138,7 @@ export function createWorkspaceAlertInteraction(deps: {
       id: 'opentrading-price-alert-' + index, target: target as 'context:body' | 'context:price-axis',
       get label() { return pending ? cw('addPriceAlertAt', { price: formatNumber(pending.price, 10) }) : cw('addPriceAlert') },
       when: () => !!pending && !pendingAlert,
-      run: () => deps.startForm(pending),
+      run: () => { void deps.add(pending) },
     }))
     for (const target of ['context:body', 'context:price-axis'] as const) for (const action of ['edit', 'delete'] as const) {
       offMenu.push(registerWidgetAction({ id: `opentrading-alert-${target}-${action}`, target,

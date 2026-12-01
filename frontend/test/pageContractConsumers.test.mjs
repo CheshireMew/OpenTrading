@@ -60,7 +60,7 @@ test('DCA page consumes the corrected public tools response and renders the same
       setTimezone('UTC'); setDisplayCurrency('USD');
       const { default: Page } = await import('/src/views/tools/DCA.vue');
       const app = createApp(Page).use(i18n); app.mount('#app');
-      await waitFor(() => document.querySelector('form'));
+      await waitFor(() => document.querySelector('form') && !document.querySelector('form').inert);
       const change = (selector, value, event = 'input') => { const node = document.querySelector(selector); node.value = value; node.dispatchEvent(new Event(event, { bubbles: true })) };
       change('#dca-amount', input.amount); change('input[type=date]', input.start_date);
       change('#dca-strategy', input.strategy, 'change'); change('#dca-investment-time', input.investment_time, 'change');

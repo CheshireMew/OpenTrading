@@ -48,6 +48,21 @@ test('system notification and three-tone audio are delivered independently', asy
   assert.equal(alerts.alertNotices.value.length, 2)
 })
 
+test('quick add leaves notification permission to the explicit settings action', async t => {
+  const alerts = delivery(t)
+  let requests = 0
+  global.Notification = class {
+    static permission = 'default'
+    static async requestPermission() { requests++; return 'granted' }
+  }
+  window.Notification = Notification
+  await alerts.enableAlertDelivery(false, true, { requestPermission: false })
+  assert.equal(requests, 0)
+  await alerts.enableAlertDelivery(false, true)
+  assert.equal(requests, 1)
+  assert.equal(alerts.alertDeliveryStatus.value, '')
+})
+
 test('blocked autoplay cannot hold system or in-page notifications', async t => {
   const alerts = delivery(t), notifications = []
   global.Notification = class {

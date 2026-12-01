@@ -27,7 +27,7 @@
         <button type="button" class="app-button-secondary app-touch-target" :disabled="loading" @click="refresh">{{ t('app.retry') }}</button>
       </div>
 
-      <div v-if="loading" class="signal-card-grid">
+      <div v-if="loading && totalCount === 0" class="signal-card-grid">
         <div v-for="item in 6" :key="item" class="h-72 animate-pulse border border-slate-200 bg-white/70 dark:border-slate-800 dark:bg-slate-900/50"></div>
       </div>
 

@@ -3,12 +3,15 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import ts from 'typescript'
 
+const sharedModules = new Map()
 function load(name, modules = {}) {
+  if (name === 'marketObservation' && sharedModules.has(name)) return sharedModules.get(name)
   const exports = {}
   const code = ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
-  new Function('require', 'exports', code)(id => modules[id], exports)
+  new Function('require', 'exports', code)(id => ['./marketSeriesCache', './marketObservation', './quoteFreshness'].includes(id) ? load(id.slice(2)) : modules[id], exports)
+  if (name === 'marketObservation') sharedModules.set(name, exports)
   return exports
 }
 const { createBarRequests } = load('barRequests')
@@ -132,10 +135,12 @@ test('empty historical responses can recover on retry instead of being cached as
   assert.equal(count, 2)
 })
 
-test('a prefetched market paints immediately and fills older history without downloading the preview again', async () => {
+test('a prefetched market paints immediately and refreshes only its tail before filling older history', async t => {
+  t.mock.method(Date, 'now', () => bar(999).time + 1000)
   const calls = [], older = deferred()
   const cache = createBarRequests(async query => {
     calls.push(query)
+    if (query.start !== undefined) return { symbol: info, bars: [bar(999)] }
     if (query.limit === 200) return { symbol: info, bars: Array.from({ length: 200 }, (_, i) => bar(800 + i)) }
     return older.promise
   })
@@ -148,15 +153,122 @@ test('a prefetched market paints immediately and fills older history without dow
     await provider.preload(info.id, '60', new AbortController().signal)
     const batches = []
     const loading = provider.getBarsProgressive(info.id, '60', { limit: 1000 }, batch => batches.push(batch))
-    for (let i = 0; i < 8; i++) await Promise.resolve()
+    for (let i = 0; i < 30; i++) await Promise.resolve()
     assert.equal(batches[0].length, 200)
-    assert.equal(calls.length, 2)
-    assert.equal(calls[1].end, 800 * 3600000 - 1)
-    assert.equal(calls[1].limit, 800)
+    assert.equal(calls.length, 3)
+    assert.equal(calls[1].start, bar(999).time)
+    assert.equal(calls[2].end, 800 * 3600000 - 1)
+    assert.equal(calls[2].limit, 800)
     older.resolve({ symbol: info, bars: Array.from({ length: 800 }, (_, i) => bar(i)) })
     const full = await loading
     assert.equal(full.length, 1000)
     assert.equal(new Set(full.map(bar => bar.time)).size, 1000)
+  } finally { provider.destroy() }
+})
+
+test('recent market history keeps live revisions when an earlier HTTP response arrives and bounds inactive series', () => {
+  const { MarketSeriesCache } = load('marketSeriesCache')
+  const cache = new MarketSeriesCache(4, 2), key = JSON.stringify([info.id, '1h'])
+  cache.merge(key, [bar(1), bar(2)])
+  const requestedAt = cache.version
+  cache.publish(key, { ...bar(2), close: 105 })
+  cache.publish(key, bar(3))
+  cache.merge(key, [bar(0), bar(1), bar(2)], requestedAt)
+  assert.deepEqual(cache.read(key).map(value => [value.time, value.close]), [
+    [bar(0).time, 101], [bar(1).time, 101], [bar(2).time, 105], [bar(3).time, 101],
+  ])
+  cache.markExhausted(key)
+  cache.publish(key, bar(4))
+  assert.equal(cache.exhausted(key), false, 'trimming the oldest candle means the full listing history is no longer cached')
+  cache.merge('other-period', [bar(1)])
+  assert.equal(cache.read(key).length, 0, 'total retained bars must stay within the budget')
+  cache.merge(key, [bar(3)])
+  cache.read('other-period')
+  cache.merge('other-market', [bar(2)])
+  assert.equal(cache.read(key).length, 0, 'the least recently used series must also respect the entry budget')
+})
+
+test('alternating markets paints the last streamed candle immediately and late history cannot rewind it', async t => {
+  t.mock.method(Date, 'now', () => bar(1000).time + 1000)
+  const other = { ...info, id: 'binance:spot:QQQBUSDT', symbol: 'QQQBUSDT' }
+  const calls = [], listeners = new Map(), older = deferred(), tail = deferred(), batches = []
+  let phase = 'cold'
+  const { OpenTradingProvider } = load('provider', {
+    './marketStream': { sharedMarketStream: { subscribe: (id, tf, listener) => {
+      listeners.set(id, listener); return () => listeners.delete(id)
+    } } },
+    './api': { chartApi: { bars: async query => {
+      calls.push(query)
+      const symbol = query.symbol === info.id ? info : other
+      if (query.start !== undefined) {
+        if (query.end < bar(1000).time) return { symbol, bars: [bar(999)] }
+        return phase === 'return' ? tail.promise : { symbol, bars: [bar(999), bar(1000)] }
+      }
+      if (symbol === other) return { symbol, bars: Array.from({ length: 1000 }, (_, i) => bar(i + 1)) }
+      if (query.limit === 200) return { symbol, bars: Array.from({ length: 200 }, (_, i) => bar(800 + i)) }
+      return older.promise
+    } } }, './locale': { cw: key => key }, './symbolIcons': {}, './symbolSearch': {},
+  })
+  const provider = new OpenTradingProvider(() => {}); provider.catalog = [info, other]
+  try {
+    const loading = provider.getBarsProgressive(info.id, '60', { limit: 1000 }, batch => batches.push(batch))
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+    const release = provider.subscribe(info.id, '60', () => {})
+    listeners.get(info.id).bar({ bar: { ...bar(999), close: 106 } })
+    listeners.get(info.id).bar({ bar: { ...bar(1000), close: 107 } })
+    older.resolve({ symbol: info, bars: Array.from({ length: 800 }, (_, i) => bar(i)) })
+    const completed = await loading
+    assert.equal(completed.at(-1).time, bar(1000).time)
+    assert.equal(completed.at(-1).close, 107)
+    assert.equal(completed.at(-2).close, 106)
+    release()
+    await provider.getBarsProgressive(other.id, '60', { limit: 200 }, () => {})
+    const count = calls.length
+    phase = 'return'
+    const revisited = []
+    const returning = provider.getBarsProgressive(info.id, '60', { limit: 1000 }, batch => revisited.push(batch))
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+    assert.equal(revisited[0].length, 1000)
+    assert.equal(revisited[0].at(-1).close, 107, 'the forming candle must survive a visit to another symbol')
+    assert.equal(calls.length, count + 1)
+    assert.equal(calls.at(-1).start, bar(1000).time, 'a warm switch requests only the missing tail')
+    tail.resolve({ symbol: info, bars: [{ ...bar(1000), close: 108 }] })
+    assert.equal((await returning).at(-1).close, 108)
+    const historical = await provider.getBarsProgressive(info.id, '60', { from: bar(999).time, to: bar(999).time + 1000, limit: 1 }, () => {})
+    assert.equal(calls.at(-1).end, bar(999).time + 1000, 'an explicit historical cutoff must not use the latest preview')
+    assert.ok(historical.length > 0 && historical.every(value => value.time <= bar(999).time + 1000))
+  } finally { provider.destroy() }
+})
+
+test('a reused HTTP tail and an older server snapshot cannot rewind a streamed candle on revisit or repair', async t => {
+  const now = Date.now(), stamp = Math.floor(now / 3600000) * 3600000
+  const other = { ...info, id: 'binance:spot:QQQBUSDT' }, listeners = new Map(), calls = []
+  const candle = close => ({ ...bar(0), time: stamp, closeTime: stamp + 3600000, closed: false, high: 120, close })
+  const cache = createBarRequests(async query => {
+    calls.push(query)
+    return { symbol: info, bars: [candle(101)], observed_at: now - 1000 }
+  })
+  const { OpenTradingProvider } = load('provider', {
+    './api': { chartApi: { bars: cache.load, cachedBars: cache.peek } }, './locale': { cw: key => key }, './symbolIcons': {}, './symbolSearch': {},
+    './marketStream': { sharedMarketStream: { subscribe(id, tf, listener) { listeners.set(id, listener); return () => listeners.delete(id) } } },
+  })
+  const provider = new OpenTradingProvider(() => {}); provider.catalog = [info, other]
+  const read = id => provider.getBarsProgressive(id, '60', { limit: 1 }, () => {})
+  try {
+    await read(info.id); await read(info.id)
+    const plotted = [], off = provider.subscribe(info.id, '60', bar => plotted.push(bar.close))
+    listeners.get(info.id).bar({ symbol: info.id, timeframe: '1h', live: true, observed_at: now, bar: candle(110) })
+    await read(other.id)
+    const count = calls.length
+    assert.equal((await read(info.id)).at(-1).close, 110)
+    assert.equal(calls.length, count, 'this revisit actually reused the cached transport')
+    listeners.get(info.id).reset()
+    for (let i = 0; i < 30; i++) await Promise.resolve()
+    assert.equal(plotted.at(-1), 110, 'reconnect repair also retains the newer live observation')
+    // A fresh browser request can still hit a stale server/proxy response.
+    listeners.get(info.id).bar({ symbol: info.id, timeframe: '1h', live: false, observed_at: now - 1000, bar: candle(102) })
+    assert.equal(plotted.at(-1), 110)
+    off()
   } finally { provider.destroy() }
 })
 

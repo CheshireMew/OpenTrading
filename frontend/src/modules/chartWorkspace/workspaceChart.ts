@@ -38,6 +38,7 @@ export function createWorkspaceChart(deps: {
   refreshQuotes: () => void
   log: (message: string) => void
   onError: (error: unknown) => void
+  onQuote?: (symbol: string, quote: { price: number; observedAt: number }) => void
 }) {
   const workspace = shallowRef<VelaWorkspace>(), symbols = ref<ChartSymbol[]>([])
   const cursor = createWorkspaceCursor({ workspace, host: deps.host })
@@ -135,7 +136,7 @@ export function createWorkspaceChart(deps: {
     activeTimeframe.value = cell.timeframe
     historyDepth.value = cell.chart.market.bars ?? 1000
     layout.value = workspace.value!.getState().layout
-    const status = provider?.statuses.get(activeSymbolId.value)
+    const status = provider?.statuses.get(JSON.stringify([activeSymbolId.value, timeframes[activeTimeframe.value] ?? activeTimeframe.value]))
     feedStatus.value = status?.status ?? 'connecting'
     feedError.value = status?.error ?? ''
   }
@@ -171,6 +172,10 @@ export function createWorkspaceChart(deps: {
         cell.chart.on(event, deps.dirty)
       }
       cell.chart.on('load:start', () => { historyByCell.value[cell.id] = { loaded: 0, state: 'loading' } })
+      cell.chart.on('load:end', event => {
+        const current = historyByCell.value[cell.id]
+        historyByCell.value[cell.id] = { loaded: event.bars, state: current?.state ?? 'loading' }
+      })
       cell.chart.on('history:progress', event => { historyByCell.value[cell.id] = { loaded: event.loaded, state: 'loading' } })
       cell.chart.on('history:complete', event => { historyByCell.value[cell.id] = { loaded: event.barsLoaded, state: event.reason } })
       const history = installChartHistory(cell.chart, {
@@ -289,9 +294,9 @@ export function createWorkspaceChart(deps: {
     if (disposed || workspace.value || !deps.host.value) return
     disposeIndicatorHelp = installIndicatorHelp(deps.host.value, () => workspace.value)
     symbols.value = catalog
-    provider = new OpenTradingProvider((symbol, status, message) => {
-      if (!disposed && symbol === activeSymbolId.value) { feedStatus.value = status; feedError.value = message ?? '' }
-    }, info => registerSymbols([info]))
+    provider = new OpenTradingProvider((symbol, status, message, timeframe) => {
+      if (!disposed && symbol === activeSymbolId.value && timeframe === (timeframes[activeTimeframe.value] ?? activeTimeframe.value)) { feedStatus.value = status; feedError.value = message ?? '' }
+    }, info => registerSymbols([info]), deps.onQuote)
     provider.catalog = symbols.value
     provider.setPaused(paused)
     const initial = catalog.find(info => info.id === activeSymbolId.value)

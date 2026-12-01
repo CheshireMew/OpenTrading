@@ -1,13 +1,13 @@
 <template>
-  <div class="app-page dca-page">
+  <div class="app-page dca-page" :aria-busy="initializing">
     <div ref="pageInner" class="app-page-inner-wide dca-page-inner" :style="{ '--dca-chart-offset': `${chartOffset}px` }">
       <div ref="overview" class="dca-overview">
       <header class="app-workspace-header"><h1 class="app-title">{{ $t('nav.dca') }}</h1></header>
-      <AppLoadingState v-if="initializing" :label="$t('ui.initializing')" :rows="2" />
+      <span v-if="initializing" role="status" class="sr-only">{{ $t('ui.initializing') }}</span>
       <div v-if="initializationError" class="app-inline-note flex flex-wrap items-center justify-between gap-3" role="alert">
         <span>{{ initializationError }}</span><button type="button" class="app-button-secondary" :disabled="initializing" @click="initialize">{{ $t('common.retry') }}</button>
       </div>
-      <section v-if="ready" class="dca-market-context app-panel">
+      <section class="dca-market-context app-panel">
         <div class="dca-market-strip">
           <h2 class="app-section-title">{{ $t('dca.market') }}</h2>
           <dl class="dca-context-values">
@@ -15,21 +15,21 @@
             <div><dt>{{ $t('dca.rsi14') }}</dt><dd>{{ marketData.rsi ?? '—' }}</dd></div>
             <div><dt>{{ $t('dca.fgIndex') }}</dt><dd :class="marketData.sentiment != null ? sentimentClass : 'app-muted'">{{ marketData.sentiment ?? $t('ui.unavailable') }}</dd><span v-if="marketData.sentimentLabel" class="app-muted text-xs">{{ backendText(marketData.sentimentLabel) }}</span></div>
           </dl>
-          <div class="dca-market-actions"><time v-if="marketData.updatedAt" class="app-muted">{{ $t('dca.marketUpdated', { time: formatDateTime(marketData.updatedAt) }) }}</time><button type="button" class="app-icon-button" :disabled="marketData.loading" :aria-label="$t('dca.refreshMarket')" :title="marketData.loading ? $t('dca.marketLoading') : $t('dca.refreshMarket')" @click="fetchMarketIndicators"><ArrowPathIcon :class="{ 'animate-spin': marketData.loading }" aria-hidden="true" /></button></div>
+          <div class="dca-market-actions"><time v-if="marketData.updatedAt" class="app-muted">{{ $t('dca.marketUpdated', { time: formatDateTime(marketData.updatedAt) }) }}</time><button type="button" class="app-icon-button" :disabled="!ready || marketData.loading" :aria-label="$t('dca.refreshMarket')" :title="marketData.loading ? $t('dca.marketLoading') : $t('dca.refreshMarket')" @click="fetchMarketIndicators"><ArrowPathIcon :class="{ 'animate-spin': marketData.loading }" aria-hidden="true" /></button></div>
         </div>
         <div v-if="marketData.error" role="alert" class="app-inline-note mt-2 text-amber-800 dark:text-amber-200">{{ marketData.error }}</div>
       </section>
       </div>
-      <div v-if="ready" class="dca-workspace" :class="{ 'dca-results-expanded': resultsExpanded }">
+      <div class="dca-workspace" :class="{ 'dca-results-expanded': resultsExpanded }">
         <aside v-show="!resultsExpanded" class="dca-configuration min-w-0">
-          <form class="app-panel dca-config-panel" @submit.prevent="runSimulation">
+          <form class="app-panel dca-config-panel" :inert="!ready" @submit.prevent="runSimulation">
             <h2 class="app-section-title">{{ $t('dca.config') }}</h2>
             <div class="dca-primary-fields">
               <div class="dca-symbol-field"><label class="label">{{ $t('dca.pair') }}</label><SymbolSearchBox v-model="config.symbol" :aria-label="$t('dca.pair')" /></div>
-              <label><span class="label">{{ config.strategy === 'value_averaging' ? $t('dca.dailyTarget', { currency: displayCurrency }) : $t('dca.dailyBase', { currency: displayCurrency }) }}</span><input id="dca-amount" :aria-invalid="!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0" aria-describedby="dca-amount-hint" v-model.number="displayAmount" type="number" min="0" step="any" class="app-control w-full" /><p v-if="!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0" id="dca-amount-hint" class="mt-1 text-xs text-rose-700 dark:text-rose-300">{{ $t('dca.amountPositive') }}</p></label>
+              <label><span class="label">{{ config.strategy === 'value_averaging' ? $t('dca.dailyTarget', { currency: displayCurrency }) : $t('dca.dailyBase', { currency: displayCurrency }) }}</span><input id="dca-amount" :aria-invalid="ready && (!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0)" aria-describedby="dca-amount-hint" v-model.number="displayAmount" type="number" min="0" step="any" class="app-control w-full" /><p v-if="ready && (!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0)" id="dca-amount-hint" class="mt-1 text-xs text-rose-700 dark:text-rose-300">{{ $t('dca.amountPositive') }}</p></label>
               <div><AppDateField v-model="config.start_date" :label="$t('dca.startDate')" :min="dcaStartMin" :max="dcaStartMax" input-class="app-control w-full" label-class="label" /></div>
               <label class="dca-strategy-field"><span class="label">{{ $t('dca.strategy') }}</span><select id="dca-strategy" v-model="config.strategy" class="app-control w-full"><option value="standard">{{ $t('dca.strategies.standard') }}</option><option value="ema_deviation">{{ $t('dca.strategies.ema20') }}</option><option value="rsi_dynamic">{{ $t('dca.strategies.rsi') }}</option><option v-if="!isIndexSelected" value="ahr999">{{ $t('dca.strategies.ahr999') }}</option><option v-if="!isIndexSelected" value="fear_greed">{{ $t('dca.strategies.fg') }}</option><option value="value_averaging">{{ $t('dca.strategies.va') }}</option></select></label>
-              <label v-if="config.strategy !== 'standard' && config.strategy !== 'value_averaging'"><span class="label">{{ $t('dca.strength') }}</span><input id="dca-strength" v-model.number="config.strategy_params.multiplier" type="number" min="0" step="0.1" class="app-control w-full" /></label>
+              <label v-if="config.strategy && config.strategy !== 'standard' && config.strategy !== 'value_averaging'"><span class="label">{{ $t('dca.strength') }}</span><input id="dca-strength" v-model.number="config.strategy_params.multiplier" type="number" min="0" step="0.1" class="app-control w-full" /></label>
             </div>
             <div class="dca-execution-settings"><label><span class="label">{{ $t('dca.investTime') }}</span><select id="dca-investment-time" v-model="config.investment_time" class="app-control w-full"><option v-for="time in ['00:00','02:00','04:00','06:00','08:00','10:00','12:00','14:00','16:00','18:00','20:00','22:00','23:00']" :key="time" :value="time">{{ time }}</option></select></label><label><span class="label">{{ $t('dca.timezone') }}</span><AppTimezoneSelect id="dca-timezone" :aria-label="$t('dca.timezone')" /></label></div>
             <div v-if="errorMessage" role="alert" class="app-inline-note mt-4 text-rose-700 dark:text-rose-300">{{ errorMessage }}</div>
@@ -197,6 +197,8 @@ const toggleResults = () => {
   .dca-market-strip { gap:6px 10px; }
   .dca-market-actions time { display:none; }
   .dca-context-values { gap:6px 10px; }
+  .dca-context-values > div { display:grid; grid-template-rows:auto auto 16px; align-content:start; gap:2px; }
+  .dca-context-values > div > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:16px; }
   .dca-context-values dd { font-size:16px; }
   .dca-config-panel { gap:10px; }
   .dca-symbol-field,.dca-strategy-field { grid-column:1/-1; }

@@ -34,11 +34,11 @@ export async function playAlertSound() {
   return true
 }
 
-export async function enableAlertDelivery(sound: boolean, desktop: boolean) {
+export async function enableAlertDelivery(sound: boolean, desktop: boolean, options: { requestPermission?: boolean } = {}) {
   // Start both directly in the click handler; permission/autoplay require a gesture.
   const audioReady = sound ? prepareAlertAudio() : Promise.resolve(true)
   const permission = desktop && 'Notification' in window && window.isSecureContext
-    ? Notification.permission === 'default' ? Notification.requestPermission().catch(() => 'denied') : Promise.resolve(Notification.permission)
+    ? Notification.permission === 'default' && options.requestPermission !== false ? Notification.requestPermission().catch(() => 'denied') : Promise.resolve(Notification.permission)
     : Promise.resolve(desktop ? 'unsupported' : 'off')
   const [ready, granted] = await Promise.all([audioReady, permission])
   alertDeliveryStatus.value = desktop && granted !== 'granted' ? granted === 'unsupported' ? 'alertNotificationsUnsupported' : 'alertNotificationsDenied'

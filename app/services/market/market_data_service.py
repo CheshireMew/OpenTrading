@@ -6,7 +6,7 @@ from typing import Callable
 
 from app.infra.cache import CacheService
 from app.domain.market.constants import KEY_PREFIX_KLINE
-from app.domain.market.candles import RecentCandles, candle_end_ms, closed_candles, current_candle_open_ms
+from app.domain.market.candles import RecentCandles, candle_end_ms, closed_candles, current_candle_open_ms, recent_candles
 from app.application.persistence_ports import KlineStorePort
 from app.services.market.exchange_kline_fetcher import ExchangeKlineFetcher
 from app.infra.market_data.exchange import ExchangeGateway
@@ -158,7 +158,7 @@ class MarketDataService:
             now_ms=end_ts,
         ):
             rows = cached[-limit:]
-            return RecentCandles(rows, candle_end_ms(int(rows[-1][0]), timeframe), "cached_history")
+            return recent_candles(rows, candle_end_ms(int(rows[-1][0]), timeframe), "cached_history", timeframe)
 
         retry_limit = live_max_retries if live_max_retries is not None else settings.EXCHANGE_TAIL_MAX_RETRIES
         live_rows = self.get_live_kline_data(symbol, timeframe, limit=limit, max_retries=retry_limit)
@@ -173,13 +173,13 @@ class MarketDataService:
                 f"cached={len(cached)} live={len(live_rows)} elapsed={time.time() - start_time:.2f}s"
             )
             rows = merged[-limit:]
-            return RecentCandles(rows, min(end_ts, candle_end_ms(int(live_rows[-1][0]), timeframe)), "exchange")
+            return recent_candles(rows, min(end_ts, candle_end_ms(int(live_rows[-1][0]), timeframe)), "exchange", timeframe)
         logger.debug(
             f"[metrics] get_recent_candles symbol={symbol} tf={timeframe} limit={limit} "
             f"cached={len(cached)} live=0 elapsed={time.time() - start_time:.2f}s"
         )
         rows = cached[-limit:]
-        return RecentCandles(rows, candle_end_ms(int(rows[-1][0]), timeframe) if rows else None, "cached_history")
+        return recent_candles(rows, candle_end_ms(int(rows[-1][0]), timeframe) if rows else None, "cached_history", timeframe)
 
     def load_ohlcv_range(
         self,

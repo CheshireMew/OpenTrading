@@ -12,6 +12,7 @@ const FOCUSABLE_SELECTOR = [
 const modalStack: symbol[] = []
 let unlockedBodyOverflow = ''
 const isolatedElements = new Map<HTMLElement, { owners: number; inert: boolean }>()
+const inactiveDialogRoots = new WeakMap<HTMLElement, number>()
 
 export const useModalDialog = (
   open: Readonly<Ref<boolean>>,
@@ -24,6 +25,29 @@ export const useModalDialog = (
   let previouslyFocused: HTMLElement | null = null
   let active = false
   const background = new Set<HTMLElement>()
+  let inactiveRoot: HTMLElement | null = null
+
+  const restoreDialogRoot = () => {
+    if (!inactiveRoot) return
+    const owners = (inactiveDialogRoots.get(inactiveRoot) ?? 1) - 1
+    if (owners > 0) inactiveDialogRoots.set(inactiveRoot, owners)
+    else {
+      inactiveDialogRoots.delete(inactiveRoot)
+      inactiveRoot.removeAttribute('data-page-dialog-inactive')
+    }
+    inactiveRoot = null
+  }
+
+  const hideDialogRoot = () => {
+    let root = dialogRef.value
+    if (!root) return
+    while (root.parentElement && root.parentElement !== document.body) root = root.parentElement
+    if (root.parentElement !== document.body || root.id === 'app' || root === inactiveRoot) return
+    restoreDialogRoot()
+    inactiveRoot = root
+    inactiveDialogRoots.set(root, (inactiveDialogRoots.get(root) ?? 0) + 1)
+    root.setAttribute('data-page-dialog-inactive', '')
+  }
 
   const isolateBackground = () => {
     let current = dialogRef.value
@@ -95,9 +119,9 @@ export const useModalDialog = (
     }
   }
 
-  const deactivate = () => {
+  const deactivate = (restorePreviousFocus = true) => {
     if (!active) return
-    const restoreFocus = isTopmost()
+    const restoreFocus = restorePreviousFocus && isTopmost()
     active = false
     releaseBackground()
     window.removeEventListener('keydown', handleKeydown, true)
@@ -116,11 +140,14 @@ export const useModalDialog = (
     previouslyFocused = null
   }
 
-  watch([open, pageActive], async ([isOpen, isPageActive]) => {
+  watch([open, pageActive, dialogRef], async ([isOpen, isPageActive]) => {
     if (!isOpen || !isPageActive) {
-      deactivate()
+      deactivate(isPageActive)
+      if (!isPageActive) hideDialogRoot()
+      else restoreDialogRoot()
       return
     }
+    restoreDialogRoot()
     if (active) return
     active = true
     window.dispatchEvent(new Event('opentrading:modal-open'))
@@ -138,10 +165,15 @@ export const useModalDialog = (
   }, { immediate: true })
 
   onActivated(() => { pageActive.value = true })
-  onDeactivated(() => { pageActive.value = false; deactivate() })
+  onDeactivated(() => {
+    pageActive.value = false
+    deactivate(false)
+    hideDialogRoot()
+  })
 
   onBeforeUnmount(() => {
     deactivate()
+    restoreDialogRoot()
   })
 
   return { dialogRef }

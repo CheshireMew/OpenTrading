@@ -5,6 +5,7 @@ import { chartApi, type ChartSymbol } from './api'
 import { ReplayAccount, type Side, type OrderKind } from './replayModel'
 import { quantityForAmount } from './replayQuantity'
 import { cw } from './locale'
+import { freshObservation } from './quoteFreshness'
 
 /** Real-time paper positions are independent of the historical replay account. */
 export function createWorkspacePaper(deps: {
@@ -32,7 +33,7 @@ export function createWorkspacePaper(deps: {
     loading.value = true; error.value = ''
     try {
       const quote = (await chartApi.quotes([info.id]))[0]
-      if (!quote?.price || quote.error || quote.id !== info.id) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
+      if (!quote?.price || quote.error || quote.id !== info.id || !freshObservation(quote.updated_at)) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
       if (disposed || deps.symbolId.value !== info.id || deps.workspace.value?.active !== cell) return false
       const entryPrice = kind === 'market' ? quote.price : roundedPrice(price)
       const quantity = quantityForAmount(budget, entryPrice, Number(info.metadata?.mincontract))
@@ -40,11 +41,11 @@ export function createWorkspacePaper(deps: {
       if (!accounts.has(info.id)) accounts.set(info.id, new ReplayAccount())
       const target = accounts.get(info.id)!
       const createdAt = Date.now()
-      observed.set(info.id, createdAt)
-      target.quote(quote.price, createdAt)
+      observed.set(info.id, quote.updated_at)
+      target.quote(quote.price, quote.updated_at)
       if (!target.place(side, kind, entryPrice, quantity, createdAt)) return false
       if (!subscriptions.has(info.id)) subscriptions.set(info.id, deps.subscribe(info.id, info.timeframes.includes('1m') ? '1m' : '1d', update => {
-        if (!disposed && Number.isFinite(update.observedAt) && update.observedAt >= (observed.get(info.id) ?? Infinity)) {
+        if (!disposed && freshObservation(update.observedAt) && update.observedAt >= (observed.get(info.id) ?? Infinity)) {
           observed.set(info.id, update.observedAt)
           target.quote(update.price, update.observedAt)
         }

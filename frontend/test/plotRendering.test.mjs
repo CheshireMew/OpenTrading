@@ -13,7 +13,7 @@ const method = methodFrom('chunk-JSVCWYBF.js')
 const draw = new Function('setDash', 'return ({' + method + '}).drawPolyline')((ctx, style) => ctx.setLineDash(style === 'dashed' ? [6, 4] : style === 'dotted' ? [2, 3] : []))
 const pane = { scale: {}, bounds: {} }
 const coords = { logicalToX: index => index * 14.3 + 0.4, priceToY: value => value * 2 }
-function paint(points, { step = false, off = 0, from = 0, to = points.length - 1, lineStyle = 'solid' } = {}) {
+function paint(points, { step = false, off = 0, from = 0, to = points.length - 1, lineStyle = 'solid', width = 2 } = {}) {
   const strokes = []
   let path, saved
   const ctx = {
@@ -26,7 +26,7 @@ function paint(points, { step = false, off = 0, from = 0, to = points.length - 1
     lineTo(x, y) { path.push(['line', x, y]) },
     stroke() { strokes.push({ color: this.strokeStyle, width: this.lineWidth, cap: this.lineCap, join: this.lineJoin, dash: this.dash, path: [...path] }) },
   }
-  draw(ctx, { points, style: { color: 'rgba(163,230,53,0.2)', width: 2, lineStyle } }, pane, coords, from, to, step, off)
+  draw(ctx, { points, style: { color: 'rgba(163,230,53,0.2)', width, lineStyle } }, pane, coords, from, to, step, off)
   assert.equal(ctx.lineWidth, 7)
   assert.equal(ctx.strokeStyle, 'original')
   assert.equal(ctx.lineCap, 'square')
@@ -46,6 +46,12 @@ test('translucent EMA joins use one stroke without changing width, alpha or valu
   assert.equal(strokes[0].join, 'round')
   assert.equal(strokes[0].cap, 'butt')
   assert.deepEqual(data, original)
+})
+
+test('half-pixel EMA strokes retain their requested width in the canvas renderer', () => {
+  const strokes = paint(points([30, 29, 28]), { width: 0.5 })
+  assert.equal(strokes.length, 1)
+  assert.equal(strokes[0].width, 0.5)
 })
 
 test('missing plot values break the path and never connect across a gap', () => {
@@ -77,9 +83,15 @@ test('browser and Node renderer entry points share the pinned correction', () =>
   for (const name of ['index.cjs', 'widget.cjs', 'workspace.cjs']) assert.equal(methodFrom(name), method)
 })
 
+test('browser and Node entry points keep selected price mappings on frozen windows', () => {
+  const start='  computeScales() {',end='\n  /** Union of the visible trade-marker autoscale hints'
+  const expected=methodFrom('chunk-JSVCWYBF.js',start,end)
+  for(const name of ['index.cjs','widget.cjs','workspace.cjs'])assert.equal(methodFrom(name,start,end),expected)
+})
+
 const glMethod = methodFrom('chunk-JSVCWYBF.js', '  emitPolyline(b, s, pane, coords, i0, i1, step, off = 0) {', '\n  emitArea(')
 const emit = new Function('parseColor', 'DASH', 'return ({' + glMethod + '}).emitPolyline')(color => color, { dashed: [6, 4], dotted: [2, 3] })
-function mesh(values) {
+function mesh(values, width = 2) {
   const quads = []
   const builder = {
     quad(...args) { quads.push({ vertices: args.slice(0, 8), color: args[8] }) },
@@ -87,7 +99,7 @@ function mesh(values) {
     dashedSeg() { assert.fail('Solid EMA segments must share mesh edges') },
   }
   const data = points(values)
-  emit(builder, { points: data, style: { color: 'rgba(163,230,53,0.2)', width: 2, lineStyle: 'solid' } }, pane, coords, 0, data.length - 1, false)
+  emit(builder, { points: data, style: { color: 'rgba(163,230,53,0.2)', width, lineStyle: 'solid' } }, pane, coords, 0, data.length - 1, false)
   return quads
 }
 
@@ -100,6 +112,12 @@ test('hardware-accelerated EMA segments share identical edges without circular o
     assert.deepEqual(previous.slice(4, 6), current.slice(6, 8))
   }
   for (const quad of quads) assert.equal(quad.color, 'rgba(163,230,53,0.2)')
+})
+
+test('half-pixel EMA meshes retain their requested thickness with hardware acceleration', () => {
+  const quads = mesh([30, 30, 30], 0.5)
+  assert.equal(quads.length, 2)
+  for (const quad of quads) assert.equal(quad.vertices[1] - quad.vertices[7], 0.5)
 })
 
 test('hardware-accelerated plots preserve gaps, colors and bounded joins at sharp turns', () => {

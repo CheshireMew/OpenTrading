@@ -76,4 +76,7 @@ def is_recent_cache_usable(
     if timeframe_ms <= 0:
         return False
     latest_open_ts = int(cached[-1][0])
+    if any(candle_end_ms(int(left[0]), timeframe) != int(right[0])
+           for left, right in zip(cached[-limit:], cached[-limit:][1:])):
+        return False
     return latest_open_ts + (timeframe_ms * 2) > now_ms

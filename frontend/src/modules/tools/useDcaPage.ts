@@ -9,7 +9,7 @@ import { useUserPreferences } from '@/composables/useUserPreferences'
 import { useRequestError } from '@/composables/useRequestError'
 import type { DCAResponse, SimulateDcaCommand } from './contracts'
 import { toolsApi } from './api'
-import { buildDcaSnapshot, createDefaultDcaConfig, createEmptyDcaConfig, createEmptyDcaSnapshot, normalizeDcaConfig, normalizeDcaSnapshot } from './pageSnapshots'
+import { buildDcaSnapshot, createDefaultDcaConfig, createEmptyDcaSnapshot, normalizeDcaConfig, normalizeDcaSnapshot } from './pageSnapshots'
 import { createEmptyMarketData, useDcaMarketContext } from './useDcaMarketContext'
 import { useDcaCharts } from './useDcaCharts'
 import { localIsoDateDaysAgo, todayLocalIsoDate } from '@/utils/localDate'
@@ -25,7 +25,9 @@ export function useDcaPage() {
     createEmptyDcaSnapshot(),
   )
   const restoredSnapshot = pageSnapshot.initial
-  const config = reactive(createEmptyDcaConfig())
+  const config = reactive(normalizeDcaConfig(restoredSnapshot.config))
+  if (!config.start_date) config.start_date = localIsoDateDaysAgo(365)
+  config.timezone = timezone.value
   let snapshotStop: WatchStopHandle | null = null
   let disposed = false
   const strategyKeys = ref<string[]>([])
@@ -130,7 +132,7 @@ export function useDcaPage() {
     },
   })
 
-  watch(() => config.symbol, () => {
+  watch([() => config.symbol, marketReady], () => {
     if (isIndexSymbol(config.symbol) && ['ahr999', 'fear_greed'].includes(config.strategy)) {
       config.strategy = 'standard'
     }
@@ -171,7 +173,6 @@ export function useDcaPage() {
       )
     }
     marketReady.value = true
-    await fetchMarketIndicators()
     if (result.value) {
       renderCharts()
     }

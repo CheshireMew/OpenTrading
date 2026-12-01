@@ -143,10 +143,11 @@ test('workspace messages compile with matching placeholders in both locales', ()
 let session
 after(async () => { await session?.close() })
 const browserOptions = { timeout: 45_000, skip: process.env.OPENTRADING_TEST_COLLECT === '1' || !process.env.OPENTRADING_TEST_BROWSER }
-async function withCharts(body) {
+async function withCharts(body, viewport) {
   session ??= await browserSession()
   const page = await session.page(await session.context())
   try {
+    if(viewport)await page.viewport(...viewport)
     return await page.evaluate(`
       const { ref, shallowRef } = await import('/test/helpers/vuePage.ts');
       const { createWorkspaceChart } = await import('/src/modules/chartWorkspace/workspaceChart.ts');
@@ -194,6 +195,72 @@ async function withCharts(body) {
     `)
   } finally { await page.close() }
 }
+
+test('price-axis modes update painted candles, labels and cursor prices after manual scaling', browserOptions, async () => {
+  const result = await withCharts(`
+    shell.style.cssText+=';position:fixed;top:0;left:0';
+    await controller.setLayout('1'); await settle();
+    const cell=workspace.active,chart=cell.chart;
+    const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const renderer=WorkspaceRenderer.forHost(cell.host);
+    const levels=[10,20,40,80,100,150,200,300,400,600,800,1000];
+    const bars=levels.map((price,i)=>({time:Date.UTC(2026,10,1)+i*86400000,open:price*.92,high:price*1.05,low:price*.9,close:price,volume:1}));
+    await chart.setMarket({data:bars});chart.setVisibleRange({from:bars[0].time,to:bars.at(-1).time});await settle();
+    const backend=renderer.backend,coords=renderer.coords;
+    const textContext=renderer.chrome.ctx;
+    const render=backend.render,project=coords.priceToY,text=textContext.fillText;
+    let painting=false,paintedY,labels=[];
+    backend.render=function(...args){painting=true;try{return render.apply(this,args);}finally{painting=false;}};
+    coords.priceToY=function(price,...args){const y=project.call(this,price,...args);if(painting&&price===100)paintedY=y;return y;};
+    textContext.fillText=function(value,x,...args){if(x>=coords.width)labels.push(String(value));return text.call(this,value,x,...args);};
+    const read=()=>{
+      const pane=renderer.scene.panes.get('price'),rect=renderer.cursorSurface.canvas.getBoundingClientRect();
+      return {y:paintedY,labels:[...new Set(labels)],bounds:[pane.scale.min,pane.scale.max],log:!!pane.scale.log,
+        price:renderer.priceAtClient(rect.left+coords.width*.5,rect.top+paintedY),manual:chart.renderer.get('autoScale')===false};
+    };
+    const choose=async choice=>{
+      const canvas=renderer.cursorSurface.canvas,rect=canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:rect.right-12,clientY:rect.top+rect.height*.45}));
+      const selector='[data-vei-id="scale:'+choice+'"]';
+      await waitFor(()=>document.querySelector(selector));
+      paintedY=undefined;labels=[];document.querySelector(selector).click();
+      await waitFor(()=>paintedY!==undefined);await settle();return read();
+    };
+    try {
+      const linear=await choose('regular'),percent=await choose('percent'),indexed=await choose('indexed');
+      const log=await choose('log');
+      const screenshots=${Boolean(process.env.OPENTRADING_SCALE_SCREENSHOTS)}?{log:renderer.screenshot()}:undefined;
+      await choose('regular');if(screenshots)screenshots.linear=renderer.screenshot();
+      chart.renderer.set('autoScale',false);await settle();
+      const negativeWindow=read().bounds[0]<=0,frozenLog=await choose('log');
+      const positiveBounds=[...frozenLog.bounds],frozenLinear=await choose('regular'),restoredLog=await choose('log');
+      chart.renderer.applyConfig({priceScale:{log:false}});await settle();const configLinear=read();
+      chart.renderer.applyConfig({priceScale:{log:true}});await settle();const configLog=read();
+      const state=controller.snapshot();chart.renderer.set('logScale',false);await settle();controller.restore({state});await settle();
+      const restored=read();
+      return {linear,percent,indexed,log,negativeWindow,frozenLog,frozenLinear,restoredLog,positiveBounds,configLinear,configLog,restored,screenshots,errors};
+    }finally{backend.render=render;coords.priceToY=project;textContext.fillText=text;}
+  `,[1440,900])
+  assert.ok(result.percent.labels.some(label=>label.includes('%')))
+  assert.ok(!result.indexed.labels.some(label=>label.includes('%')))
+  assert.notDeepEqual(result.indexed.labels,result.linear.labels)
+  assert.ok(Math.abs(result.percent.y-result.linear.y)<1e-6)
+  assert.ok(Math.abs(result.indexed.y-result.linear.y)<1e-6)
+  assert.ok(Math.abs(result.log.y-result.linear.y)>100)
+  assert.equal(result.negativeWindow,true)
+  assert.equal(result.frozenLog.log,true)
+  assert.equal(result.frozenLog.manual,true)
+  assert.ok(result.frozenLog.bounds[0]>0)
+  assert.ok(Math.abs(result.frozenLog.y-result.linear.y)>100)
+  for(const key of ['frozenLinear','restoredLog','configLinear','configLog'])assert.deepEqual(result[key].bounds,result.positiveBounds)
+  assert.ok(Math.abs(result.frozenLinear.y-result.restoredLog.y)>100)
+  assert.equal(result.configLinear.log,false);assert.equal(result.configLog.log,true);assert.equal(result.restored.log,true)
+  for(const key of ['linear','percent','indexed','log','frozenLog','frozenLinear','restoredLog','configLinear','configLog','restored'])
+    assert.ok(Math.abs(result[key].price-100)<1e-6,key+' cursor price differs from the painted candle')
+  assert.deepEqual(result.errors,[])
+  if(result.screenshots)for(const [name,data] of Object.entries(result.screenshots))
+    await fs.promises.writeFile(process.env.OPENTRADING_SCALE_SCREENSHOTS+'/'+name+'.png',Buffer.from(data.split(',')[1],'base64'))
+})
 
 test('hovered price levels show signed deviation from the latest price and follow live updates', browserOptions, async () => {
   const result = await withCharts(`

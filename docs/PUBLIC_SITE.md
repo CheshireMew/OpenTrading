@@ -10,7 +10,11 @@ Pine 回测在浏览器 Worker 内运行，服务器只提供行情。计算最�
 
 `deployment/` 保存此站独立的 Nginx 和 systemd 配置。Nginx 负责 HTTPS、静态资源、短时共享行情缓存、真实访客 IP 和请求限制；后端只监听 `127.0.0.1:4335`，只信任本机代理。主页面禁止动态 JavaScript 求值，Pine Worker 单独允许引擎需要的编译能力，其网络连接仍限于本站。Cloudflare 可信地址从官方地址列表生成到 shared/cloudflare-real-ip.conf，不信任访客自行提交的转发头。
 
-公开站关闭包含查询参数的常规访问日志，不把自选请求和定投金额写入日常访问记录。Linux 部署按锁定依赖安装，使用 `uv pip install --no-deps --require-hashes -r requirements.lock`，由项目锁提供完整依赖集。两种平台均使用维护中的 `mini-racer`，它提供 `py_mini_racer` 导入接口；PDM 明确排除旧同名发行包，避免在 Linux 上混装旧引擎。
+公开站的 API 访问日志位于 `/var/log/nginx/opentrading-api.log`，按 JSON 记录路径、状态、请求总耗时、上游连接／响应耗时、缓存命中，以及单品种请求的 symbol/timeframe；不记录完整查询参数、请求体、Cookie 或认证头。静态文件和品种图标不记录。日志缓冲 32 KB、每秒刷新，沿用 Nginx 的每日轮转、保留 14 份和压缩配置。
+
+应用日志中的 `market_stream_sample` 每个活动连接／频道每 30 秒汇总一次样本数、平均及最大延迟、丢弃数量，分别测量上游事件到服务器、服务器接收后排队及发送耗时；首个样本和关闭时也记录。`market_stream_status` 记录状态变化，`market_stream_reconnect` 记录重连原因类型。WebSocket 消息保留上游 `observed_at`，另带服务器的 `received_at` 和发送前的 `sent_at`，可与浏览器接收时间对照；这些时钟差只用于诊断，需要留意设备时钟偏差。连接正常但没有成交，不会仅因 30 秒没有 K 线就重连。
+
+Linux 部署按锁定依赖安装，使用 `uv pip install --no-deps --require-hashes -r requirements.lock`，由项目锁提供完整依赖集。两种平台均使用维护中的 `mini-racer`，它提供 `py_mini_racer` 导入接口；PDM 明确排除旧同名发行包，避免在 Linux 上混装旧引擎。
 
 程序位于 `/srv/opentrading/releases/<commit>`，`current` 指向当前版本，环境和数据位于 `shared`，数据库使用本机 Unix socket。更新先准备新版本、检查数据库迁移及前端资源，再切换指针并重启本站服务。旧版本保留供回退，不在部署过程中清空数据。两项应用服务共用一个 CPU 核心及 1.5 GB 内存上限，公开计算同时只接收一个；实时上游连接按品种和周期复用，全站最多 32 条，每个浏览器连接最多订阅八组。
 

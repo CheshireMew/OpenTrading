@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from config import settings
+from app.domain.market.constants import timeframe_to_milliseconds
 
 from .binance_breakout_candidates import collect_derivatives_candidates, collect_spot_candidates
 from .binance_breakout_scoring import resolve_follow_status, resolve_verdict, score_breakout_candidate
@@ -116,6 +117,18 @@ class BinanceBreakoutMonitor:
             item.setdefault("reasons", ["短周期数据暂时不足"])
             return
 
+        now = int(time.time() * 1000)
+        for response, timeframe in ((kline_15m, "15m"), (kline_1h, "1h")):
+            rows = response.get("items", [])
+            period = timeframe_to_milliseconds(timeframe)
+            stamps = [int(row.get("open_time", 0)) for row in rows]
+            usable = len(stamps) >= 30 and 0 <= now - stamps[-1] <= period + 120_000
+            recent = stamps[-80:]
+            usable = usable and all(right - left == period for left, right in zip(recent, recent[1:]))
+            if not usable:
+                item.update(follow_status="数据不足", verdict="只做观察", reasons=["短周期行情过期或存在缺口"],
+                            structure_ok=False, momentum_ok=False, natural_score=0, momentum_score=0)
+                return
         snapshot_15m = build_breakout_snapshot(kline_15m.get("items", []), recent_window=16, green_window=12, window_bars=4)
         snapshot_1h = build_breakout_snapshot(kline_1h.get("items", []), recent_window=12, green_window=8, window_bars=4)
         score = score_breakout_candidate(item, snapshot_15m, snapshot_1h)

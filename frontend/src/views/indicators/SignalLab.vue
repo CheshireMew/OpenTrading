@@ -32,7 +32,7 @@
         <span>{{ liquidityError }}</span>
         <button type="button" class="liquidity-button" @click="loadLiquidity">{{ t('common.retry') }}</button>
       </div>
-      <div v-else-if="loading || refreshing || refreshSummary || liquidity?.score === null" class="notice" :class="status.tone" role="status" aria-live="polite">{{ status.text }}</div>
+      <div v-else-if="(!liquidity && (loading || refreshing)) || refreshSummary || liquidity?.score === null" class="notice" :class="status.tone" role="status" aria-live="polite">{{ status.text }}</div>
 
       <div v-if="liquidity" class="content-grid">
         <article class="panel score-panel">

@@ -37,10 +37,26 @@ export function createWorkspaceWatchlists(deps: {
       for (let i = 0; i < keys.length; i += 100) {
         const data = await chartApi.quotes(keys.slice(i, i + 100))
         if (disposed || paused || epoch !== quoteEpoch) return
-        for (const quote of data) quotes.value[quote.id] = quote
+        for (const quote of data) {
+          const current = quotes.value[quote.id]
+          if (current?.price != null && (quote.error || quote.price == null)) {
+            quotes.value[quote.id] = { ...current, error: quote.error ?? current.error }
+            continue
+          }
+          if (!current || !(current.updated_at > quote.updated_at)) quotes.value[quote.id] = quote
+        }
       }
     } catch (error) { if (!disposed && !paused && epoch === quoteEpoch) deps.onError(error) }
     finally { if (!disposed && !paused && epoch === quoteEpoch) timer = setTimeout(refreshQuotes, 5000) }
+  }
+  function receiveQuote(id: string, quote: { price: number; observedAt: number }) {
+    if (disposed || paused || !Number.isFinite(quote.price) || !Number.isFinite(quote.observedAt)) return
+    if (id !== deps.activeSymbolId.value && !watchSymbols.value.includes(id)) return
+    const current = quotes.value[id]
+    if (current && current.updated_at > quote.observedAt) return
+    const basis = current?.price != null && current.change != null ? current.price - current.change : undefined
+    quotes.value[id] = { ...current, id, price: quote.price, updated_at: quote.observedAt, error: null,
+      ...(basis !== undefined && basis > 0 ? { change: quote.price - basis, change_pct: (quote.price / basis - 1) * 100 } : {}) }
   }
   async function persistWatch(items: string[]) {
     const list = watchlist.value
@@ -146,7 +162,7 @@ export function createWorkspaceWatchlists(deps: {
   function resume() { if (!disposed && paused) { paused = false; void refreshQuotes() } }
   function dispose() { disposed = true; quoteEpoch++; clearTimeout(timer); stopWatch() }
   return { watchlists, watchlistId, watchlist, watchSymbols, pendingWatch, quotes, dragIndex, managing, deleteWatchlist,
-    persistWatch, removeWatch, moveWatch, newWatchlist, renameWatchlist, refreshQuotes, initialize, loadWatchlists, restoreSelection, pause, resume, dispose }
+    persistWatch, removeWatch, moveWatch, newWatchlist, renameWatchlist, refreshQuotes, receiveQuote, initialize, loadWatchlists, restoreSelection, pause, resume, dispose }
 }
 
 export const createSharedWorkspaceWatchlists = (deps: Parameters<typeof createWorkspaceWatchlists>[0]) =>

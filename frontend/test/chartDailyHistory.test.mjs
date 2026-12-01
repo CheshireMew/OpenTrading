@@ -8,7 +8,7 @@ function load(name, modules = {}) {
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name, import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => id === './marketStream' ? load('marketStream.ts', { './api': { BASE: '/api/v1/chart-workspace' } }) : modules[id], exports)
+  new Function('require', 'exports', code)(id => id === './marketStream' ? load('marketStream.ts', { './api': { BASE: '/api/v1/chart-workspace' } }) : ['./marketSeriesCache', './marketObservation', './quoteFreshness'].includes(id) ? load(id.slice(2)+'.ts') : modules[id], exports)
   return exports
 }
 
@@ -154,6 +154,7 @@ test('hidden charts stop plot updates, keep live order quotes and repair all mis
   assert.deepEqual(plotted.slice(1).map(value => value.close), [102, 103, 104, 999])
   assert.deepEqual(quotes, [100, 101, 999], 'historical repairs must never execute live orders')
   stopQuotes(); provider.setPaused(true)
+  await new Promise(resolve => setTimeout(resolve, 270))
   assert.equal(sockets[0].readyState, 3)
   assert.equal(provider.subscriptions.size, 0)
   assert.equal(provider.retry, undefined)
@@ -205,6 +206,7 @@ test('pausing again cancels pending history repair and disposal prevents late ch
   provider.subscribe(info.id, '1', value => plotted.push(value)); sockets[0].open()
   await provider.getBars(info.id, '1', { limit: 1 })
   provider.setPaused(true)
+  await new Promise(resolve => setTimeout(resolve, 270))
   assert.equal(sockets[0].readyState, 3)
   provider.setPaused(false); await settle(); sockets[1].open()
   provider.setPaused(true)

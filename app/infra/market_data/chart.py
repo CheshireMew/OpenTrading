@@ -40,7 +40,7 @@ class ChartMarketClient:
         while len(rows) < limit:
             payload = await self._get_json("market/history-candles", instId=symbol, bar=interval,
                                            after=upper + 1, limit=min(limit - len(rows), 100))
-            batch = normalize_ohlcv(payload)
+            batch = normalize_ohlcv(payload, source_confirmation=True)
             if not batch:
                 break
             rows.update({row[0]: row for row in batch if row[0] <= end and (start is None or row[0] >= start)})

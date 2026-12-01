@@ -4,7 +4,7 @@
       <header class="eq-page-header">
         <div class="eq-title-block">
           <h1>{{ t('equities.title') }}</h1>
-          <p v-if="catalog"><strong>{{ catalog.items.length.toLocaleString() }}</strong> {{ t('equities.securities') }}<span class="eq-meta-separator">·</span>{{ t('equities.updated', { time: formatDateTime(catalog.updated_at) }) }}</p>
+          <p><template v-if="catalog"><strong>{{ catalog.items.length.toLocaleString() }}</strong> {{ t('equities.securities') }}<span class="eq-meta-separator">·</span>{{ t('equities.updated', { time: formatDateTime(catalog.updated_at) }) }}</template><template v-else>&nbsp;</template></p>
         </div>
         <div class="eq-header-actions">
           <div class="eq-layout-picker" role="group" :aria-label="t('equities.layout')">

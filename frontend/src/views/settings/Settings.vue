@@ -27,15 +27,15 @@
       <BrowserDataSettings />
 
       <section v-if="!PUBLIC_SITE" id="settings-model" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('settings.llmProvider') }}</h2><p class="app-settings-description">{{ $t('ui.modelSettingsHint') }}</p></div><div>
-        <div v-if="llmLoading" role="status" aria-live="polite" class="py-12 text-center app-muted">{{ $t('settings.loading') }}</div>
-        <div v-else-if="llmLoadError" role="alert" class="flex flex-wrap items-center justify-between gap-3 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"><span>{{ llmLoadError }}</span><button type="button" class="app-button-secondary app-touch-target" @click="loadLlmConfig">{{ $t('common.retry') }}</button></div>
-        <template v-else>
+        <span v-if="llmLoading" role="status" aria-live="polite" class="sr-only">{{ $t('settings.loading') }}</span>
+        <div v-if="llmLoadError" role="alert" class="flex flex-wrap items-center justify-between gap-3 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"><span>{{ llmLoadError }}</span><button type="button" class="app-button-secondary app-touch-target" @click="loadLlmConfig">{{ $t('common.retry') }}</button></div>
+        <div :inert="llmLoading" :aria-busy="llmLoading">
         <div class="mb-5 flex items-center justify-end gap-4">
           <span
             class="px-3 py-1 text-xs font-semibold"
-            :class="form.apiKeySet ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'"
+            :class="llmLoading ? 'app-muted' : form.apiKeySet ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'"
           >
-            {{ form.apiKeySet ? $t('settings.apiKeySet') : $t('settings.apiKeyUnset') }}
+            {{ llmLoading ? '—' : form.apiKeySet ? $t('settings.apiKeySet') : $t('settings.apiKeyUnset') }}
           </span>
         </div>
 
@@ -81,7 +81,7 @@
           </label>
         </div>
 
-        <label v-if="form.provider === 'deepseek'" class="mt-5 flex items-center justify-between border border-[var(--ui-border)] px-4 py-3 dark:border-gray-700">
+        <label :class="{ invisible: llmLoading || form.provider !== 'deepseek' }" :inert="llmLoading || form.provider !== 'deepseek'" :aria-hidden="llmLoading || form.provider !== 'deepseek'" class="mt-5 flex items-center justify-between border border-[var(--ui-border)] px-4 py-3 dark:border-gray-700">
           <span>
             <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ $t('settings.reasoningMode') }}</span>
             <span class="block text-xs text-gray-500 dark:text-gray-400">
@@ -106,13 +106,13 @@
           <span v-if="message" role="status" aria-live="polite" class="text-sm text-[var(--ui-positiveInk)]">{{ message }}</span>
           <span v-if="error" role="alert" class="text-sm text-rose-600 dark:text-rose-300">{{ error }}</span>
         </div>
-        </template>
+        </div>
       </div></section>
 
       <section id="settings-runtime" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('ui.runtime') }}</h2></div><div>
-        <div v-if="systemLoading" role="status" aria-live="polite" class="py-8 text-center app-muted">{{ $t('settings.loading') }}</div>
-        <div v-else-if="systemLoadError" role="alert" class="flex flex-wrap items-center justify-between gap-3 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"><span>{{ systemLoadError }}</span><button type="button" class="app-button-secondary app-touch-target" @click="loadSystemConfig">{{ $t('common.retry') }}</button></div>
-        <div v-else class="grid gap-3 text-sm text-stone-600 dark:text-gray-400 md:grid-cols-2">
+        <span v-if="systemLoading" role="status" aria-live="polite" class="sr-only">{{ $t('settings.loading') }}</span>
+        <div v-if="systemLoadError" role="alert" class="flex flex-wrap items-center justify-between gap-3 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"><span>{{ systemLoadError }}</span><button type="button" class="app-button-secondary app-touch-target" @click="loadSystemConfig">{{ $t('common.retry') }}</button></div>
+        <div class="grid gap-3 text-sm text-stone-600 dark:text-gray-400 md:grid-cols-2" :aria-busy="systemLoading">
           <div>{{ $t('settings.version') }}: {{ systemConfig?.version || '-' }} (Vue + FastAPI)</div>
           <div>{{ $t('settings.db') }}: {{ systemConfig?.runtime?.database_engine || '-' }}</div>
           <div>{{ $t('settings.cache') }}: {{ systemConfig?.runtime?.cache_backend ? $t(`settings.cacheBackends.${systemConfig.runtime.cache_backend}`, systemConfig.runtime.cache_backend) : '-' }}</div>

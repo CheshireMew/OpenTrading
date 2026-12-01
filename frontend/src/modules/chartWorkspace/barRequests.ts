@@ -1,4 +1,5 @@
 import type { ChartBars } from './generatedContracts'
+import { nextMarketOrder, recordMarketResponse } from './marketObservation'
 
 type Query = Record<string, string | number>
 type Entry = {
@@ -38,8 +39,10 @@ export function createBarRequests(fetchBars: (query: Query, signal: AbortSignal)
     if (!entry?.pending) {
       entry = { query: { ...query }, latest, at: Date.now(), expires: 0, abort: new AbortController(), users: 0 }
       const current = entry
+      const order = nextMarketOrder()
       entries.set(key, current)
       current.pending = fetchBars(query, current.abort.signal).then(result => {
+        recordMarketResponse(result, order)
         if (!current.abort.signal.aborted) {
           current.result = result
           current.at = Date.now()

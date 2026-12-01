@@ -183,6 +183,8 @@ async def chart_archive_document(kind:Kind,key:str,service=Depends(services)):
 
 @router.websocket("/stream")
 async def chart_stream(websocket:WebSocket):
+    import time
+    from app.services.market.stream_metrics import StreamMetrics
     service = await services(websocket)
     await websocket.accept()
     queue = asyncio.Queue(maxsize=2000)
@@ -193,11 +195,18 @@ async def chart_stream(websocket:WebSocket):
         def full(self): return queue.full()
         def get_nowait(self): return queue.get_nowait()
     async def sender():
-        while True:
-            item = await queue.get()
-            current = subscriptions.get((item["symbol"],item["timeframe"]))
-            if current and item.get("generation") == current.generation:
-                await websocket.send_json(item)
+        metrics = StreamMetrics("server_to_browser_socket")
+        try:
+            while True:
+                item = await queue.get()
+                current = subscriptions.get((item["symbol"],item["timeframe"]))
+                if current and item.get("generation") == current.generation:
+                    sent_at = int(time.time() * 1000)
+                    await websocket.send_json({**item, "sent_at": sent_at})
+                    if item.get("type") == "bar":
+                        metrics.observe(time.time() * 1000 - item.get("received_at", sent_at))
+        finally:
+            metrics.flush()
     task = asyncio.create_task(sender())
     try:
         while True:

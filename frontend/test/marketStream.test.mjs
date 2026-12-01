@@ -3,10 +3,13 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 
+const sharedModules = new Map()
 function load(name, modules = {}) {
+  if (name === 'marketObservation' && sharedModules.has(name)) return sharedModules.get(name)
   const code = ts.transpileModule(readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => modules[id], exports)
+  new Function('require', 'exports', code)(id => ['./marketSeriesCache', './marketObservation', './quoteFreshness'].includes(id) ? load(id.slice(2)) : modules[id], exports)
+  if (name === 'marketObservation') sharedModules.set(name, exports)
   return exports
 }
 const { createMarketStream } = load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } })
@@ -29,6 +32,7 @@ function sockets(t) {
 }
 
 test('many chart consumers share one connection and one subscription per venue, symbol and period', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const wires = sockets(t), stream = createMarketStream(), received = [], statuses = []
   const listener = id => ({ bar: message => received.push([id, message.bar.time]), status: message => statuses.push([id, message.status]), reset() {} })
   const releases = Array.from({ length: 30 }, (_, i) => stream.subscribe('binance:spot:BTCUSDT', '1h', listener(i)))
@@ -45,8 +49,27 @@ test('many chart consumers share one connection and one subscription per venue, 
   assert.equal(wires[0].sent.filter(message => message.type === 'unsubscribe').length, 1)
   assert.equal(wires[0].readyState, 1)
   different()
+  t.mock.timers.tick(250)
   assert.equal(wires[0].readyState, 3)
   assert.deepEqual(stream.inspect(), { channels: 0, listeners: 0, connected: false })
+})
+
+test('a warm symbol switch reuses the connection while releasing its previous subscription immediately', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const wires = sockets(t), stream = createMarketStream()
+  const listener = { bar() {}, status() {}, reset() {} }
+  const first = stream.subscribe('binance:spot:BTCUSDT', '5m', listener)
+  wires[0].open(); first()
+  assert.equal(wires[0].sent.at(-1).type, 'unsubscribe')
+  t.mock.timers.tick(200)
+  const second = stream.subscribe('binance:spot:QQQBUSDT', '5m', listener)
+  t.mock.timers.tick(1000)
+  assert.equal(wires.length, 1)
+  assert.equal(wires[0].readyState, 1)
+  assert.equal(wires[0].sent.at(-1).symbol, 'binance:spot:QQQBUSDT')
+  second(); t.mock.timers.tick(250)
+  assert.equal(wires[0].readyState, 3)
+  assert.equal(stream.inspect().channels, 0)
 })
 
 test('reconnect resubscribes once, rejects old generations and releases its retry after the last consumer', t => {
@@ -71,20 +94,23 @@ test('reconnect resubscribes once, rejects old generations and releases its retr
 })
 
 test('providers pause and release their own chart listeners without stopping another provider or live-order quotes', async t => {
-  const wires = sockets(t), sharedMarketStream = createMarketStream(), plots = [], quotes = []
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const wires = sockets(t), sharedMarketStream = createMarketStream(), plots = [], quotes = [], observed = []
   const { OpenTradingProvider } = load('provider', { './marketStream': { sharedMarketStream }, './api': {}, './locale': { cw: key => key }, './symbolIcons': {}, './symbolSearch': {} })
-  const a = new OpenTradingProvider(() => {}), b = new OpenTradingProvider(() => {})
+  const a = new OpenTradingProvider(() => {}, undefined, (id, quote) => observed.push([id, quote.price])), b = new OpenTradingProvider(() => {})
   t.after(() => { a.destroy(); b.destroy() })
   const offA = a.subscribe('binance:spot:BTCUSDT', '60', value => plots.push(['a', value.time]))
   const offB = b.subscribe('binance:spot:BTCUSDT', '60', value => plots.push(['b', value.time]))
   const offQuote = a.subscribeQuotes('binance:spot:BTCUSDT', '60', value => quotes.push(value.price))
   wires[0].open()
-  const emit = time => wires[0].emit({ ...wires[0].sent[0], type: 'bar', sequence: time, bar: bar(time), live: true, observed_at: time })
+  const emit = time => wires[0].emit({ ...wires[0].sent[0], type: 'bar', sequence: time, bar: bar(time), live: true, observed_at: Date.now() })
   emit(1); a.setPaused(true); emit(2); b.destroy(); emit(3)
   assert.deepEqual(plots, [['a', 1], ['b', 1], ['b', 2]])
   assert.deepEqual(quotes, [101, 101, 101])
+  assert.deepEqual(observed, Array.from({ length: 3 }, () => ['binance:spot:BTCUSDT', 101]))
   assert.equal(wires[0].sent.filter(item => item.type === 'subscribe').length, 1)
   offQuote(); offA(); offB(); a.destroy()
+  t.mock.timers.tick(250)
   assert.equal(wires[0].readyState, 3)
 })
 
@@ -106,6 +132,44 @@ test('joining a live channel repairs its history, rejects corrupt bars and suppo
   wires[0].emit({...renewed,type:'bar',sequence:1,bar:bar(3)})
   assert.deepEqual(received,[['first',3],['second',3]])
   second();first()
+})
+
+test('feed status and history errors are isolated by symbol and timeframe', () => {
+  const channels = new Map(), events = []
+  const {OpenTradingProvider}=load('provider',{'./marketStream':{sharedMarketStream:{subscribe:(id,tf,listener)=>{
+    channels.set(tf,listener);return()=>{}
+  }}},'./api':{},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{}})
+  const provider=new OpenTradingProvider((id,status,error,tf)=>events.push([tf,status]))
+  try {
+    provider.subscribe('binance:spot:BTCUSDT','60',()=>{})
+    provider.subscribe('binance:spot:BTCUSDT','5',()=>{})
+    channels.get('5m').status({symbol:'binance:spot:BTCUSDT',timeframe:'5m',status:'offline'})
+    channels.get('1h').status({symbol:'binance:spot:BTCUSDT',timeframe:'1h',status:'live'})
+    assert.equal(provider.statuses.get(JSON.stringify(['binance:spot:BTCUSDT','5m'])).status,'offline')
+    assert.equal(provider.statuses.get(JSON.stringify(['binance:spot:BTCUSDT','1h'])).status,'live')
+    assert.deepEqual(events,[['5m','offline'],['1h','live']])
+  } finally {provider.destroy()}
+})
+
+test('a stalled upgrade times out and a manual retry replaces it while retaining every channel', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const wires = sockets(t), stream = createMarketStream(), statuses = []
+  const listener = { bar() {}, reset() {}, status: message => statuses.push(message.status) }
+  const first = stream.subscribe('binance:spot:BTCUSDT', '5m', listener)
+  const second = stream.subscribe('binance:spot:QQQBUSDT', '5m', listener)
+  t.mock.timers.tick(12_000)
+  assert.equal(wires[0].readyState, 3)
+  assert.deepEqual(statuses, ['offline', 'offline'])
+  t.mock.timers.tick(2000)
+  assert.equal(wires.length, 2)
+  stream.refresh('binance:spot:BTCUSDT', '5m')
+  assert.equal(wires[1].readyState, 3)
+  assert.equal(wires.length, 3)
+  wires[2].open()
+  assert.equal(wires[2].sent.filter(item => item.type === 'subscribe').length, 2)
+  first(); second(); t.mock.timers.tick(250)
+  t.mock.timers.tick(60_000)
+  assert.equal(wires.length, 3)
 })
 
 test('catalog reads are shared and bounded while failed and empty symbols remain retryable', async () => {

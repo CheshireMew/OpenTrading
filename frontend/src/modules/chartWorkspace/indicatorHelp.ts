@@ -5,9 +5,10 @@ import { configureMovingAverageSettings, type IndicatorSettingsDetail } from './
 
 const guides: Record<string, string> = {
   sma: 'Ma', ema: 'Ema', rsi: 'Rsi', volume: 'Volume', 'bollinger-bands': 'Boll',
-  macd: 'Macd', 'average-true-range': 'Atr', vwap: 'Vwap', 'average-directional-index': 'Adx',
+  macd: 'Macd', 'average-true-range': 'Atr', vwap: 'Vwap', vpvr: 'Vpvr', 'average-directional-index': 'Adx',
 }
 const ADX_SOURCE = 'https://www.tradingview.com/support/solutions/43000502250-directional-movement-dmi/'
+const VPVR_SOURCE = 'https://www.tradingview.com/support/solutions/43000502040-volume-profile-indicators-basic-concepts/'
 
 export function installIndicatorHelp(host: HTMLElement, workspace: () => VelaWorkspace | undefined) {
   const settings = (event: Event) => {
@@ -39,9 +40,9 @@ export function installIndicatorHelp(host: HTMLElement, workspace: () => VelaWor
     }
     section('indicatorHow', 'guide' + guide + 'Use')
     section('indicatorParameters', 'guide' + guide + 'Parameters')
-    if (guide === 'Adx') {
+    if (guide === 'Adx' || guide === 'Vpvr') {
       const link = document.createElement('a')
-      link.href = ADX_SOURCE; link.target = '_blank'; link.rel = 'noopener noreferrer'
+      link.href = guide === 'Vpvr' ? VPVR_SOURCE : ADX_SOURCE; link.target = '_blank'; link.rel = 'noopener noreferrer'
       link.textContent = cw('indicatorReference')
       body.append(link)
     }

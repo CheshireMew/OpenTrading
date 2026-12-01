@@ -48,7 +48,7 @@ async def test_okx_client_bounds_backward_pages_to_the_requested_forward_window(
     def respond(request):
         requests.append(request)
         return httpx.Response(200, json={"code": "0", "data": [
-            [str(timestamp), "100", "103", "98", "101", "10"] for timestamp in (120000, 60000, 0)
+            [str(timestamp), "100", "103", "98", "101", "10", "10", "1000", "1"] for timestamp in (120000, 60000, 0)
         ]})
 
     client = ChartMarketClient(httpx.MockTransport(respond))
@@ -74,7 +74,7 @@ async def test_okx_history_crosses_multiple_api_pages_with_exact_start_and_end_b
         before, limit = int(request.url.params['after']), int(request.url.params['limit'])
         selected = [stamp for stamp in reversed(times) if stamp < before][:limit]
         return httpx.Response(200, json={'code': '0', 'data': [
-            [str(stamp), '100', '103', '99', '102', '10'] for stamp in selected
+            [str(stamp), '100', '103', '99', '102', '10', '10', '1000', '1'] for stamp in selected
         ]})
 
     client = ChartMarketClient(httpx.MockTransport(respond))
@@ -113,7 +113,7 @@ async def test_feed_shares_subscription_and_releases():
 
 
 @pytest.mark.asyncio
-async def test_usdm_stream_waits_for_data_and_heals_after_silence(monkeypatch):
+async def test_usdm_stream_uses_transport_liveness_and_heals_on_transport_failure(monkeypatch):
     import app.services.chart_workspace_market as module
     market = ChartWorkspaceMarket(None, None)
     symbol = ChartSymbol(id='binance:usdm:BTCUSDT', symbol='BTCUSDT', name='BTC/USDT',
@@ -173,7 +173,7 @@ async def test_usdm_stream_waits_for_data_and_heals_after_silence(monkeypatch):
         while not queue.empty():
             messages.append(queue.get_nowait())
         assert urls == ['wss://fstream.binance.com/market/ws/btcusdt@kline_1m'] * 2
-        assert timeouts == [30, 30]
+        assert timeouts == []
         assert starts == [None, None, 60000]
         assert [m['status'] for m in messages if m['type'] == 'status'] == ['connecting', 'live', 'polling', 'connecting']
         assert [m['sequence'] for m in messages] == list(range(1, len(messages) + 1))

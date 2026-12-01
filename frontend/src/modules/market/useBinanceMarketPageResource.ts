@@ -48,6 +48,7 @@ export const useBinanceMarketPageResource = (
   let stopped = false
   let generation = 0
   let lastLoadedAt = 0
+  let snapshotPending = false
 
   const setLoadFailures = (labels: string[]) => {
     if (!labels.length) {
@@ -113,6 +114,7 @@ export const useBinanceMarketPageResource = (
         })
         if (disposed || current !== generation || key !== requestKey()) return
         applyPayload(response)
+        snapshotPending = response.refresh_status?.monitor_ready === false
         lastLoadedAt = Date.now()
         schedulePendingRefresh(response)
         binanceMarketWarmSnapshot.write(response, requestedRise, MARKET_PAGE_QUOTE_ASSET)
@@ -145,9 +147,6 @@ export const useBinanceMarketPageResource = (
 
   const stopAutoRefresh = () => {
     stopped = true
-    generation += 1
-    fetchState = null
-    loading.value = false
     if (refreshTimer) clearInterval(refreshTimer)
     if (thresholdTimer) clearTimeout(thresholdTimer)
     if (pendingRefreshTimer) clearTimeout(pendingRefreshTimer)
@@ -157,9 +156,9 @@ export const useBinanceMarketPageResource = (
   }
   const resume = () => {
     startAutoRefresh()
-    if (!lastLoadedAt || Date.now() - lastLoadedAt >= 60_000) void fetchData()
+    if (!lastLoadedAt || snapshotPending || Date.now() - lastLoadedAt >= 60_000) void fetchData()
   }
-  onScopeDispose(() => { disposed = true; stopAutoRefresh() })
+  onScopeDispose(() => { disposed = true; generation++; fetchState = null; loading.value = false; stopAutoRefresh() })
 
   watch(autoRefresh, startAutoRefresh)
   watch(minRisePct, () => {

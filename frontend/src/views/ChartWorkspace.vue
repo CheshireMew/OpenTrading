@@ -102,7 +102,7 @@ const confirmation=ref<InstanceType<typeof AppConfirmDialog>>()
 async function removeLayout(){const item=layouts.value.find(item=>item.id===layoutId.value);if(item&&await confirmation.value?.confirm(item.name))await layoutsController.deleteLayout()}
 async function removeScript(){const item=selectedScript.value;if(item&&await confirmation.value?.confirm(item.name))await documents.deleteScript()}
 const requestName = (title: string, value: string) => namePrompt.value?.requestName(title, value) ?? Promise.resolve(null)
-const chart = createWorkspaceChart({ host: chartHost, controlsHost: nativeToolsHost, theme, dirty: () => layoutsController.dirty(), refreshQuotes: () => void listsController.refreshQuotes(), log: addLog, onError: fail })
+const chart = createWorkspaceChart({ host: chartHost, controlsHost: nativeToolsHost, theme, dirty: () => layoutsController.dirty(), refreshQuotes: () => void listsController.refreshQuotes(), onQuote: (id, quote) => listsController.receiveQuote(id, quote), log: addLog, onError: fail })
 const { workspace, symbols, activeCell, activeSymbolId, activeTimeframe, activeSymbol, backendPeriod, layout, historyText, feedText, feedError, sync, snapshotRun, selectSymbol, setPeriod, setLayout, setSync, returnLive, locateTrade } = chart
 const alertsController = createWorkspaceAlerts({ workspace, symbols, activeCell, replay: chart.replay })
 const panels = useWorkspacePanels({ dirty: () => layoutsController.dirty(), resizeChart: () => workspace.value?.resize() })
@@ -191,7 +191,6 @@ onActivated(async () => {
 })
 onDeactivated(() => {
   routeActive = false
-  routeSelection = ''
   syncActivity()
   void layoutsController.saveNow()
 })

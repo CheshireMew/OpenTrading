@@ -328,7 +328,7 @@ test('genuine v1 research migrates to indexed entities and polling never reads i
       let eventRows=0,blobReads=0;const original=IDBObjectStore.prototype.getAll,originalGet=IDBObjectStore.prototype.get;
       IDBObjectStore.prototype.getAll=function(...args){const request=original.apply(this,args);if(this.name==='research-events')request.addEventListener('success',()=>{eventRows+=request.result.length});return request};
       IDBObjectStore.prototype.get=function(...args){if(this.name==='records'&&args[0]==='research')blobReads++;return originalGet.apply(this,args)};
-      window.fetch=async()=>new Response(JSON.stringify([{id:'binance:spot:BTCUSDT',price:200}]));
+      window.fetch=async()=>new Response(JSON.stringify([{id:'binance:spot:BTCUSDT',price:200,updated_at:Date.now()}]));
       const evaluated=await evaluateBrowserAlerts();IDBObjectStore.prototype.getAll=original;IDBObjectStore.prototype.get=originalGet;
       const db=await import('/src/modules/personal/browserDatabase.ts');const blob=await db.personalTransaction(['records'],'readonly',tx=>db.idbValue(tx.objectStore('records').get('research')));
       const events=await api.listEvents('',false,20);

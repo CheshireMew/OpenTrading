@@ -246,6 +246,21 @@ class PriceService:
                     source={"selected": None, "attempts": attempts},
                     warnings=warnings or ["no provider returned an incremental tail"],
                 )
+            if instrument.asset_class in {"stock", "etf"}:
+                prior = {bar.observation_date: bar for bar in baseline.bars}
+                overlap = [bar for bar in tail.bars if bar.observation_date in prior]
+                fields = ("open", "high", "low", "close", "adjusted_close", "dividend", "split_factor")
+                revised = any(any(getattr(bar, field) != getattr(prior[bar.observation_date], field)
+                                  for field in fields) for bar in overlap)
+                action = any((bar.split_factor not in (None, 0, 1) or bar.dividend not in (None, 0))
+                             for bar in tail.bars if bar.observation_date > last_date)
+                if revised or action or not overlap:
+                    # Providers may revise raw prices as well as adjustments.
+                    # Reacquire one consistent basis; old snapshots stay immutable.
+                    result = self.history(instrument_query, start=baseline.requested_start, end=effective_end,
+                                          basis=basis, refresh=True, provider=selected_provider, export=export, now=now)
+                    result["request"] = request
+                    return result
             merged = {bar.observation_date: bar for bar in baseline.bars}
             merged.update({bar.observation_date: bar for bar in tail.bars})
             bars = tuple(merged[day] for day in sorted(merged) if day <= effective_end)

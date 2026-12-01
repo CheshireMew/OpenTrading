@@ -18,8 +18,10 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
   const currentPriceUpdatedAt = ref<string | null>(null)
   let refreshTimer: number | null = null
   let refreshPending = false
+  let currentPriceLoadedAt = 0
   const halvingEstimate = ref<BitcoinHalvingResponse | null>(null)
   const halvingEstimateFailed = ref(false)
+  let halvingEstimateLoadedAt = 0
   let halvingTimer: number | null = null
   let halvingRequest: AbortController | null = null
 
@@ -46,6 +48,8 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
   ))
 
   const refreshCurrentPrice = async () => {
+    if (refreshPending) return
+    refreshPending = true
     try {
       const response = await marketHistoryApi.getCurrentPrice({
         symbol: HALVING_PRICE_SYMBOL,
@@ -56,13 +60,14 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
         currentPrice.value = price
         currentPriceError.value = ''
         currentPriceUpdatedAt.value = response.timestamp || new Date().toISOString()
+        currentPriceLoadedAt = Date.now()
       } else {
         currentPriceError.value = 'halving.currentPriceLoadFailed'
       }
     } catch (requestError) {
       console.error('Refresh halving current price failed', requestError)
       currentPriceError.value = 'halving.currentPriceLoadFailed'
-    }
+    } finally { refreshPending = false }
   }
 
   const refreshHalvingEstimate = async () => {
@@ -74,6 +79,7 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
       if (!controller.signal.aborted) {
         halvingEstimate.value = estimate
         halvingEstimateFailed.value = false
+        halvingEstimateLoadedAt = Date.now()
       }
     } catch {
       if (!controller.signal.aborted) halvingEstimateFailed.value = true
@@ -105,18 +111,13 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
     refreshTimer = null
     if (halvingTimer !== null) window.clearInterval(halvingTimer)
     halvingTimer = null
-    halvingRequest?.abort()
   }
 
   const startRefresh = () => {
     if (refreshTimer !== null) window.clearInterval(refreshTimer)
     if (halvingTimer !== null) window.clearInterval(halvingTimer)
     halvingTimer = window.setInterval(refreshHalvingEstimate, HALVING_REFRESH_INTERVAL_MS)
-    refreshTimer = window.setInterval(() => {
-      if (refreshPending) return
-      refreshPending = true
-      refreshCurrentPrice().finally(() => { refreshPending = false })
-    }, CURRENT_PRICE_REFRESH_INTERVAL_MS)
+    refreshTimer = window.setInterval(() => { void refreshCurrentPrice() }, CURRENT_PRICE_REFRESH_INTERVAL_MS)
   }
   onMounted(() => {
     void Promise.all([fetchHistory(), refreshCurrentPrice(), refreshHalvingEstimate()])
@@ -124,10 +125,11 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
   })
   onActivated(() => {
     startRefresh()
-    if (currentPrice.value !== null) void refreshCurrentPrice()
+    if (Date.now() - currentPriceLoadedAt >= CURRENT_PRICE_REFRESH_INTERVAL_MS) void refreshCurrentPrice()
+    if (Date.now() - halvingEstimateLoadedAt >= HALVING_REFRESH_INTERVAL_MS) void refreshHalvingEstimate()
   })
   onDeactivated(stopRefresh)
-  onBeforeUnmount(stopRefresh)
+  onBeforeUnmount(() => { stopRefresh(); halvingRequest?.abort() })
 
   const retry = () => Promise.all([fetchHistory(true), refreshCurrentPrice(), refreshHalvingEstimate()])
 

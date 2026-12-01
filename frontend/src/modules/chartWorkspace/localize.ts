@@ -33,7 +33,7 @@ const vocabulary:Record<string,string>={
   'Stochastic':'随机指标','Stochastic RSI':'随机 RSI','SuperTrend':'超级趋势','Parabolic SAR':'抛物线 SAR','Donchian Channels':'唐奇安通道','Keltner Channels':'肯特纳通道','Momentum':'动量',
   'Accumulation / Distribution':'累积 / 派发','On Balance Volume':'能量潮','Money Flow Index':'资金流量指标','Chaikin Money Flow':'蔡金资金流量','Chaikin Oscillator':'蔡金振荡指标','Chaikin Osc':'蔡金振荡',
   'Chaikin Volatility':'蔡金波动率','Chaikin Vol':'蔡金波动率','Choppiness Index':'震荡指数','Commodity Channel Index':'顺势指标','Historical Volatility':'历史波动率','Rate of Change':'变动率',
-  'Visible Range Volume Profile':'可视范围成交量分布','Volume Oscillator':'成交量振荡指标','Volume Osc':'成交量振荡','Price Volume Trend':'价量趋势','Volume Flow Indicator':'成交量流向指标',
+  'Visible Range Volume Profile':'筹码峰（可视范围成交量分布）','Volume Oscillator':'成交量振荡指标','Volume Osc':'成交量振荡','Price Volume Trend':'价量趋势','Volume Flow Indicator':'成交量流向指标',
   'Positive Volume Index':'正量指标','Negative Volume Index':'负量指标','Relative Vigor Index':'相对活力指数','Relative Volatility Index':'相对波动率指数','True Strength Index':'真实强度指数',
   'Linear Regression Curve':'线性回归曲线','Zero-Lag Exponential Moving Average':'零延迟指数移动平均','Variable Index Dynamic Average':'可变指数动态均线','Awesome Oscillator':'动量振荡指标',
   'Force Index':'强力指数','Force':'强力指标','Ease of Movement':'简易波动指标','Balance of Power':'多空力量','Bull power':'多头力量','Bear power':'空头力量','Gator Oscillator':'鳄鱼振荡指标',

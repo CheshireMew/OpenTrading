@@ -13,12 +13,13 @@ const { render } = vue.createRenderer({ createElement: () => ({}), createText: (
   insert() {}, remove() {}, patchProp() {}, setText() {}, setElementText() {}, parentNode: () => null, nextSibling: () => null })
 
 // Compile the real component/composable. Only external API, charts and storage are replaced.
-function loadSource(url, modules, sfc = false) {
+function loadSource(url, modules = {}, sfc = false) {
   const source = fs.readFileSync(url, 'utf8')
   const content = sfc ? compileScript(parse(source).descriptor, { id: 'audit-lifecycle' }).content : source
   const code = ts.transpileModule(content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => id in modules ? modules[id] : id === 'vue' ? vue : require(id), exports)
+  new Function('require', 'exports', code)(id => id in modules ? modules[id] : id === './marketObservation'
+    ? loadSource(new URL('../src/modules/chartWorkspace/marketObservation.ts', import.meta.url)) : id === 'vue' ? vue : require(id), exports)
   return exports
 }
 

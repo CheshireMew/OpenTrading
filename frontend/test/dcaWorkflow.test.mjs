@@ -7,7 +7,7 @@ let session
 after(async () => { await session?.close() })
 const options = { timeout: 45_000, skip: !process.env.OPENTRADING_TEST_BROWSER || process.env.OPENTRADING_TEST_COLLECT === '1' }
 const prepare = `
-  const {createApp,nextTick}=await import('/test/helpers/vuePage.ts');
+  const {createApp,h,ref,KeepAlive,nextTick}=await import('/test/helpers/vuePage.ts');
   const {Chart}=await import('/src/utils/chartJsRuntime.ts');Chart.defaults.animation=false;
   const i18n=(await import('/src/i18n/index.ts')).default;i18n.global.locale.value='zh-CN';
   window.theme=(await import('/src/composables/useTheme.ts')).useTheme().theme;theme.value='dark';
@@ -16,9 +16,12 @@ const prepare = `
   const config={symbol:'BTC/USDT',amount:100,start_date:input.startDate,investment_time:'00:00',timezone:'Asia/Shanghai',strategy:'standard',strategy_params:{multiplier:2}};
   localStorage.setItem('opentrading_page_snapshot:tools:dca',JSON.stringify({version:2,savedAt:Date.now(),data:{config}}));
   localStorage.setItem('opentrading:layout:dca','results');
-  toolsApi.getContract=async()=>({dca_defaults:{...config,start_date:''},dca_multiplier_default:2,dca_max_days:3650,dca_strategies:['standard','ema_deviation','rsi_dynamic','ahr999','fear_greed','value_averaging']});
+  const contract={dca_defaults:{...config,start_date:''},dca_multiplier_default:2,dca_max_days:3650,dca_strategies:['standard','ema_deviation','rsi_dynamic','ahr999','fear_greed','value_averaging']};
+  toolsApi.getContract=()=>input.deferContract?new Promise(resolve=>{window.releaseContract=()=>resolve(contract)}):Promise.resolve(contract);
   marketCatalogApi.getSymbols=async()=>[{symbol:'BTC/USDT',name:'BTC/USDT',asset_class:'crypto',currency:'USDT',market:'CRYPTO'}];
-  marketLiveApi.getRealtime=async()=>({current_price:123,status:'fresh',indicators:{rsi:42}});
+  window.marketRequests=[];
+  marketLiveApi.getRealtime=()=>{const response={current_price:123,status:'fresh',indicators:{rsi:42}};
+    return input.deferMarket?new Promise(resolve=>marketRequests.push(()=>resolve(response))):Promise.resolve(response)};
   marketInsightApi.getIndicators=async()=>[{indicator_id:'FEAR_GREED',current_value:40}];
   window.calls=[];window.pending=[];
   toolsApi.runSimulation=(body,signal)=>{calls.push(structuredClone(body));return new Promise(resolve=>pending.push({body:structuredClone(body),signal,resolve}))};
@@ -29,14 +32,51 @@ const prepare = `
   window.errors=[];window.addEventListener('error',event=>errors.push(event.message));
   await import('/src/style.css');document.body.style.margin='0';
   document.querySelector('#app').style.cssText='container:app-content / inline-size;min-height:100dvh';
-  const app=createApp((await import('/src/views/tools/DCA.vue')).default).use(i18n);app.config.errorHandler=error=>errors.push(String(error));window.app=app;app.mount('#app');
+  const Dca=(await import('/src/views/tools/DCA.vue')).default,Other={render:()=>h('p','Other page')};window.showDca=ref(true);
+  const app=createApp({setup:()=>()=>h(KeepAlive,null,{default:()=>h(showDca.value?Dca:Other)})}).use(i18n);app.config.errorHandler=error=>errors.push(String(error));window.app=app;app.mount('#app');
   window.wait=async check=>{const end=performance.now()+6000;while(!check()){if(performance.now()>end)throw Error('DCA did not settle: '+check+' '+errors.join(';'));await new Promise(r=>setTimeout(r,20))}};
   window.settle=async()=>{await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))};
   window.change=async(selector,value,event='input')=>{const node=document.querySelector(selector);node.value=value;node.dispatchEvent(new Event(event,{bubbles:true}));await settle()};
-  await wait(()=>document.querySelector('.dca-configuration form'));await settle();
+  await wait(()=>document.querySelector(input.deferContract?'.dca-page':'.dca-configuration form'));await settle();
 `
 
-test('DCA keeps the last report while editing and expands results from the chart without rerunning', options, async () => {
+for (const [width,height] of [[1764,932],[390,900]]) test(`DCA keeps the form in place while defaults and market context load at ${width}px`, options, async () => {
+  session ??= await browserSession()
+  const page = await session.page(await session.context())
+  try {
+    await page.viewport(width, height)
+    const phases = await page.evaluate(`
+      ${prepare}
+      document.querySelector('#app').style.cssText+=';height:100dvh;overflow:auto';await settle();
+      const geometry=()=>({formTop:document.querySelector('form')?.getBoundingClientRect().top??null,
+        marketTop:document.querySelector('.dca-market-context')?.getBoundingClientRect().top??null,
+        emptyTop:document.querySelector('.dca-empty')?.getBoundingClientRect().top??null,
+        skeletons:document.querySelectorAll('.dca-overview .app-skeleton-row').length,
+        scrollTop:document.querySelector('#app').scrollTop,amount:document.querySelector('#dca-amount')?.value,
+        canSubmit:!document.querySelector('.dca-submit')?.disabled});
+      const initial=geometry();releaseContract();await wait(()=>marketRequests.length>0);await settle();
+      const waiting=geometry();showDca.value=false;await settle();showDca.value=true;await settle();
+      const revisited=geometry();marketRequests.forEach(resolve=>resolve());
+      await wait(()=>!document.querySelector('.dca-market-actions button').disabled);await settle();
+      return {initial,waiting,revisited,loaded:geometry(),marketCalls:marketRequests.length,calls:calls.length,errors};
+    `, { startDate:'2024-02-15', deferContract:true, deferMarket:true })
+    assert.notEqual(phases.initial.formTop, null, JSON.stringify(phases))
+    assert.equal(phases.initial.amount, '100')
+    assert.equal(phases.initial.canSubmit, false)
+    assert.equal(phases.waiting.canSubmit, true)
+    for (const phase of [phases.initial, phases.waiting, phases.revisited]) {
+      assert.equal(phase.skeletons, 0)
+      assert.equal(phase.scrollTop, 0)
+      for (const key of ['formTop', 'marketTop', 'emptyTop']) assert.ok(Math.abs(phase[key]-phases.loaded[key])<1, JSON.stringify(phases))
+    }
+    assert.equal(phases.loaded.scrollTop, 0)
+    assert.equal(phases.marketCalls, 1)
+    assert.equal(phases.calls, 0)
+    assert.deepEqual(phases.errors, [])
+  } finally { await page.evaluate('app?.unmount()').catch(() => {}); await page.close() }
+})
+
+test('DCA waits for explicit submission and keeps its report across navigation, editing and expansion', options, async () => {
   session ??= await browserSession()
   const page = await session.page(await session.context())
   try {
@@ -49,10 +89,19 @@ test('DCA keeps the last report while editing and expands results from the chart
         hint:document.body.textContent.includes('留空则模拟最近'),collapsed:!!document.querySelector('.dca-execution-settings details,.dca-execution-settings summary'),
         timeVisible:document.querySelector('#dca-investment-time').getBoundingClientRect().height>0,zoneVisible:document.querySelector('#dca-timezone').getBoundingClientRect().height>0,
         marketAbove:market.bottom<=workspace.top,marketFull:Math.abs(market.width-workspace.width)<2,
-        oldSwitch:document.querySelectorAll('.app-workspace-header button').length,formVisible:document.querySelector('form').getBoundingClientRect().width>0};
+        oldSwitch:document.querySelectorAll('.app-workspace-header button').length,formVisible:document.querySelector('form').getBoundingClientRect().width>0,
+        calls:calls.length,pending:pending.length,metrics:document.querySelectorAll('.dca-output-values dd').length,canSubmit:!document.querySelector('.dca-submit').disabled};
     `, { startDate: '' })
-    assert.deepEqual(initial, { age: 365, hint: false, collapsed: false, timeVisible: true, zoneVisible: true, marketAbove: true, marketFull: true, oldSwitch: 0, formVisible: true })
+    assert.deepEqual(initial, { age: 365, hint: false, collapsed: false, timeVisible: true, zoneVisible: true, marketAbove: true, marketFull: true, oldSwitch: 0, formVisible: true,
+      calls:0, pending:0, metrics:0, canSubmit:true })
     assert.equal(await page.evaluate(`return document.querySelector('h1').textContent`), '定投模拟')
+
+    const revisitedBeforeRun = await page.evaluate(`
+      showDca.value=false;await settle();showDca.value=true;await settle();
+      return {calls:calls.length,pending:pending.length,metrics:document.querySelectorAll('.dca-output-values dd').length,
+        canSubmit:!document.querySelector('.dca-submit').disabled};
+    `)
+    assert.deepEqual(revisitedBeforeRun, { calls:0, pending:0, metrics:0, canSubmit:true })
 
     const edited = await page.evaluate(`
       document.querySelector('form').requestSubmit();await wait(()=>pending.length===1);complete();await wait(()=>document.querySelectorAll('.dca-results canvas').length===3);await settle();
@@ -77,6 +126,16 @@ test('DCA keeps the last report while editing and expands results from the chart
     assert.ok(edited.plotHeight > 550, `Wide ROI plot height: ${edited.plotHeight}`)
     assert.ok(edited.chartTop < 240 && edited.chartBottom <= 924, `Wide ROI bounds: ${edited.chartTop}–${edited.chartBottom}`)
     assert.ok(edited.formBottom < 780 && edited.marketHeight < 80)
+
+    const revisitedWithReport = await page.evaluate(`
+      showDca.value=false;await settle();showDca.value=true;await settle();
+      const {Chart}=await import('/src/utils/chartJsRuntime.ts');
+      return {calls:calls.length,pending:pending.length,metrics:document.querySelectorAll('.dca-output-values dd').length,
+        same:canvases.every((canvas,i)=>canvas===document.querySelectorAll('.dca-results canvas')[i]&&Chart.getChart(canvas)===chartInstances[i]),
+        sameContext:context===document.querySelector('.dca-result-context').textContent,amount:document.querySelector('#dca-amount').value};
+    `)
+    assert.deepEqual(revisitedWithReport, { calls:1, pending:0, metrics:6, same:true, sameContext:true, amount:'200' })
+
     const expanded = await page.evaluate(`
       document.querySelector('.dca-expand-results').click();await settle();
       const button=document.querySelector('.dca-expand-results').getBoundingClientRect(),chart=document.querySelector('.dca-roi-panel canvas').getBoundingClientRect(),panel=document.querySelector('.dca-roi-panel').getBoundingClientRect();

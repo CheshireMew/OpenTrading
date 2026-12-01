@@ -18,9 +18,11 @@ def make_market_intel_service(installed_database_runtime) -> BinanceMarketIntelS
     )
 
 
-def make_breakout_klines(start_price: float, bars: int = 80) -> list[dict]:
+def make_breakout_klines(start_price: float, bars: int = 80, *, interval="15m", start=None) -> list[dict]:
     rows: list[dict] = []
     price = start_price
+    step = 3600000 if interval == "1h" else 900000
+    start = start if start is not None else int(time.time() * 1000) // step * step - (bars - 1) * step
     for index in range(bars):
         open_price = price
         change = 0.0038 if index % 6 else 0.0014
@@ -29,13 +31,13 @@ def make_breakout_klines(start_price: float, bars: int = 80) -> list[dict]:
         low_price = open_price * 0.998
         rows.append(
             {
-                "open_time": 1717000000000 + index * 900000,
+                "open_time": start + index * step,
                 "open": open_price,
                 "high": high_price,
                 "low": low_price,
                 "close": close_price,
                 "volume": 1_000_000 + index * 1000,
-                "close_time": 1717000000000 + (index + 1) * 900000 - 1,
+                "close_time": start + (index + 1) * step - 1,
             }
         )
         price = close_price
@@ -78,10 +80,10 @@ async def test_market_breakout_monitor_unifies_and_scores_candidates(monkeypatch
         })
 
     async def fake_spot_klines(**kwargs):
-        return {"exchange": "binance", "market": "spot", "symbol": "DOGEUSDT", "interval": "15m", "items": make_breakout_klines(0.12)}
+        return {"exchange": "binance", "market": "spot", "symbol": "DOGEUSDT", "interval": "15m", "items": make_breakout_klines(0.12, interval=kwargs.get("interval", "15m"))}
 
     async def fake_usdm_klines(**kwargs):
-        return {"exchange": "binance", "market": "usdm", "symbol": "SUIUSDT", "interval": "15m", "items": make_breakout_klines(1.35)}
+        return {"exchange": "binance", "market": "usdm", "symbol": "SUIUSDT", "interval": "15m", "items": make_breakout_klines(1.35, interval=kwargs.get("interval", "15m"))}
 
     monkeypatch.setattr(service.spot, "get_ticker_24hr", fake_spot_ticker_24hr)
     monkeypatch.setattr(service.usdm, "get_ticker_24hr", fake_usdm_ticker_24hr)
@@ -131,7 +133,7 @@ async def test_market_page_payload_returns_partial_data_when_a_source_fails(monk
         })
 
     async def fake_spot_klines(**kwargs):
-        return {"exchange": "binance", "market": "spot", "symbol": "DOGEUSDT", "interval": "15m", "items": make_breakout_klines(0.12)}
+        return {"exchange": "binance", "market": "spot", "symbol": "DOGEUSDT", "interval": "15m", "items": make_breakout_klines(0.12, interval=kwargs.get("interval", "15m"))}
 
     monkeypatch.setattr(service.spot, "get_ticker_24hr", fake_spot_ticker_24hr)
     monkeypatch.setattr(service.usdm, "get_ticker_24hr", fake_usdm_ticker_24hr)
@@ -240,7 +242,7 @@ async def test_market_page_request_is_not_blocked_by_background_oi_cache_reads(m
             "market": "usdm",
             "symbol": kwargs.get("symbol", "AUSDT"),
             "interval": kwargs.get("interval", "15m"),
-            "items": make_breakout_klines(1.0),
+            "items": make_breakout_klines(1.0, interval=kwargs.get("interval", "15m")),
         }
 
     def slow_cached_open_interest_stats(**kwargs):
@@ -250,7 +252,7 @@ async def test_market_page_request_is_not_blocked_by_background_oi_cache_reads(m
             "exchange": "binance",
             "market": "usdm",
             "items": [
-                {"symbol": kwargs["symbol"], "sum_open_interest": 100.0 + index, "sum_open_interest_value": 1000.0 + index, "timestamp": 1717000000000 + index * 3600000}
+                {"symbol": kwargs["symbol"], "sum_open_interest": 100.0 + index, "sum_open_interest_value": 1000.0 + index, "timestamp": int(time.time() * 1000) // 3600000 * 3600000 - (24 - index) * 3600000}
                 for index in range(25)
             ],
         })
@@ -313,7 +315,7 @@ async def test_market_page_payload_reuses_background_snapshot(monkeypatch, insta
             "market": "spot",
             "symbol": "DOGEUSDT",
             "interval": kwargs.get("interval", "15m"),
-            "items": make_breakout_klines(0.12),
+            "items": make_breakout_klines(0.12, interval=kwargs.get("interval", "15m")),
         }
 
     monkeypatch.setattr(service.spot, "get_ticker_24hr", fake_spot_ticker_24hr)
@@ -373,7 +375,7 @@ async def test_market_page_payload_returns_prebuilt_sorted_boards(monkeypatch, i
                 "symbol": kwargs["symbol"],
                 "sum_open_interest": base + index * change,
                 "sum_open_interest_value": (base + index * change) * 1000,
-                "timestamp": 1717000000000 + index * 3600000,
+                "timestamp": int(time.time() * 1000) // 3600000 * 3600000 - (24 - index) * 3600000,
             }
             for index in range(25)
         ]
@@ -385,7 +387,7 @@ async def test_market_page_payload_returns_prebuilt_sorted_boards(monkeypatch, i
             "market": kwargs.get("market", "spot"),
             "symbol": kwargs.get("symbol", "HIGHUSDT"),
             "interval": kwargs.get("interval", "15m"),
-            "items": make_breakout_klines(1.0),
+            "items": make_breakout_klines(1.0, interval=kwargs.get("interval", "15m")),
         }
 
     monkeypatch.setattr(service.spot, "get_ticker_24hr", fake_spot_ticker_24hr)
@@ -469,7 +471,7 @@ async def test_dynamic_binance_chart_uses_requested_market_and_maps_ohlcv(monkey
             "market": "usdm",
             "symbol": kwargs["symbol"],
             "interval": kwargs["interval"],
-            "items": make_breakout_klines(2.0, bars=2),
+            "items": make_breakout_klines(2.0, bars=2, start=1717000000000),
         }
 
     monkeypatch.setattr(service.usdm, "get_klines", fake_usdm_klines)

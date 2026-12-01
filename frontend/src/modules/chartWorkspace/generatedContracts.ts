@@ -30,6 +30,7 @@ export interface ChartBars {
   timeframe: string
   bars: Array<ChartBar>
   source: string
+  observed_at?: number | null
 }
 
 export interface ChartQuote {

@@ -26,7 +26,7 @@ export function useComparePage() {
   let snapshotStop: WatchStopHandle | null = null
   let disposed = false
 
-  const config = reactive(createEmptyCompareSnapshot().config)
+  const config = reactive({ ...restoredSnapshot.config })
 
   const loading = ref(false)
   const initialized = ref(false)
@@ -141,24 +141,28 @@ export function useComparePage() {
 
   const symbolLabel = (symbol: string) => isIndexSymbol(symbol) || symbol.includes('/') || symbol.includes(':') ? symbol : `${symbol}/USDT`
 
+  let routeInputKey: string | undefined
   const applyRouteInputs = () => {
-    const previous = JSON.stringify(config)
+    const key = JSON.stringify([route.query.symbol_a, route.query.symbol_b, route.query.days, route.query.timeframe])
+    if (key === routeInputKey) return
+    routeInputKey = key
     const queryDays = Number(route.query.days)
     if (typeof route.query.symbol_a === 'string' && route.query.symbol_a) config.symbolA = route.query.symbol_a
     if (typeof route.query.symbol_b === 'string' && route.query.symbol_b) config.symbolB = route.query.symbol_b
     if (Number.isFinite(queryDays) && queryDays >= 1 && queryDays <= 90) config.days = queryDays
     if (typeof route.query.timeframe === 'string' && ['5m', '15m', '1h', '4h', '1d', '1w', '1M'].includes(route.query.timeframe)) config.timeframe = route.query.timeframe
-    return previous !== JSON.stringify(config)
   }
   const applyActiveRoute = () => {
-    if (route.name === 'Compare' && ready.value && applyRouteInputs() && canCompare.value) void fetchComparisonData()
+    if (route.name === 'Compare' && ready.value) applyRouteInputs()
   }
   onActivated(applyActiveRoute)
   watch(() => [route.name, route.query.symbol_a, route.query.symbol_b, route.query.days, route.query.timeframe], applyActiveRoute)
+  applyRouteInputs()
 
   const initialize = async () => {
     if (initializing.value || disposed) return
     initializing.value = true
+    const initialConfig = { ...config }
     clearError()
     try {
       const [response] = await Promise.all([
@@ -167,12 +171,13 @@ export function useComparePage() {
       ])
       if (disposed) return
       const defaultSnapshot = createDefaultCompareSnapshot(response)
-      Object.assign(
-        config,
-        pageSnapshot.hasStoredData
-          ? normalizeCompareSnapshot(restoredSnapshot, defaultSnapshot).config
-          : defaultSnapshot.config,
-      )
+      const defaults = pageSnapshot.hasStoredData
+        ? normalizeCompareSnapshot(restoredSnapshot, defaultSnapshot).config
+        : defaultSnapshot.config
+      for (const key of ['symbolA', 'symbolB', 'timeframe'] as const) {
+        if (!initialConfig[key] && config[key] === initialConfig[key]) config[key] = defaults[key]
+      }
+      if (initialConfig.days === 0 && config.days === initialConfig.days) config.days = defaults.days
       applyRouteInputs()
       if (!snapshotStop) {
         snapshotStop = pageSnapshot.bind(
@@ -181,7 +186,6 @@ export function useComparePage() {
         )
       }
       ready.value = true
-      if (canCompare.value) await fetchComparisonData()
     } catch (error) {
       if (!disposed) setError(error, 'compare.initializeFailed')
     } finally {

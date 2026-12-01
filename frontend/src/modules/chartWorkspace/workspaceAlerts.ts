@@ -9,9 +9,13 @@ import { finishedPriceAlert, alertCommand } from './priceAlertRules'
 import { createLiveWorkspaceAlerts } from './workspaceLiveAlerts'
 import { createReplayWorkspaceAlerts } from './workspaceReplayAlerts'
 import { createWorkspaceAlertInteraction } from './workspaceAlertInteraction'
+import { readPriceAlertDefaults, writePriceAlertDefaults } from './priceAlertDefaults'
+import { freshAlertQuote } from './quoteFreshness'
 
 export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | undefined>; symbols: Ref<ChartSymbol[]>; activeCell?: Ref<string>; replay?: WorkspaceReplay }) {
-  const open = ref(false), editing = ref(false), saving = ref(false), formSession = ref(''), error = ref('')
+  const open = ref(false), editing = ref(false), settingsOpen = ref(false), saving = ref(false), formSession = ref(''), error = ref('')
+  let defaults = readPriceAlertDefaults()
+  const settingsForm = reactive({ ...defaults })
   let disposed = false, paused = false
   let interaction: ReturnType<typeof createWorkspaceAlertInteraction> | undefined
   const project = () => interaction?.project()
@@ -39,47 +43,67 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
     return Number((Math.round(price / tick) * tick).toPrecision(12))
   }
 
-  function startForm(request?: { symbolId: string; price: number }) {
+  async function add(request?: { symbolId: string; price: number }) {
+    if (saving.value || paused || disposed) return
     const current = request ?? interaction?.currentPoint()
     if (!current) return
-    error.value = ''
-    formSession.value = currentReplay()?.sessionId.value ?? ''
-    Object.assign(form, { id: '', version: 0, symbolId: current.symbolId, price: String(roundedPrice(current.price, current.symbolId)), operator: 'crosses', once: true, sound: true, windows: true })
-    editing.value = true; open.value = true
-    void prepareAlertAudio()
+    const draft = { id: '', version: 0, symbolId: current.symbolId,
+      price: String(roundedPrice(current.price, current.symbolId)), ...defaults, session: currentReplay()?.sessionId.value ?? '' }
+    if (!await saveRule(draft, true) && error.value && !disposed) {
+      // A failed quick add keeps its exact price available for retry.
+      const { session, ...fields } = draft
+      Object.assign(form, fields); formSession.value = session
+      settingsOpen.value = false; editing.value = true; open.value = true
+    }
   }
   function edit(alert: ResearchAlertResponse) {
     error.value = ''
     formSession.value = replayAlerts.value.some(item => item.id === alert.id) ? deps.replay?.sessionId.value ?? '' : ''
     Object.assign(form, { id: alert.id, version: alert.version, symbolId: String(alert.configuration?.chartSymbolId), price: String(alert.threshold), operator: alert.operator,
       once: alert.configuration?.once !== false, sound: alert.notificationChannels?.includes('sound') ?? false, windows: alert.notificationChannels?.includes('windows') ?? false })
-    editing.value = true; open.value = true; void prepareAlertAudio()
+    settingsOpen.value = false; editing.value = true; open.value = true; void prepareAlertAudio()
   }
   async function save() {
-    const symbol = selectedSymbol.value, price = roundedPrice(Number(form.price), form.symbolId)
-    if (saving.value || !symbol || !Number.isFinite(price) || price <= 0) return
+    if (await saveRule({ ...form, session: formSession.value })) { editing.value = false; open.value = false }
+  }
+  async function saveRule(draft: typeof form & { session: string }, quick = false) {
+    const symbol = deps.symbols.value.find(symbol => symbol.id === draft.symbolId), price = roundedPrice(Number(draft.price), draft.symbolId)
+    if (saving.value || disposed || !symbol || !Number.isFinite(price) || price <= 0) return false
     saving.value = true
     live.invalidate()
     error.value = ''
     try {
-      void enableAlertDelivery(form.sound, form.windows)
-      const baseline = formSession.value ? replayRules.baseline(formSession.value) : undefined
-      const quote = baseline ? { price: baseline.price, error: undefined } : (await chartApi.quotes([symbol.id]))[0]
+      void enableAlertDelivery(draft.sound, draft.windows, { requestPermission: !quick })
+      const baseline = draft.session ? replayRules.baseline(draft.session) : undefined
+      const quote = baseline ? { price: baseline.price, error: undefined, updated_at: 0 } : (await chartApi.quotes([symbol.id]))[0]
       if (!quote?.price || quote.error) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
-      const configuration = { chartSymbolId: symbol.id, once: form.once, initialPrice: quote.price }
+      const configuration = { chartSymbolId: symbol.id, once: draft.once,
+        ...(baseline || freshAlertQuote({ id: symbol.id, updated_at: quote.updated_at }) ? { initialPrice: quote.price } : {}) }
       const payload: ResearchAlertCreateCommand = { symbol: symbol.name, name: `${symbol.name} · ${workspaceMarketLabel(symbol.id)} · ${formatNumber(price, 10)}`,
-        metric: 'price', operator: form.operator, threshold: price, enabled: true, cooldownMinutes: 1,
-        notificationChannels: ['in_app', ...(form.sound ? ['sound' as const] : []), ...(form.windows ? ['windows' as const] : [])], configuration }
+        metric: 'price', operator: draft.operator, threshold: price, enabled: true, cooldownMinutes: 1,
+        notificationChannels: ['in_app', ...(draft.sound ? ['sound' as const] : []), ...(draft.windows ? ['windows' as const] : [])], configuration }
       let saved: ResearchAlertResponse
-      if (baseline) saved = replayRules.save(payload, form.id, form.version, formSession.value)
-      else saved = await live.save(form.id, form.version, payload)
-      if (disposed) return
+      if (baseline) saved = replayRules.save(payload, draft.id, draft.version, draft.session)
+      else saved = await live.save(draft.id, draft.version, payload)
+      if (disposed) return false
       if (!baseline) live.upsert(saved)
-      editing.value = false; open.value = false; project()
+      project(); return true
     } catch (cause) {
-      if (missing(cause) && form.id) { removeLocal(form.id); editing.value = false }
+      if (missing(cause) && draft.id) { removeLocal(draft.id); editing.value = false }
       else fail(cause)
+      return false
     } finally { saving.value = false }
+  }
+  function showSettings() {
+    if (saving.value) return
+    Object.assign(settingsForm, defaults)
+    error.value = ''; formSession.value = ''; editing.value = false; settingsOpen.value = true; open.value = true
+  }
+  function saveSettings() {
+    try { defaults = writePriceAlertDefaults(settingsForm) }
+    catch { error.value = cw('alertSettingsSaveFailed'); return }
+    error.value = ''; settingsOpen.value = false
+    void enableAlertDelivery(defaults.sound, defaults.windows)
   }
   function removeLocal(id: string) { live.discard(id); replayRules.remove(id); interaction?.prune(id) }
   const missing = (cause: unknown) => (cause as { status?: number })?.status === 404
@@ -147,9 +171,9 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
       }
     } finally { saving.value = false; project(); if (failed) void refresh() }
   }
-  function show() { if (!paused && !disposed) { error.value = ''; open.value = true; editing.value = false; void refresh() } }
+  function show() { if (!paused && !disposed) { error.value = ''; open.value = true; editing.value = false; settingsOpen.value = false; void refresh() } }
   interaction = createWorkspaceAlertInteraction({ workspace: deps.workspace, rulesForCell, roundPrice: roundedPrice,
-    busy: () => saving.value, invalidate: live.invalidate, attached: () => { if (!paused) live.start() }, startForm, edit, editId, removeId, movePrice })
+    busy: () => saving.value, invalidate: live.invalidate, attached: () => { if (!paused) live.start() }, add, edit, editId, removeId, movePrice })
   window.addEventListener('opentrading:open-alerts', show)
   function pause() { paused = true; live.pause(); replayRules.pause(); interaction?.pause() }
   function resume() { if (disposed || !paused) return; paused = false; interaction?.resume(); replayRules.resume(); live.start() }
@@ -158,5 +182,6 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
     window.removeEventListener('opentrading:open-alerts', show)
   }
   const { overlays, selectedId, draggingId } = interaction
-  return { alerts: visibleAlerts, replayMode, overlays, selectedId, draggingId, remove, editId, removeId, open, editing, saving, error, form, selectedSymbol, refresh, startForm, edit, save, change, show, pause, resume, dispose }
+  return { alerts: visibleAlerts, replayMode, overlays, selectedId, draggingId, remove, editId, removeId, open, editing, settingsOpen, settingsForm, showSettings, saveSettings,
+    saving, error, form, selectedSymbol, refresh, add, edit, save, change, show, pause, resume, dispose }
 }

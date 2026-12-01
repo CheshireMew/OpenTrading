@@ -60,11 +60,11 @@
 
     </div>
 
-    <div v-if="(loading || !initialized) && !hasData" role="status" aria-live="polite" class="app-panel flex min-h-[28rem] items-center justify-center p-8 text-center app-muted">
+    <div v-if="loading && !hasData" role="status" aria-live="polite" class="app-panel flex min-h-[28rem] items-center justify-center p-8 text-center app-muted">
       {{ $t('compare.loadingData') }}
     </div>
 
-    <div v-else-if="initialized && !errorMessage && !hasData" class="app-panel flex min-h-[28rem] items-center justify-center p-8 text-center">
+    <div v-else-if="!errorMessage && !hasData" class="app-panel flex min-h-[28rem] items-center justify-center p-8 text-center">
       <div class="max-w-md"><h2 class="app-section-title">{{ $t('compare.emptyTitle') }}</h2><p class="app-subtitle mt-2">{{ $t('compare.emptyDescription') }}</p></div>
     </div>
 

@@ -11,6 +11,8 @@ type Channel = { symbol: string; timeframe: string; generation: number; sequence
 export function createMarketStream() {
   const channels = new Map<string, Channel>()
   let socket: WebSocket | undefined, retry: ReturnType<typeof setTimeout> | undefined
+  let idleClose: ReturnType<typeof setTimeout> | undefined
+  let connectingTimeout: ReturnType<typeof setTimeout> | undefined
   let generation = 0, reconnects = 0, connected = false
   const notify = (channel: Channel, action: (listener: Listener) => void) => {
     for (const listener of [...channel.listeners]) {
@@ -25,8 +27,16 @@ export function createMarketStream() {
     clearTimeout(retry); retry = undefined
     const current = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}${BASE}/stream`)
     socket = current
+    connectingTimeout = setTimeout(() => {
+      if (socket !== current || current.readyState !== 0) return
+      // Some proxies never finish the upgrade. Do not depend on the browser's
+      // unspecified TCP timeout to notify consumers and enter normal backoff.
+      current.onclose?.({} as CloseEvent)
+      current.close()
+    }, 12_000)
     current.onopen = () => {
       if (socket !== current) return
+      clearTimeout(connectingTimeout); connectingTimeout = undefined
       const reconnect = connected; connected = true
       for (const channel of channels.values()) {
         channel.generation = ++generation; channel.sequence = 0
@@ -58,6 +68,7 @@ export function createMarketStream() {
     }
     current.onclose = () => {
       if (socket !== current) return
+      clearTimeout(connectingTimeout); connectingTimeout = undefined
       socket = undefined
       for (const channel of channels.values()) {
         channel.status = { type: 'status', symbol: channel.symbol, timeframe: channel.timeframe, status: 'offline' }
@@ -67,6 +78,7 @@ export function createMarketStream() {
     }
   }
   function subscribe(symbol: string, timeframe: string, listener: Listener) {
+    clearTimeout(idleClose); idleClose = undefined
     const key = JSON.stringify([symbol, timeframe])
     let channel = channels.get(key)
     const joiningLiveChannel = !!channel && socket?.readyState === WebSocket.OPEN
@@ -86,8 +98,17 @@ export function createMarketStream() {
       channel!.listeners.delete(listener)
       if (!channel!.listeners.size) { send('unsubscribe', channel!); channels.delete(key) }
       if (!channels.size) {
-        clearTimeout(retry); retry = undefined; connected = false; reconnects = 0
-        const current = socket; socket = undefined; current?.close()
+        clearTimeout(retry); retry = undefined
+        // A warm market switch briefly releases its old channel before attaching
+        // the new one. Unsubscribe immediately, but reuse the socket across that
+        // small gap rather than reopening TLS and the proxy connection each time.
+        const current = socket
+        idleClose = setTimeout(() => {
+          idleClose = undefined
+          if (channels.size || socket !== current) return
+          clearTimeout(connectingTimeout); connectingTimeout = undefined
+          socket = undefined; connected = false; reconnects = 0; current?.close()
+        }, 250)
       }
     }
   }
@@ -96,6 +117,12 @@ export function createMarketStream() {
     if (!channel) return
     channel.generation = ++generation; channel.sequence = 0; channel.status = undefined
     notify(channel, listener => listener.reset())
+    if (socket?.readyState === 0) {
+      const stalled = socket
+      socket = undefined
+      clearTimeout(connectingTimeout); connectingTimeout = undefined
+      stalled.close()
+    }
     send('subscribe', channel); connect()
   }
   return { subscribe, refresh, inspect: () => ({ channels: channels.size, listeners: [...channels.values()].reduce((sum, channel) => sum + channel.listeners.size, 0), connected: socket?.readyState === WebSocket.OPEN }) }

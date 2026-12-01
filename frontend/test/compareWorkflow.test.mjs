@@ -6,7 +6,7 @@ import { browserSession } from './helpers/browserSession.mjs'
 let session
 after(async () => { await session?.close() })
 
-test('comparison shows ratio candles and expands each chart without refetching or losing linked ranges', {
+test('comparison waits for explicit submission and preserves results across navigation and chart changes', {
   timeout: 45_000,
   skip: !process.env.OPENTRADING_TEST_BROWSER || process.env.OPENTRADING_TEST_COLLECT === '1',
 }, async () => {
@@ -22,23 +22,31 @@ test('comparison shows ratio candles and expands each chart without refetching o
   try {
     await page.viewport(1914, 932)
     const initial = await page.evaluate(`
-      const {createApp,nextTick,createRouter,createMemoryHistory}=await import('/test/helpers/vuePage.ts');
+      const {createApp,h,ref,KeepAlive,nextTick,createRouter,createMemoryHistory}=await import('/test/helpers/vuePage.ts');
       const i18n=(await import('/src/i18n/index.ts')).default;i18n.global.locale.value='zh-CN';window.i18n=i18n;
       window.theme=(await import('/src/composables/useTheme.ts')).useTheme().theme;theme.value='dark';
       const {toolsApi}=await import('/src/modules/tools/api.ts');
       const {marketCatalogApi}=await import('/src/modules/market/api.ts');
       toolsApi.getContract=async()=>({compare_defaults:{symbol_a:'BTC',symbol_b:'ETH',days:1,timeframe:'1h'}});
-      marketCatalogApi.getSymbols=async()=>['BTC','ETH'].map(base=>({symbol:base+'/USDT',name:base+'/USDT',asset_class:'crypto',currency:'USDT',market:'CRYPTO'}));
-      window.calls=0;toolsApi.comparePairs=async()=>{calls++;return structuredClone(input)};
+      marketCatalogApi.getSymbols=async()=>['BTC','ETH','SOL'].map(base=>({symbol:base+'/USDT',name:base+'/USDT',asset_class:'crypto',currency:'USDT',market:'CRYPTO'}));
+      window.calls=0;window.payloads=[];toolsApi.comparePairs=async payload=>{calls++;payloads.push(payload);return structuredClone(input)};
+      localStorage.setItem('opentrading_page_snapshot:tools:compare',JSON.stringify({version:2,savedAt:Date.now(),data:{config:{symbolA:'BTC',symbolB:'SOL',days:1,timeframe:'1h'}}}));
       localStorage.setItem('opentrading:layout:compare','focus');
       window.errors=[];window.addEventListener('error',event=>errors.push(event.message));
       await import('/src/style.css');document.body.style.margin='0';
       document.querySelector('#app').style.cssText='container:app-content / inline-size;min-height:100dvh;margin-left:150px;width:calc(100% - 150px)';
-      const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',name:'Compare',component:{render:()=>null}}]});await router.push('/');await router.isReady();
-      const app=createApp((await import('/src/views/tools/Compare.vue')).default).use(i18n).use(router);app.config.errorHandler=error=>errors.push(String(error));window.app=app;window.vm=app.mount('#app');
+      const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',name:'Compare',component:{render:()=>null}},{path:'/elsewhere',name:'Other',component:{render:()=>null}}]});await router.push('/');await router.isReady();window.router=router;
+      const Compare=(await import('/src/views/tools/Compare.vue')).default,pageRef=ref(),Other={render:()=>h('p','Other page')};
+      const app=createApp({setup:()=>()=>h(KeepAlive,null,{default:()=>h(router.currentRoute.value.name==='Compare'?Compare:Other,{ref:pageRef})})}).use(i18n).use(router);app.config.errorHandler=error=>errors.push(String(error));window.app=app;app.mount('#app');window.vm=pageRef.value;
       window.wait=async check=>{const end=performance.now()+6000;while(!check()){if(performance.now()>end)throw Error('Compare did not settle: '+check+' '+errors.join(';'));await new Promise(r=>setTimeout(r,20))}};
       window.settle=async()=>{await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))))};
       window.refs=()=>['chartRatioRef','chartARef','chartBRef'].map(key=>vm.$.setupState[key]);
+      await wait(()=>vm.$.setupState.ready);await settle();
+      const beforeSubmit={calls,symbolB:vm.$.setupState.config.symbolB,charts:document.querySelectorAll('[data-chart]').length,
+        loading:!!document.querySelector('[role=status]'),canSubmit:!document.querySelector('.compare-submit').disabled};
+      await router.push('/?symbol_a=BTC&symbol_b=ETH');await settle();
+      const afterRouteChange={calls,symbolB:vm.$.setupState.config.symbolB,charts:document.querySelectorAll('[data-chart]').length};
+      document.querySelector('.compare-submit').click();
       await wait(()=>refs().every(ref=>ref?.isReady()));await settle();await wait(()=>refs().every(ref=>!ref.isResizing()));
       window.WorkspaceRenderer=(await import('/src/modules/chartWorkspace/chartPresentation.ts')).WorkspaceRenderer;window.charts=refs().map(ref=>ref.chart);
       window.visible=()=>[...document.querySelectorAll('[data-chart]')].filter(panel=>panel.getBoundingClientRect().width>0).map(panel=>panel.dataset.chart);
@@ -48,8 +56,11 @@ test('comparison shows ratio candles and expands each chart without refetching o
       return {type:charts[0].renderer.name,first:series.priceBars[0],last:series.priceBars.at(-1),
         headerButtons:document.querySelectorAll('.app-workspace-header button').length,buttons:document.querySelectorAll('.compare-expand-chart').length,
         visible:visible(),hint:document.querySelector('[data-chart=ratio] h2').title,
-        colors:[series.getConfig().candles.upColor,series.getConfig().candles.downColor],ranges:refs().map(ref=>ref.getVisibleRange()),geometry:geometry(),calls,errors};
+        colors:[series.getConfig().candles.upColor,series.getConfig().candles.downColor],ranges:refs().map(ref=>ref.getVisibleRange()),geometry:geometry(),beforeSubmit,afterRouteChange,payloads,calls,errors};
     `, fixture)
+    assert.deepEqual(initial.beforeSubmit, { calls:0, symbolB:'SOL', charts:0, loading:false, canSubmit:true })
+    assert.deepEqual(initial.afterRouteChange, { calls:0, symbolB:'ETH', charts:0 })
+    assert.deepEqual(initial.payloads, [{ symbol_a:'BTC', symbol_b:'ETH', days:1, timeframe:'1h' }])
     assert.equal(initial.type, 'native')
     assert.deepEqual(initial.first, { ...fixture.ratio_ohlc[0], time:fixture.ratio_ohlc[0].time*1000, volume:0 })
     assert.deepEqual(initial.last, { ...fixture.ratio_ohlc.at(-1), time:fixture.ratio_ohlc.at(-1).time*1000, volume:0 })
@@ -126,5 +137,19 @@ test('comparison shows ratio candles and expands each chart without refetching o
     assert.ok(mobileExpanded.expanded.top < 20 && mobileExpanded.expanded.plotHeight > 650, JSON.stringify(mobileExpanded))
     assert.equal(mobileExpanded.calls, 1)
     assert.deepEqual(mobileExpanded.errors, [])
+
+    const revisited = await page.evaluate(`
+      await router.push('/elsewhere');await settle();await router.push('/');await settle();
+      await wait(()=>refs().every(ref=>ref?.isReady()&&!ref.isResizing()));
+      return {calls,same:refs().every((ref,i)=>ref.chart===charts[i]),visible:visible(),symbolB:vm.$.setupState.config.symbolB,errors};
+    `)
+    assert.deepEqual(revisited, { calls:1, same:true, visible:['ratio','a','b'], symbolB:'ETH', errors:[] })
+
+    const changed = await page.evaluate(`
+      await router.push('/?symbol_a=BTC&symbol_b=SOL');await settle();
+      return {calls,symbolB:vm.$.setupState.config.symbolB,charts:document.querySelectorAll('[data-chart]').length,
+        statistics:document.querySelectorAll('.compare-metrics').length,canSubmit:!document.querySelector('.compare-submit').disabled,errors};
+    `)
+    assert.deepEqual(changed, { calls:1, symbolB:'SOL', charts:0, statistics:0, canSubmit:true, errors:[] })
   } finally { await page.evaluate('app?.unmount()').catch(() => {}); await page.close() }
 })

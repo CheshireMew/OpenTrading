@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import TYPE_CHECKING, Any
 
 from app.infra.executor import run_database
@@ -42,7 +43,7 @@ class BinanceContractOpenInterestEnricher:
                 lambda: self.usdm.get_cached_open_interest_stats(symbol=symbol, period="1h", limit=25)
             )
             summary = self._summarize_open_interest_change(self._items(stored_response))
-            if summary:
+            if summary and self._fresh(self._items(stored_response)):
                 self._cache.set(symbol, summary)
                 return symbol, summary
 
@@ -51,7 +52,8 @@ class BinanceContractOpenInterestEnricher:
                     self.usdm.get_open_interest_stats(symbol=symbol, period="1h", limit=25),
                     timeout=CONTRACT_OI_REQUEST_TIMEOUT_SECONDS,
                 )
-                summary = self._summarize_open_interest_change(self._items(response))
+                items = self._items(response)
+                summary = self._summarize_open_interest_change(items) if self._fresh(items) else {}
             except Exception:
                 summary = {}
             self._cache.set(symbol, summary)
@@ -84,6 +86,12 @@ class BinanceContractOpenInterestEnricher:
         data = payload.model_dump() if hasattr(payload, "model_dump") else payload
         return data.get("items", []) if isinstance(data, dict) else []
 
+    @staticmethod
+    def _fresh(items: list[dict[str, Any]]) -> bool:
+        latest = max((safe_float(item.get("timestamp")) or 0 for item in items), default=0)
+        # Hourly samples may appear a few minutes after the hour.
+        return -5000 <= time.time() * 1000 - latest <= 65 * 60_000
+
     def candidate_symbols(self, rows: list[dict[str, Any]]) -> list[str]:
         sorted_rows = sorted(
             rows,
@@ -97,7 +105,8 @@ class BinanceContractOpenInterestEnricher:
         ]
 
     def _summarize_open_interest_change(self, items: list[dict[str, Any]]) -> dict[str, float | None]:
-        ordered = [item for item in items if safe_float(item.get("sum_open_interest")) is not None]
+        ordered = sorted([item for item in items if safe_float(item.get("sum_open_interest")) is not None],
+                         key=lambda item: safe_float(item.get("timestamp")) or 0)
         if not ordered:
             return {}
         latest = ordered[-1]
@@ -110,10 +119,17 @@ class BinanceContractOpenInterestEnricher:
         }
 
     def _change_pct(self, items: list[dict[str, Any]], lookback: int) -> float | None:
-        if len(items) <= lookback:
+        if not items:
+            return None
+        timestamp = safe_float(items[-1].get("timestamp"))
+        if timestamp is None:
+            return None
+        target = timestamp - lookback * 3_600_000
+        baseline = next((item for item in reversed(items) if safe_float(item.get("timestamp")) == target), None)
+        if baseline is None:
             return None
         current = safe_float(items[-1].get("sum_open_interest"))
-        previous = safe_float(items[-1 - lookback].get("sum_open_interest"))
+        previous = safe_float(baseline.get("sum_open_interest"))
         if current is None or previous in (None, 0):
             return None
         return percentage_change(current, previous)

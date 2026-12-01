@@ -1,7 +1,7 @@
 import { idbValue, personalTransaction } from './browserDatabase'
 import { getLocalStorage } from '@/utils/storage'
 
-export const isBackupPreference = (key: string) => ['locale', 'theme', 'opentrading_user_preferences', 'opentrading:macro-signals:section', 'opentrading:asset-observation-symbol'].includes(key) || key.startsWith('opentrading:layout:')
+export const isBackupPreference = (key: string) => ['locale', 'theme', 'opentrading_user_preferences', 'opentrading:macro-signals:section', 'opentrading:asset-observation-symbol', 'opentrading:price-alert-defaults'].includes(key) || key.startsWith('opentrading:layout:')
 export const IMPORTED_PREFERENCES_KEY = 'imported-preferences'
 
 /** localStorage is a mirror. The committed import remains recoverable if its

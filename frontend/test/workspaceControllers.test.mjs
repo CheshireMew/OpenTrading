@@ -11,6 +11,7 @@ function load(name, modules) {
   const code = ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   new Function('require', 'exports', code)(id => id === 'vue' ? vue : id === './locale' ? { cw: key => key } :
+    id === './quoteFreshness' ? load('quoteFreshness', {}) :
     id in modules ? modules[id] : (() => { throw Error('Missing test boundary: ' + id) })(), exports)
   return exports
 }
@@ -344,6 +345,37 @@ test('watchlist quotes discard old requests and cannot restart after disposal', 
   assert.equal(lists.quotes.value.BTC.price, 2)
   assert.equal(calls, 2)
 })
+
+test('watchlist prices follow chart ticks immediately and an older HTTP snapshot cannot rewind them', async () => {
+  const pending = deferred(), lists = watchlists({ quotes: () => pending.promise })
+  try {
+    lists.quotes.value.BTC = { id: 'BTC', price: 100, change: 10, change_pct: 100 / 90 - 1, updated_at: 1000 }
+    const loading = lists.refreshQuotes()
+    lists.receiveQuote('BTC', { price: 108, observedAt: 2000 })
+    assert.equal(lists.quotes.value.BTC.price, 108)
+    assert.equal(lists.quotes.value.BTC.change, 18)
+    assert.ok(Math.abs(lists.quotes.value.BTC.change_pct - 20) < 1e-9)
+    pending.resolve([{ id: 'BTC', price: 101, change: 11, updated_at: 1500 }]); await loading
+    assert.equal(lists.quotes.value.BTC.price, 108)
+    lists.receiveQuote('BTC', { price: 99, observedAt: 1900 })
+    lists.receiveQuote('OTHER', { price: 20, observedAt: 2000 })
+    assert.equal(lists.quotes.value.BTC.price, 108)
+    assert.equal(lists.quotes.value.OTHER, undefined)
+    lists.pause(); lists.receiveQuote('BTC', { price: 109, observedAt: 3000 })
+    assert.equal(lists.quotes.value.BTC.price, 108)
+  } finally { lists.dispose() }
+})
+test('a newer quote failure retains the last price and its observation timestamp', async () => {
+  const lists=watchlists({quotes:async()=>[{id:'BTC',price:null,updated_at:3000,error:'unavailable'}]})
+  try {
+    lists.receiveQuote('BTC',{price:110,observedAt:2000})
+    await lists.refreshQuotes()
+    assert.equal(lists.quotes.value.BTC.price,110)
+    assert.equal(lists.quotes.value.BTC.updated_at,2000)
+    assert.equal(lists.quotes.value.BTC.error,'unavailable')
+  } finally {lists.dispose()}
+})
+
 test('watchlist rename and content edits use the same versioned save queue', async () => {
   const pending = deferred(), calls = []
   const lists = watchlists({

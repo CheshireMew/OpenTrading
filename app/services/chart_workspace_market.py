@@ -22,6 +22,7 @@ from app.infra.market_data.exchange import normalize_ohlcv
 from utils.logger import logger
 from app.services.chart_index_market import ChartIndexMarket
 from app.services.chart_index_catalog import index_symbol
+from app.services.market.stream_metrics import StreamMetrics
 
 TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"]
 
@@ -53,6 +54,8 @@ class ChartWorkspaceMarket:
         self.bar_requests: dict[tuple, asyncio.Task] = {}
         self.bar_cache: OrderedDict[tuple, tuple[float, ChartBars]] = OrderedDict()
         self.bar_waiters: dict[tuple, int] = {}
+        self.quote_tasks: dict[str, asyncio.Task] = {}
+        self.quote_cache: OrderedDict[str, tuple[float, ChartQuote]] = OrderedDict()
 
     async def replay_bars(self, key, timeframe, limit, start, end):
         """Share concurrent public history reads; personal replay stays in the browser."""
@@ -226,13 +229,15 @@ class ChartWorkspaceMarket:
                         self.bar_requests.pop(identity, None)
 
     async def _load_bars(self, key: str, timeframe: str, limit=1000, start=None, end=None) -> ChartBars:
+        observed_at = int(time.time() * 1000)
         info = await self.resolve(key)
         if timeframe not in info.timeframes:
             raise ValueError(f"{info.name} 不支持 {timeframe} 周期")
         now = int(time.time()*1000)
         end = min(end if end is not None else now, now)
         if info.market == "index":
-            return await self.indices.bars(info.symbol, timeframe, limit, start, end)
+            result = await self.indices.bars(info.symbol, timeframe, limit, start, end)
+            return result.model_copy(update={"observed_at": observed_at})
         rows = []
         source = "binance-alpha" if info.market == "alpha" else "binance-web3" if info.market == "web3" else info.exchange
         if info.market in {"fx", "commodity"}:
@@ -264,9 +269,9 @@ class ChartWorkspaceMarket:
         ordered = sorted(unique.items())
         selected = ordered[:limit] if start is not None else ordered[-limit:]
         bars = [ChartBar(time=t, open=r[1], high=r[2], low=r[3], close=r[4], volume=r[5],
-                closeTime=close_boundary(t,timeframe), closed=close_boundary(t,timeframe) <= now)
+                closeTime=close_boundary(t,timeframe), closed=close_boundary(t,timeframe) <= now and getattr(r, "confirmed", None) is not False)
                 for t,r in selected]
-        return ChartBars(symbol=info, timeframe=timeframe, bars=bars, source=source)
+        return ChartBars(symbol=info, timeframe=timeframe, bars=bars, source=source, observed_at=observed_at)
 
     async def _web3_bars(self, info, timeframe, limit, start, end, now):
         # Chain candles can be sparse. A request for the latest N trades must
@@ -295,7 +300,8 @@ class ChartWorkspaceMarket:
             # The chart range coordinator already owns persistence. Reading the
             # raw endpoint avoids a second normalized history copy and prevents
             # a partial research-store fallback from looking like empty history.
-            rows = normalize_ohlcv(await loader.client.get_json(prefix + "/klines", params=params))
+            changing = end is None or end >= current_candle_open_ms(int(time.time() * 1000), timeframe)
+            rows = normalize_ohlcv(await loader.client.get_json(prefix + "/klines", params=params, use_cache=not changing))
         else:
             rows = await self.http.okx_history(info.symbol, timeframe, limit, start, end)
         return rows
@@ -334,6 +340,7 @@ class ChartWorkspaceMarket:
         closed_upper = min(upper, current_open)
         needs_live = start <= current_open < upper and current_open <= end
         live = None
+        unconfirmed = {}
 
         async def fetch_gap(since, until):
             nonlocal live
@@ -347,6 +354,7 @@ class ChartWorkspaceMarket:
                 if include_live:
                     live = [row for row in batch if int(row[0]) == current_open]
                 batch = [row for row in batch if since <= int(row[0]) < until]
+                unconfirmed.update({int(row[0]): row for row in batch if getattr(row, "confirmed", None) is False})
                 if not batch:
                     break
                 output.extend(batch)
@@ -362,7 +370,7 @@ class ChartWorkspaceMarket:
         )
         if needs_live and live is None:
             live = await self._fetch_crypto_rows(info, timeframe, 1, current_open, end)
-        return merge_ohlcv_rows(result.rows, live or [], start_ts=start, end_ts_exclusive=min(upper, end + 1))
+        return merge_ohlcv_rows(result.rows, list(unconfirmed.values()), live or [], start_ts=start, end_ts_exclusive=min(upper, end + 1))
 
     async def quotes(self, keys: list[str]) -> list[ChartQuote]:
         now = int(time.time()*1000)
@@ -417,7 +425,39 @@ class ChartWorkspaceMarket:
                     change_pct=(latest.close/prior.close-1)*100, updated_at=latest.time, basis="交易日")
             except Exception as exc:
                 return ChartQuote(id=key, updated_at=now, error=str(exc))
-        return await asyncio.gather(*(quote(k) for k in keys))
+        # A slow index/on-chain source must not hold the shared crypto snapshot
+        # behind its network timeout. Its acquisition survives the HTTP caller
+        # and is reused on the next poll, with the original observation time.
+        fast, slow = {}, {}
+        for key in keys:
+            info = self.catalog.get(key)
+            if info is not None and info.exchange == "binance" and info.market in {"spot", "usdm"}:
+                fast[key] = asyncio.create_task(quote(key))
+                continue
+            cached = self.quote_cache.get(key)
+            task = self.quote_tasks.get(key)
+            if (not cached or cached[0] <= time.monotonic()) and task is None and len(self.quote_tasks) < 128:
+                task = asyncio.create_task(quote(key), name=f"chart-quote:{key}")
+                self.quote_tasks[key] = task
+                def finished(completed, identity=key):
+                    self.quote_tasks.pop(identity, None)
+                    if not completed.cancelled() and completed.exception() is None:
+                        result = completed.result()
+                        self.quote_cache[identity] = (time.monotonic() + (30 if identity.startswith("index:") else 5), result)
+                        self.quote_cache.move_to_end(identity)
+                        while len(self.quote_cache) > 128:
+                            self.quote_cache.popitem(last=False)
+                task.add_done_callback(finished)
+            if task is not None:
+                slow[key] = task
+        if slow:
+            await asyncio.wait(set(slow.values()), timeout=0.25)
+        if fast:
+            await asyncio.gather(*fast.values())
+        return [fast[key].result() if key in fast else
+                slow[key].result() if key in slow and slow[key].done() and not slow[key].cancelled() else
+                self.quote_cache[key][1] if key in self.quote_cache else
+                ChartQuote(id=key, updated_at=now, error="行情源正在刷新，请稍后重试") for key in keys]
 
     def subscribe(self, key, timeframe, queue):
         identity = (key,timeframe)
@@ -442,16 +482,27 @@ class ChartWorkspaceMarket:
     async def _pump(self, key, timeframe, listeners):
         sequence = 0
         last_open = None
+        metrics = StreamMetrics("upstream_to_server", symbol=key, timeframe=timeframe)
+        last_status = None
         def emit(kind, **payload):
-            nonlocal sequence
+            nonlocal sequence, last_status
             sequence += 1
-            message = {"type":kind, "symbol":key, "timeframe":timeframe,"sequence":sequence, **payload}
+            received_at = int(time.time() * 1000)
+            message = {"type":kind, "symbol":key, "timeframe":timeframe,"sequence":sequence, "received_at": received_at, **payload}
             if kind == "status":
                 self.channel_status[(key,timeframe)] = message
+                status = (payload.get("status"), bool(payload.get("error")))
+                if status != last_status:
+                    logger.info("market_stream_status symbol=%s timeframe=%s status=%s error=%s", key, timeframe, *status)
+                    last_status = status
+            dropped = 0
             for q in list(listeners):
                 if q.full():
                     q.get_nowait()
+                    dropped += 1
                 q.put_nowait(message)
+            if kind == "bar" and payload.get("live") and payload.get("observed_at"):
+                metrics.observe(received_at - payload["observed_at"], dropped=dropped)
         while True:
             try:
                 info = await self.resolve(key)
@@ -469,8 +520,9 @@ class ChartWorkspaceMarket:
                     data = await self.bars(key,timeframe,limit=1000 if cursor else 2,start=cursor)
                     for bar in data.bars:
                         polling_quote = not stream_url and info.metadata.get("data_status") != "delayed" and bar is data.bars[-1]
-                        emit("bar", live=polling_quote,
-                             observed_at=(bar.closeTime if bar.closed else int(time.time() * 1000)) if polling_quote else None,
+                        observed_at = (bar.closeTime if bar.closed else bar.time) if info.metadata.get("data_status") == "delayed" else (
+                            (bar.closeTime if bar.closed else data.observed_at) if polling_quote else data.observed_at)
+                        emit("bar", live=polling_quote, observed_at=observed_at,
                              bar=bar.model_dump())
                         last_open = bar.time
                     if not cursor or len(data.bars)<1000:
@@ -485,9 +537,16 @@ class ChartWorkspaceMarket:
                     if info.market in {"alpha", "web3"}:
                         await stream.send(json.dumps({"method": "SUBSCRIBE",
                             "params": [self.onchain.stream_name(info, timeframe)], "id": 1}))
-                    live = False
+                    # A quiet pair can go longer than 30 seconds without a
+                    # trade. Transport ping/pong detects broken connections;
+                    # silence alone must not force another REST/bootstrap loop.
+                    binance_klines = info.exchange == "binance" and info.market in {"spot", "usdm"}
+                    live = binance_klines
+                    if live:
+                        emit("status", status="live")
                     while True:
-                        raw = await asyncio.wait_for(stream.recv(),timeout=30)
+                        raw = (await stream.recv() if binance_klines
+                               else await asyncio.wait_for(stream.recv(), timeout=30))
                         event = json.loads(raw)
                         event = event.get("data", event)
                         row = event.get("k")
@@ -502,8 +561,10 @@ class ChartWorkspaceMarket:
                                 low=float(row["l"]),close=float(row["c"]),volume=float(row["v"]),
                                 closeTime=close_time,closed=bool(row.get("x", close_time <= observed_at))).model_dump())
             except asyncio.CancelledError:
+                metrics.flush()
                 raise
             except Exception as exc:
+                logger.warning("market_stream_reconnect symbol=%s timeframe=%s cause=%s", key, timeframe, type(exc).__name__)
                 emit("status",status="polling",error=str(exc))
                 try:
                     for bar in (await self.bars(key,timeframe,limit=2)).bars:
@@ -515,7 +576,7 @@ class ChartWorkspaceMarket:
     async def close(self):
         self._closed = True
         tasks = ([task for task,_ in self.channels.values()] + list(self.replay_requests.values())
-                 + list(self._catalog_tasks.values()) + list(self.bar_requests.values()))
+                 + list(self._catalog_tasks.values()) + list(self.bar_requests.values()) + list(self.quote_tasks.values()))
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

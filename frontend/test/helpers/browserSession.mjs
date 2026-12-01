@@ -54,7 +54,7 @@ class Protocol {
   }
 }
 
-export async function browserSession({ publicSite = true } = {}) {
+export async function browserSession({ publicSite = true, proxy = {} } = {}) {
   const executable = process.env.OPENTRADING_TEST_BROWSER ?? (process.platform === 'win32'
     ? path.join(process.env['ProgramFiles(x86)'] ?? process.env.ProgramFiles, 'Microsoft/Edge/Application/msedge.exe') : '')
   if (!executable || !existsSync(executable)) throw new Error('Set OPENTRADING_TEST_BROWSER to an installed Chromium browser; tests never install one')
@@ -93,7 +93,7 @@ export async function browserSession({ publicSite = true } = {}) {
     optimizeDeps: { include: ['vue', 'vue-router', 'vue-i18n', 'axios', 'pinia', 'pinets'],
       esbuildOptions: { define: { __OPENTRADING_VELA_PATCH_REVISION__: JSON.stringify(velaPatchRevision) } },
     },
-    server: { host: '127.0.0.1', port: 0, strictPort: false, proxy: {} },
+    server: { host: '127.0.0.1', port: 0, strictPort: false, proxy },
     logLevel: 'error',
   })
   await server.listen()
@@ -142,6 +142,17 @@ export async function browserSession({ publicSite = true } = {}) {
       await protocol.send('Page.navigate', { url: origin + '/__tests__/blank' }, sessionId)
       await loaded
       return {
+        async navigate(url) {
+          const loaded = protocol.wait('Page.loadEventFired', sessionId)
+          await protocol.send('Page.navigate', { url }, sessionId)
+          await loaded
+        },
+        command: (method, params = {}) => protocol.send(method, params, sessionId),
+        on(method, callback) {
+          const key = `${sessionId}:${method}`
+          protocol.events.set(key, callback)
+          return () => protocol.events.delete(key)
+        },
         viewport: (width, height, deviceScaleFactor = 1) => protocol.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor, mobile: false }, sessionId),
         mouse: (type, x, y, buttons = 0) => protocol.send('Input.dispatchMouseEvent', { type, x, y, buttons, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 }, sessionId),
         screenshot: async () => Buffer.from((await protocol.send('Page.captureScreenshot', { format: 'png' }, sessionId)).data, 'base64'),

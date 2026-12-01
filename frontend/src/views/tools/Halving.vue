@@ -145,7 +145,7 @@ const {
 .halving-layout > :not([hidden]) ~ :not([hidden]) { margin-block:0; }
 .halving-layout > h1 { flex:none; font-size:24px; }
 .halving-summary-strip { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,.8fr) minmax(0,1.4fr); flex:none; border-block:1px solid var(--ui-border); gap:0; }
-.halving-summary-strip .app-card { min-width:0; border:0; border-radius:0; background:transparent; padding:12px 16px; }
+.halving-summary-strip .app-card { min-width:0; min-height:88px; border:0; border-radius:0; background:transparent; padding:12px 16px; }
 .halving-summary-strip .app-card + .app-card { border-left:1px solid var(--ui-border); }
 .halving-summary-strip h3 { font-size:12px; }
 .halving-next-value { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 12px; margin-top:6px; }
@@ -168,7 +168,7 @@ const {
 @container app-content (max-width:56rem) {
   .halving-layout { padding:16px; }
   .halving-summary-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .halving-summary-strip .app-card { padding:10px 12px; }
+  .halving-summary-strip .app-card { min-height:104px; padding:10px 12px; }
   .halving-summary-strip .halving-progress-card { grid-column:1 / -1; border-left:0; border-top:1px solid var(--ui-border); }
 }
 @container app-content (max-width:34rem) {

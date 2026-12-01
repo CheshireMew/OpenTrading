@@ -56,7 +56,8 @@ test('native market previews share live feeds, keep interactive tools and releas
       const ema=chart.addNativeIndicator('ema',{inputs:{period:20}});await settle();
       renderer.openIndicatorSettings(ema.id);await settle();await wait(()=>document.querySelector('.cw-ma-settings'));
       document.querySelector('.cw-ma-add').click();const row=document.querySelector('.cw-ma-row:not(.cw-ma-head):last-child');
-      for(const [field,value] of [['length','50'],['width','4']]){const input=row.querySelector('[data-field='+field+']');input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}))}
+      const length=row.querySelector('[data-field=length]');length.value='50';length.dispatchEvent(new Event('change',{bubbles:true}));
+      row.querySelector('[data-field=width]').click();row.querySelector('[data-width="4"]').click();
       await settle();const widths=renderer.readFeature('opentrading.indicatorPicking').geometry(ema.id).map(line=>line.width);
       const settings=document.querySelector('.vela-ind-dialog'),bounds=settings.getBoundingClientRect(),hostBounds=document.querySelector('.market-chart').getBoundingClientRect();
       const compact=bounds.left>=hostBounds.left&&bounds.right<=hostBounds.right+1&&bounds.height<=hostBounds.height;
@@ -68,7 +69,7 @@ test('native market previews share live feeds, keep interactive tools and releas
       const lineCount=chart.inspect().totals.series;chart.drawings.add('hline',{price:105});await settle();
       return {updated,lineCount,widths,compact,parentOpen,keyboard,drawings:chart.drawings.toJSON().drawings?.length??chart.drawings.toJSON().length,extra:requests.length-calls,same:preview().chart===chart,errors};
     `)
-    assert.equal(live.updated,111);assert.deepEqual(live.widths,[2,4]);assert.equal(live.compact,true);assert.equal(live.parentOpen,true);assert.equal(live.keyboard,true);assert.ok(live.lineCount>=1);assert.equal(live.extra,0);assert.equal(live.same,true);assert.deepEqual(live.errors,[])
+    assert.equal(live.updated,111);assert.deepEqual(live.widths,[0.5,4]);assert.equal(live.compact,true);assert.equal(live.parentOpen,true);assert.equal(live.keyboard,true);assert.ok(live.lineCount>=1);assert.equal(live.extra,0);assert.equal(live.same,true);assert.deepEqual(live.errors,[])
     if(process.env.OPENTRADING_PREVIEW_SCREENSHOT) await writeFile(process.env.OPENTRADING_PREVIEW_SCREENSHOT,await page.screenshot())
     const periods=await page.evaluate(`
       previewProps.timeframe='1h';await settle();await wait(()=>preview().isReady()&&chart.market.timeframe==='60');

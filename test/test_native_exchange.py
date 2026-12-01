@@ -15,6 +15,10 @@ def candle(stamp, close=102):
     return [str(stamp), "100", "103", "99", str(close), "10", stamp + 59_999]
 
 
+def okx_candle(stamp, close=102):
+    return [*candle(stamp, close)[:6], "10", "1000", "1"]
+
+
 @pytest.mark.parametrize(("timeframe", "expected"), [("6h", "6Hutc"), ("12h", "12Hutc"), ("1d", "1Dutc"), ("1w", "1Wutc"), ("1M", "1Mutc")])
 def test_okx_long_periods_retain_utc_candle_boundaries(timeframe, expected):
     assert okx_interval(timeframe) == expected
@@ -31,6 +35,8 @@ def test_native_requests_do_not_download_market_metadata(venue, symbol, host, pa
     def respond(request):
         requests.append(request)
         rows = [candle(60_000), candle(0), candle(60_000, 103)]
+        if venue == "okx":
+            rows = [okx_candle(60_000), okx_candle(0), okx_candle(60_000, 103)]
         return httpx.Response(200, json={"code": "0", "data": rows} if venue == "okx" else rows)
 
     with ExchangeGateway(venue, transport=httpx.MockTransport(respond)) as gateway:
@@ -100,7 +106,7 @@ def test_okx_history_continues_past_its_smaller_page_limit():
         params = request.url.params
         requests.append(params)
         selected = [stamp for stamp in reversed(stamps) if int(params["before"]) < stamp < int(params["after"])][:int(params["limit"])]
-        return httpx.Response(200, json={"code": "0", "data": [candle(stamp) for stamp in selected]})
+        return httpx.Response(200, json={"code": "0", "data": [okx_candle(stamp) for stamp in selected]})
 
     with ExchangeGateway("okx", transport=httpx.MockTransport(respond)) as gateway:
         gateway._request_interval = 0
@@ -119,7 +125,7 @@ def test_okx_recent_and_forward_reads_honor_requested_depth(since):
         params = request.url.params
         requests.append(dict(params))
         selected = [stamp for stamp in reversed(stamps) if int(params.get("before", -1)) < stamp < int(params.get("after", 10**15))][:int(params["limit"])]
-        return httpx.Response(200, json={"code": "0", "data": [candle(stamp) for stamp in selected]})
+        return httpx.Response(200, json={"code": "0", "data": [okx_candle(stamp) for stamp in selected]})
 
     with ExchangeGateway("okx", transport=httpx.MockTransport(respond)) as gateway:
         gateway._request_interval = 0

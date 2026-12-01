@@ -61,7 +61,7 @@
             <p v-if="!listRows.length" class="p-6 text-sm app-muted">{{ loading ? t('binanceMarket.refreshing') : currentDataAvailable ? t('binanceMarket.tables.noMonitorRows') : t('ui.dataUnavailable') }}</p>
           </div>
       <section v-show="activeView === 'monitor' && pageLayout !== 'split'" class="space-y-4">
-        <AppLoadingState v-if="loading && !filteredItems.length" :label="t('binanceMarket.refreshing')" />
+        <AppLoadingState v-if="loading && !monitorAvailable" :label="t('binanceMarket.refreshing')" />
         <article v-else class="app-responsive-table app-panel overflow-hidden">
                 <div class="app-panel-header flex items-center justify-between">
                   <div>
@@ -129,7 +129,7 @@
       <section v-show="activeView === 'rankings' && pageLayout !== 'split'" class="space-y-4">
 
         <section v-show="activeRank === 'contracts'" id="binance-rank-panel-contracts" role="tabpanel" aria-labelledby="binance-rank-tab-contracts" tabindex="0">
-          <AppLoadingState v-if="loading && !contractRows.length" :label="t('binanceMarket.refreshing')" />
+          <AppLoadingState v-if="loading && !contractAvailable" :label="t('binanceMarket.refreshing')" />
           <article v-else class="app-responsive-table app-panel overflow-hidden">
                 <div class="app-panel-header flex items-center justify-between">
                   <div>
@@ -219,7 +219,7 @@
               </article>
         </section>
         <section v-show="activeRank === 'spot'" id="binance-rank-panel-spot" role="tabpanel" aria-labelledby="binance-rank-tab-spot" tabindex="0">
-          <AppLoadingState v-if="loading && !spotRows.length" :label="t('binanceMarket.refreshing')" />
+          <AppLoadingState v-if="loading && !spotAvailable" :label="t('binanceMarket.refreshing')" />
           <article v-else class="app-responsive-table app-panel overflow-hidden">
                 <div class="app-panel-header flex items-center justify-between">
                   <div>

@@ -1,4 +1,5 @@
 import { ApiRequestError } from '@/api/request'
+import { freshAlertQuote } from '@/modules/chartWorkspace/quoteFreshness'
 import type { serverResearchApi } from './api'
 import type { ResearchAlertResponse } from './contracts'
 import { idbValue } from '@/modules/personal/browserDatabase'
@@ -31,7 +32,7 @@ async function evaluateAlerts(signal?: AbortSignal) {
   for (let index = 0; index < ids.length; index += 100) {
     const quotes = await browserJson<Record<string, any>[]>('/api/v1/chart-workspace/quotes?' + new URLSearchParams({ symbols: ids.slice(index, index + 100).join(',') }), {}, 15000, signal)
       .catch(error => { if (signal?.aborted) throw error; return [] })
-    for (const quote of quotes) if (!quote.error && Number.isFinite(quote.price)) prices.set(quote.id, quote)
+    for (const quote of quotes) if (!quote.error && Number.isFinite(quote.price) && freshAlertQuote(quote)) prices.set(quote.id, quote)
   }
   const researchRules = rules.filter(row => !row.configuration?.chartSymbolId)
   const symbols = [...new Set(researchRules.map(row => observationSymbol(row.symbol)))]

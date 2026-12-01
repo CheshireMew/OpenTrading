@@ -181,3 +181,60 @@ def test_stream_capacity_is_reported_and_released_subscriptions_can_be_reused(mo
             socket.send_json({"type": "subscribe", "symbol": "ninth", "timeframe": "1m", "generation": 11})
             assert socket.receive_json()["generation"] == 11 and len(active) == 8
         assert not active
+
+
+@pytest.mark.asyncio
+async def test_quiet_binance_connection_is_live_before_a_trade_and_transport_failure_recovers(monkeypatch):
+    market = ChartWorkspaceMarket(None, None)
+    key = "binance:spot:QQQBUSDT"
+    seed = sample(key, "1m", 60000, closed=False)
+    events, incoming, calls = asyncio.Queue(), asyncio.Queue(), []
+    closed = asyncio.Event()
+
+    async def resolve(_):
+        return seed.symbol
+
+    async def bars(*args, **kwargs):
+        calls.append((args, kwargs))
+        return seed
+
+    class Wire:
+        async def recv(self):
+            value = await incoming.get()
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            closed.set()
+
+    monkeypatch.setattr(market, "resolve", resolve)
+    monkeypatch.setattr(market, "bars", bars)
+    monkeypatch.setattr(market.http, "websocket", lambda _: Wire())
+    task = asyncio.create_task(market._pump(key, "1m", {events}))
+
+    async def until(check):
+        while True:
+            event = await asyncio.wait_for(events.get(), 2)
+            if check(event):
+                return event
+
+    try:
+        await until(lambda event: event.get("status") == "live")
+        assert len(calls) == 1 and not closed.is_set(), "a healthy quiet market must keep its connection"
+        assert events.empty(), "connection status must not invent a trade or a fresh price timestamp"
+        await incoming.put('{"E":123456,"k":{"t":60000,"T":119999,"o":"100","h":"104","l":"98","c":"103","v":"21","x":false}}')
+        trade = await until(lambda event: event.get("live") is True)
+        assert trade["observed_at"] == 123456 and trade["bar"]["close"] == 103
+        await incoming.put(ConnectionError("heartbeat failed"))
+        failure = await until(lambda event: event.get("status") == "polling")
+        assert "heartbeat failed" in failure["error"] and closed.is_set()
+        fallback = await until(lambda event: event.get("type") == "bar")
+        assert not fallback.get("live") and len(calls) == 2
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await market.close()

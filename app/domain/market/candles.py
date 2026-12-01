@@ -21,8 +21,16 @@ def candle_end_ms(timestamp: int, timeframe: str) -> int:
     return timestamp + interval
 
 
+class CandleRow(list):
+    """Six numeric OHLCV fields with optional upstream finality evidence."""
+    def __init__(self, values, *, confirmed: bool | None = None):
+        super().__init__(values)
+        self.confirmed = confirmed
+
+
 def closed_candles(rows: list[list[float]], timeframe: str, observed_at_ms: int) -> list[list[float]]:
-    return [row for row in rows if candle_end_ms(int(row[0]), timeframe) <= observed_at_ms]
+    return [row for row in rows if getattr(row, "confirmed", None) is not False
+            and candle_end_ms(int(row[0]), timeframe) <= observed_at_ms]
 
 
 def current_candle_open_ms(now_ms: int, timeframe: str) -> int:
@@ -56,6 +64,13 @@ class RecentCandles:
     rows: list[list[float]]
     observed_at_ms: int | None
     source: str
+    missing_ranges: tuple[tuple[int, int], ...] = ()
 
     def fresh(self, now_ms: int, max_age_seconds: float) -> bool:
-        return self.observed_at_ms is not None and -5_000 <= now_ms - self.observed_at_ms <= max_age_seconds * 1000
+        return not self.missing_ranges and self.source != "incomplete_history" and self.observed_at_ms is not None and -5_000 <= now_ms - self.observed_at_ms <= max_age_seconds * 1000
+
+
+def recent_candles(rows, observed_at_ms, source, timeframe) -> RecentCandles:
+    gaps = tuple((candle_end_ms(int(left[0]), timeframe), int(right[0]))
+                 for left, right in zip(rows, rows[1:]) if candle_end_ms(int(left[0]), timeframe) < int(right[0]))
+    return RecentCandles(rows, observed_at_ms, source, gaps)

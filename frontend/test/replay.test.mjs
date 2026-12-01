@@ -8,11 +8,18 @@ function load(name, modules = {}) {
   const exports = {}
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  new Function('require', 'exports', code)(id => id === 'vue' ? vue : modules[id], exports)
+  new Function('require', 'exports', code)(id => id === 'vue' ? vue : id === './quoteFreshness' ? load('quoteFreshness') : modules[id], exports)
   return exports
 }
 const model = load('replayModel')
 const sizing = load('replayQuantity')
+test('alert freshness allows the declared index delay but never reuses an earlier session',()=>{
+  const {freshAlertQuote,freshObservation}=load('quoteFreshness'),now=Date.now()
+  assert.equal(freshAlertQuote({id:'index:index:SPX',updated_at:now-15*60000},now),true)
+  assert.equal(freshObservation(now-15*60000,now),false,'delayed quotes cannot execute current paper orders')
+  assert.equal(freshAlertQuote({id:'index:index:SPX',updated_at:now-86400000},now),false)
+  assert.equal(freshAlertQuote({id:'binance:spot:BTCUSDT',updated_at:now-3600000},now),false)
+})
 const { formatQuantity, quantityAtPercent, quantityPercent, quantityForAmount } = sizing
 const { ReplayPacer, ReplayAccount, aggregateMinute, periodStart, periodEnd, replayDateTime, replayDateInput } = model
 const minute = (time, open = 100, high = 104, low = 98, close = 102) => ({ time, closeTime: time + 60000, open, high, low, close, volume: 2, closed: true })
@@ -255,7 +262,7 @@ function paperFixture(quote){
   const btc={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',timeframes:['1m','5m'],metadata:{mintick:0.01}},eth={...btc,id:'binance:spot:ETHUSDT',symbol:'ETHUSDT'}
   const symbolId=vue.ref(btc.id),timeframe=vue.ref('5m'),subscriptions=new Map(),unsubscribed=[]
   const cell={},workspace=vue.shallowRef({active:cell})
-  const {createWorkspacePaper}=load('workspacePaper',{'./replayModel':model,'./replayQuantity':sizing,'./locale':{cw:key=>key},'./api':{chartApi:{quotes:quote??(async ids=>[{id:ids[0],price:100}])}}})
+  const {createWorkspacePaper}=load('workspacePaper',{'./replayModel':model,'./replayQuantity':sizing,'./locale':{cw:key=>key},'./api':{chartApi:{quotes:async ids=>(await (quote??(async keys=>[{id:keys[0],price:100}]))(ids)).map(row=>({...row,updated_at:row.updated_at??Date.now()}))}}})
   const paper=createWorkspacePaper({workspace,symbols:vue.ref([btc,eth]),symbolId,timeframe,subscribe:(id,tf,callback)=>{subscriptions.set(id,{tf,callback});return()=>unsubscribed.push(id)}})
   return{paper,btc,eth,symbolId,timeframe,workspace,subscriptions,unsubscribed}
 }
@@ -274,6 +281,20 @@ test('live paper orders follow new quotes and never fill using earlier candle wi
     update(100);assert.equal(paper.account.position,undefined);assert.equal(paper.account.trades[1].quantity,1.5)
     assert.equal(paper.account.realized,17.5)
   }finally{paper.dispose()}
+})
+
+test('paper orders reject stale quotes and preserve the real observation time',async()=>{
+  const now=Date.now(),old=paperFixture(async ids=>[{id:ids[0],price:80,updated_at:now-3600000}])
+  try { assert.equal(await old.paper.place(1,'market',0),false);assert.equal(old.paper.account.position,undefined) }
+  finally {old.paper.dispose()}
+  const current=paperFixture(async ids=>[{id:ids[0],price:100,updated_at:now-1000}])
+  try {
+    assert.equal(await current.paper.place(1,'limit',95),true)
+    current.subscriptions.get(current.btc.id).callback({price:94,observedAt:now-500})
+    assert.equal(current.paper.account.position.price,94)
+    current.subscriptions.get(current.btc.id).callback({price:1,observedAt:now-3600000})
+    assert.equal(current.paper.account.price,94)
+  } finally {current.paper.dispose()}
 })
 
 test('live paper positions survive period and symbol changes and keep receiving their own market quotes',async()=>{

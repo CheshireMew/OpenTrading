@@ -2,6 +2,8 @@
 @tailwind components;
 @tailwind utilities;
 
+[data-page-dialog-inactive] { display: none !important; }
+
 @layer components {
   .label { @apply mb-1 block text-xs font-semibold; color: var(--ui-muted); }
   .input, .app-control { @apply border px-3 py-2 text-sm transition; background: var(--ui-toolbar); border-color: var(--ui-borderStrong); color: var(--ui-text); min-height: 38px; border-radius: 5px; }

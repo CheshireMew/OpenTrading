@@ -190,13 +190,27 @@ const loadBootstrapResources = async () => {
 
 watch(() => route.fullPath, closeSidebar)
 const pageScrollPositions = new Map<string, { top: number; left: number }>()
+const nestedPageScrollPositions = new WeakMap<Element, { element: HTMLElement; top: number; left: number }[]>()
+let scrollNavigationVersion = 0
 watch(() => route.path, async (next, previous) => {
   if (!previous) return
+  const version = ++scrollNavigationVersion
   const main = mainContentRef.value
-  if (main) pageScrollPositions.set(previous, { top: main.scrollTop, left: main.scrollLeft })
+  if (main) {
+    pageScrollPositions.set(previous, { top: main.scrollTop, left: main.scrollLeft })
+    if (main.lastElementChild) nestedPageScrollPositions.set(main.lastElementChild,
+      Array.from(main.querySelectorAll('*'))
+        .filter((element): element is HTMLElement => element instanceof HTMLElement && (element.scrollTop !== 0 || element.scrollLeft !== 0))
+        .map(element => ({ element, top: element.scrollTop, left: element.scrollLeft })))
+  }
   await nextTick()
-  mainContentRef.value?.scrollTo({ ...(pageScrollPositions.get(next) ?? { top: 0, left: 0 }), behavior: 'auto' })
-  mainContentRef.value?.focus({ preventScroll: true })
+  if (version !== scrollNavigationVersion) return
+  const target = mainContentRef.value
+  target?.scrollTo({ ...(pageScrollPositions.get(next) ?? { top: 0, left: 0 }), behavior: 'auto' })
+  if (target?.lastElementChild) for (const { element, top, left } of nestedPageScrollPositions.get(target.lastElementChild) ?? []) {
+    if (target.contains(element)) element.scrollTo({ top, left, behavior: 'auto' })
+  }
+  target?.focus({ preventScroll: true })
 })
 
 watchEffect(() => {

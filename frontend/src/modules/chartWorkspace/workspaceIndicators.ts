@@ -8,6 +8,7 @@ export const WORKSPACE_INDICATORS = [
   { type: 'ema', label: 'EMA', name: 'ema' },
   { type: 'rsi', label: 'RSI', name: 'rsi' },
   { type: 'volume', label: 'VOL', name: 'volume' },
+  { type: 'vpvr', label: 'VRVP', name: 'vpvr' },
   { type: 'bollinger-bands', label: 'BOLL', name: 'boll' },
   { type: 'macd', label: 'MACD', name: 'macd' },
   { type: 'average-true-range', label: 'ATR', name: 'atr' },

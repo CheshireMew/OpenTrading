@@ -117,7 +117,8 @@ test('halving timeline resizes and pans the actual chart, preserves scale change
     assert.ok(laptop.bottomGap >= 10 && laptop.bottomGap <= 25, JSON.stringify(laptop))
     await page.viewport(800, 900)
     const tablet = await page.evaluate(`await settle();await new Promise(r=>setTimeout(r,180));return layout()`)
-    assert.ok(tablet.chartHeight > 900 * .5, JSON.stringify(tablet))
+    // The summary reserves its two rows during loading to keep the chart still.
+    assert.ok(tablet.chartHeight >= 440, JSON.stringify(tablet))
     assert.equal(tablet.fits, true)
     assert.equal(tablet.scrolls, false)
     await page.viewport(390, 680)

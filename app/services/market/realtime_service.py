@@ -46,6 +46,10 @@ class RealtimeService:
         kline_data = candles.rows
         if not kline_data:
             return None
+        if candles.missing_ranges:
+            return MarketSnapshot(kline_data=kline_data, indicators={key: None for key in
+                ("ema", "rsi", "macd", "atr", "atr_pct", "realized_volatility_pct", "annualized_volatility_pct")},
+                observed_at_ms=candles.observed_at_ms, source="incomplete_history")
 
         closes = [x[4] for x in kline_data]
         highs = [x[2] for x in kline_data]

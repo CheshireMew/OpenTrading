@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import time
 from datetime import datetime, timezone
 
 from app.domain.research_alerts import should_trigger
@@ -44,7 +45,7 @@ class ChartPriceAlertRuntime:
 
     async def watch(self, symbol):
         queue = asyncio.Queue(maxsize=100)
-        timeframe = "1d" if symbol.startswith("index:") else "1m"
+        timeframe = "1m"
         self.market.subscribe(symbol, timeframe, queue)
         try:
             while True:
@@ -52,7 +53,7 @@ class ChartPriceAlertRuntime:
                 if message.get("type") != "bar":
                     continue
                 if symbol.startswith("index:"):
-                    # The index feed replays its last two daily observations.
+                    # The index feed replays its last two delayed observations.
                     # Compare only the latest one with the stored alert baseline.
                     while not queue.empty():
                         latest = queue.get_nowait()
@@ -62,6 +63,10 @@ class ChartPriceAlertRuntime:
                 # Initial/reconnect history is replayed by the shared market feed.
                 # Only an explicitly live feed message is a crypto price observation.
                 if not symbol.startswith("index:") and not message.get("live"):
+                    continue
+                observed = message.get("observed_at")
+                max_age = 20 * 60_000 if symbol.startswith("index:") else 120_000
+                if not isinstance(observed, (float, int)) or not -5000 <= time.time() * 1000 - observed <= max_age:
                     continue
                 try:
                     await self.evaluate_price(symbol, float(bar["close"]))

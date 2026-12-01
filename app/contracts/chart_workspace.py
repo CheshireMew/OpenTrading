@@ -42,6 +42,7 @@ class ChartBars(BaseModel):
     timeframe: str
     bars: list[ChartBar]
     source: str
+    observed_at: int | None = None
 
 
 class ChartQuote(BaseModel):

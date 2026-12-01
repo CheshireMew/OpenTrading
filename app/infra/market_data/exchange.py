@@ -7,7 +7,7 @@ from typing import Optional, Tuple
 
 import httpx
 
-from app.domain.market.candles import candle_end_ms, current_candle_open_ms
+from app.domain.market.candles import CandleRow, candle_end_ms, current_candle_open_ms
 from config import settings
 from utils.logger import logger
 
@@ -16,7 +16,7 @@ class MarketDataError(RuntimeError):
     """The upstream response is unusable, rather than an empty history page."""
 
 
-def normalize_ohlcv(payload: object) -> list[list[float]]:
+def normalize_ohlcv(payload: object, *, source_confirmation: bool = False) -> list[list[float]]:
     """Both public APIs return timestamp, OHLC and base volume first."""
     if not isinstance(payload, list):
         raise MarketDataError("交易所返回的 K 线格式无效")
@@ -30,7 +30,12 @@ def normalize_ohlcv(payload: object) -> list[list[float]]:
             raise MarketDataError("交易所返回的 K 线数值无效") from exc
         if not all(math.isfinite(value) for value in (timestamp, *values)):
             raise MarketDataError("交易所返回的 K 线数值无效")
-        rows[int(timestamp)] = [int(timestamp), *values]
+        confirmed = None
+        if source_confirmation:
+            if len(item) < 9 or str(item[8]) not in {"0", "1"}:
+                raise MarketDataError("OKX K 线确认状态无效")
+            confirmed = str(item[8]) == "1"
+        rows[int(timestamp)] = CandleRow([int(timestamp), *values], confirmed=confirmed)
     return [rows[key] for key in sorted(rows)]
 
 
@@ -174,7 +179,7 @@ class ExchangeGateway:
                     if not isinstance(payload, dict) or payload.get("code") != "0":
                         raise MarketDataError("OKX K 线请求失败")
                     payload = payload.get("data")
-                return normalize_ohlcv(payload), attempts
+                return normalize_ohlcv(payload, source_confirmation=self.exchange_id == "okx"), attempts
             except (httpx.HTTPError, ValueError, MarketDataError) as exc:
                 retryable = not isinstance(exc, httpx.HTTPStatusError) or (
                     exc.response.status_code == 429 or exc.response.status_code >= 500)

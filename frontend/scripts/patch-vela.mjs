@@ -71,7 +71,7 @@ const crispWick = `        ctx.globalAlpha = this.candleStructureAlpha;
 const replacement = `${signature}
     // OpenTrading: connected same-color plots share one antialiased stroke.
     ctx.save();
-    ctx.lineWidth = Math.max(1, s.style.width);
+    ctx.lineWidth = Math.max(0.5, s.style.width);
     ctx.lineJoin = "round";
     ctx.lineCap = "butt";
     setDash(ctx, s.style.lineStyle);
@@ -135,7 +135,7 @@ const glExpected = '397d84728223d565fd8026257d215b31fb99ef9662c43690c7c96acfe736
 const glReplacement = `${glSignature}
     // OpenTrading: adjacent solid segments share mesh edges. Round circles at
     // every vertex overpaint translucent segments and appear as bright dots.
-    const w = Math.max(1, s.style.width);
+    const w = Math.max(0.5, s.style.width);
     const hw = w / 2;
     const pattern = DASH[s.style.lineStyle] ?? null;
     if (pattern || step) {
@@ -282,6 +282,56 @@ for (const name of files) {
     if (!source.includes(classicsBefore)) throw new Error(`Unexpected Vela classic indicator registration: ${name}`)
     source = source.replace(classicsBefore, classicsAfter)
   }
+  // A frozen price window keeps its bounds, but must use the selected mapping.
+  // Boolean feature writes (axis menu / shortcuts) and applyConfig otherwise leave
+  // its old log flag behind. A linear window crossing zero needs positive bounds
+  // from the existing autoscale path before it can be displayed logarithmically.
+  const scaleLoopBefore = `    for (const pane of panes) {
+      if (pane.manualScale) {
+        pane.scaleTarget = pane.manualScale;
+        pane.scale = { ...pane.manualScale };
+        pane.initialized = true;
+        continue;
+      }
+      const models = this.scene.indicatorsForPane(pane.id);
+      const masterModels = models.filter((m) => m.ownScale !== true);`
+  const scaleLoopAfter = `    for (const pane of panes) {
+      const models = this.scene.indicatorsForPane(pane.id);
+      const masterModels = models.filter((m) => m.ownScale !== true);
+      pane.percentBaseline = pane.kind === "price" ? this.bars[i0]?.close ?? 0 : this.firstVisibleValue(masterModels, i0);
+      const log = paneLogScale(this.scene, pane);
+      const keepManual = !!pane.manualScale;
+      if (pane.manualScale && (!log || pane.manualScale.min > 0)) {
+        pane.manualScale.log = log;
+        pane.scaleTarget = pane.manualScale;
+        pane.scale = { ...pane.manualScale };
+        pane.initialized = true;
+        continue;
+      }`
+  for (const [before, after] of [
+    [scaleLoopBefore, scaleLoopAfter],
+    ['      pane.scaleTarget = computePaneScale(masterModels, this.bars, includeCandles, i0, i1, dr, paneLogScale(this.scene, pane), (id) => this.scene.offsetOf(id));\n      pane.percentBaseline = pane.kind === "price" ? this.bars[i0]?.close ?? 0 : this.firstVisibleValue(masterModels, i0);',
+      '      pane.scaleTarget = computePaneScale(masterModels, this.bars, includeCandles, i0, i1, dr, log, (id) => this.scene.offsetOf(id));'],
+    ['      if (!animating || !pane.initialized) {\n        pane.scale = { ...pane.scaleTarget };',
+      '      if (keepManual) pane.manualScale = { ...pane.scaleTarget };\n      if (!animating || !pane.initialized) {\n        pane.scale = { ...pane.scaleTarget };'],
+  ]) {
+    if (source.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela price-scale mapping: ${name}`)
+    source = source.replace(before, after)
+  }
+  // OpenTrading owns its live market previews. The SDK's cache is closed-only,
+  // evicts inactive symbols, and never receives stream ticks; replay/Pine ranged
+  // history continues through the SDK's existing closed-history cache.
+  for (const [before, after] of [
+    ['  async load(cfg) {\n    if (cfg.data && cfg.data.length > 0) return this.inner.load(cfg);',
+      '  async load(cfg) {\n    if (cfg.symbol?.startsWith("opentrading:")) return this.inner.load(cfg);\n    if (cfg.data && cfg.data.length > 0) return this.inner.load(cfg);'],
+    ['  async loadProgressive(cfg, onBatch, opts) {\n    if (cfg.data && cfg.data.length > 0) return this.inner.load(cfg);',
+      '  async loadProgressive(cfg, onBatch, opts) {\n    if (cfg.symbol?.startsWith("opentrading:")) return this.inner.loadProgressive?.(cfg, onBatch, opts) ?? null;\n    if (cfg.data && cfg.data.length > 0) return this.inner.load(cfg);'],
+  ]) {
+    if (source.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela primary market cache: ${name}`)
+    source = source.replace(before, after)
+  }
   const warmBefore = '    if (cached && lastCached && cached.length >= n - 1 && this.inner.loadRange) return this.load(cfg);'
   const warmAfter = '    if (cached && lastCached && cached.length >= n - 1 && this.inner.loadRange) {\n      // OpenTrading: paint known history before refreshing its live tail.\n      onBatch(cached.slice(-n));\n      return this.load(cfg);\n    }'
   if (!source.includes(warmAfter)) {
@@ -375,7 +425,8 @@ for (const name of files) {
     if (start < 0 || end < 0 || source.indexOf(startMarker, start + 1) >= 0) throw new Error(`Unexpected Vela polyline method: ${name}`)
     const method = source.slice(start, end)
     if (method === corrected) continue
-    if (crypto.createHash('sha256').update(method).digest('hex') !== hash) throw new Error(`Unexpected upstream Vela polyline bytes: ${name}`)
+    const previous = corrected.replace('Math.max(0.5, s.style.width)', 'Math.max(1, s.style.width)')
+    if (method !== previous && crypto.createHash('sha256').update(method).digest('hex') !== hash) throw new Error(`Unexpected upstream Vela polyline bytes: ${name}`)
     source = source.slice(0, start) + corrected + source.slice(end)
   }
   if (source !== original) updates.push({ file, source, name })

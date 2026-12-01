@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import asyncio
 
 import pytest
@@ -112,7 +112,7 @@ async def test_chart_alert_subscription_ignores_history_and_closes_cleanly(chart
         unsubscribed = False
 
         def subscribe(self, symbol, timeframe, queue):
-            assert (symbol, timeframe) == (chart_symbol, "1d" if chart_symbol.startswith("index:") else "1m")
+            assert (symbol, timeframe) == (chart_symbol, "1m")
             self.queue = queue
 
         def unsubscribe(self, symbol, timeframe, queue):
@@ -135,7 +135,8 @@ async def test_chart_alert_subscription_ignores_history_and_closes_cleanly(chart
     await runtime.refresh()
     await asyncio.sleep(0)
     market.queue.put_nowait({"type": "bar", "bar": {"close": 200, "closed": True}})
-    market.queue.put_nowait({"type": "bar", "live": True, "bar": {"close": 105, "closed": True}})
+    market.queue.put_nowait({"type": "bar", "live": True, "observed_at": datetime.now(timezone.utc).timestamp() * 1000 - 3_600_000, "bar": {"close": 999}})
+    market.queue.put_nowait({"type": "bar", "live": True, "observed_at": datetime.now(timezone.utc).timestamp() * 1000, "bar": {"close": 105, "closed": True}})
     await asyncio.wait_for(received.wait(), 2)
     await runtime.shutdown()
     assert prices == [105]

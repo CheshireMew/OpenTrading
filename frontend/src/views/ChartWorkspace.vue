@@ -174,7 +174,7 @@ function syncActivity() {
   if (routeActive && document.visibilityState !== 'hidden') {
     chart.resume(); listsController.resume(); alertsController.resume(); patternsController.setPaused(false)
   } else {
-    chart.pause(); chart.replay.pause(); listsController.pause(); alertsController.pause(); patternsController.setPaused(true)
+    chart.pause(true); chart.replay.pause(); listsController.pause(); alertsController.pause(); patternsController.setPaused(true)
   }
 }
 async function initialize() {

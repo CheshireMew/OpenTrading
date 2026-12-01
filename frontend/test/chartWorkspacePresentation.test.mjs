@@ -352,7 +352,10 @@ test('automatic price scaling follows visible candles, isolates distant study le
     chart.renderer.set('logScale', true); await settle(); const logarithmic = read();
     chart.renderer.set('logScale', false); chart.renderer.set('scaleMode', 'percent'); await settle(); const percent = read();
     chart.renderer.set('scaleMode', 'price');
-    renderer.updateBar({ ...bars.at(-1), high: 140, close: 135 }); await settle(); const tick = read();
+    renderer.updateBar({ ...bars.at(-1), high: 140, close: 135 });
+    // The forming candle eases toward its new high over several paints. Wait
+    // for the actual scale, rather than assuming two frames finish that motion.
+    await waitFor(() => read().max >= 140 && read().max < 200); const tick = read();
     const auto = chart.renderer.get('autoScale');
     return { initialScope, wide, narrow, panned, isolated, included, isolatedAgain, scopeLabel, scopeSaved,
       restoredScope, restoredRange, frozen, stillFrozen, ownBefore, ownAfter, candleBeforeResize, resized, logarithmic, percent, tick, auto, errors };
@@ -374,7 +377,7 @@ test('automatic price scaling follows visible candles, isolates distant study le
   assert.equal(result.logarithmic.log, true)
   assert.ok(result.logarithmic.min > 0 && result.logarithmic.max < 120)
   assert.deepEqual(result.percent, result.narrow)
-  assert.ok(result.tick.max >= 140 && result.tick.max < 200)
+  assert.ok(result.tick.max >= 140 && result.tick.max < 200, JSON.stringify({ tick: result.tick, narrow: result.narrow, auto: result.auto }))
   assert.equal(result.auto, true)
   assert.deepEqual(result.errors, [])
 })

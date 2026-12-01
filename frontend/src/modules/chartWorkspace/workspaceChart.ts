@@ -69,7 +69,7 @@ export function createWorkspaceChart(deps: {
     subscribe: (id, tf, onQuote) => provider!.subscribeQuotes(id, tf, onQuote), latestQuote: id => provider?.latestQuote(id) })
   let disposeDrawings: (() => void) | undefined, disposeLocale: (() => void) | undefined, disposeToolbarIcons: (() => void) | undefined
   let disposeIndicatorHelp: (() => void) | undefined
-  let disposed = false, paused = false, marketEpoch = 0
+  let disposed = false, paused = false, marketPaused = false, marketEpoch = 0
   let preloadTimer: ReturnType<typeof setTimeout> | undefined, preloadAbort: AbortController | undefined, preloadKey = ''
   function cancelPreload() { clearTimeout(preloadTimer); preloadAbort?.abort(); preloadKey = '' }
   function preload(id: string, timeframe: string) {
@@ -100,14 +100,15 @@ export function createWorkspaceChart(deps: {
     catalogTimer = setInterval(refresh, 60_000)
     refresh()
   }
-  function pause() {
+  function pause(keepLive = false) {
     paused = true; clearInterval(catalogTimer); catalogTimer = undefined
+    marketPaused = !keepLive
     comparisons.setPaused(true)
     setVolumeProfilePaused(true)
-    cancelPreload(); provider?.setPaused(true)
+    cancelPreload(); provider?.setPaused(marketPaused)
   }
   function resume() {
-    paused = false; provider?.setPaused(false)
+    paused = false; marketPaused = false; provider?.setPaused(false)
     comparisons.setPaused(false)
     setVolumeProfilePaused(false)
     for (const history of cellHistories.values()) history.refresh()
@@ -317,7 +318,7 @@ export function createWorkspaceChart(deps: {
       if (!disposed && symbol === activeSymbolId.value && timeframe === (timeframes[activeTimeframe.value] ?? activeTimeframe.value)) { feedStatus.value = status; feedError.value = message ?? '' }
     }, info => registerSymbols([info]), deps.onQuote)
     provider.catalog = symbols.value
-    provider.setPaused(paused)
+    provider.setPaused(marketPaused)
     const initial = catalog.find(info => info.id === activeSymbolId.value)
       ?? catalog.find(info => info.market === 'spot')
       ?? catalog.find(info => info.market === 'alpha' || info.market === 'web3') ?? catalog[0]

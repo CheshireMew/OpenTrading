@@ -219,7 +219,7 @@ test('pausing again cancels pending history repair and disposal prevents late ch
 
 let browser
 after(async () => { await browser?.close() })
-test('the real cached chart page pauses on navigation and tab hiding, then repairs before resuming', {
+test('the cached chart supports an explicit market pause and repairs before resuming', {
   timeout: 45_000, skip: process.env.OPENTRADING_TEST_COLLECT === '1' || !process.env.OPENTRADING_TEST_BROWSER,
 }, async () => {
   browser ??= await browserSession()
@@ -268,13 +268,15 @@ test('the real cached chart page pauses on navigation and tab hiding, then repai
         await new Promise(requestAnimationFrame) } await nextTick() };
       const wires = () => sockets.reduce((sum, socket) => sum + socket.subscriptions.size, 0);
       await waitFor(() => wires() === 1 && !document.querySelector('.cw-loading'));
+      const control = document.querySelector('.chart-workspace').__vueParentComponent.setupState.chart;
       sockets.at(-1).emit(); await nextTick(); const before = plotted;
       const initialSymbol = document.querySelector('.cw-symbol').textContent;
-      selected.value = false; await nextTick(); await waitFor(() => wires() === 0);
+      selected.value = false; await nextTick(); control.pause(); await waitFor(() => wires() === 0);
       sockets.forEach(socket => socket.emit()); const whileAway = plotted;
       selected.value = true; await nextTick(); await waitFor(() => wires() === 1 && repairs.length > 0 && plotted > before);
       const afterReturn = plotted, repaired = repairs.length;
       forcedVisibility = 'hidden'; document.dispatchEvent(new Event('visibilitychange')); await nextTick();
+      control.pause(); await waitFor(() => wires() === 0);
       const hiddenWires = wires(); sockets.forEach(socket => socket.emit()); const whileHidden = plotted;
       forcedVisibility = 'visible'; document.dispatchEvent(new Event('visibilitychange'));
       await waitFor(() => wires() === 1 && repairs.length > repaired && plotted > afterReturn);

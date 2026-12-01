@@ -60,13 +60,17 @@ test('indicator picking follows strokes, gaps, steps and column bounds in the co
 test('viewport migration binds the native renderer through the cell host, then preserves saved zoom', () => {
   const handlers = new Map(), host = {}, moves = [], events = new Map()
   let frames = 0
-  const native = { hasReadableViewport: true, frameRecentCandles: () => frames++ }
+  const fullRange = { from: 5, to: 80 }
+  const native = { hasReadableViewport: true, frameRecentCandles: () => frames++,
+    viewportRange: () => fullRange, restoreViewport: range => moves.push(range), onBeforeSetBars() {} }
   const { bindWorkspaceRenderer } = load('persistence.ts', {
     '@luxalgo/vela/plugin': { registerStatePersistence(handler) { handlers.set(handler.key, handler) } },
     './pineCompatibility.mjs': {}, './chartPresentation': { WorkspaceRenderer: { forHost: element => element === host ? native : undefined } },
+    './provider': { fromVela: symbol => symbol },
   })
   // Vela's public chart.renderer is a control object, not the native renderer.
-  const chart = { renderer: {}, getVisibleRange: () => ({ from: 10, to: 40 }), setVisibleRange: range => moves.push(range),
+  const chart = { renderer: {}, market: { symbol: 'opentrading:binance:spot:BTCUSDT' },
+    getVisibleRange: () => ({ from: 10, to: 40 }), setVisibleRange: range => moves.push(range),
     on(event, callback) { events.set(event, callback); return () => events.delete(event) } }
   bindWorkspaceRenderer(chart, host)
   const handler = handlers.get('opentrading.viewport'), ctx = { chart }
@@ -76,7 +80,7 @@ test('viewport migration binds the native renderer through the cell host, then p
   assert.equal(frames, 2)
   assert.equal(events.has('load:end'), false)
   const saved = handler.serialize(ctx)
-  assert.deepEqual(saved, { version: 5, range: { from: 10, to: 40 } })
+  assert.deepEqual(saved, { version: 5, range: fullRange }, 'save the full viewport, including right padding beyond the last loaded candle')
   handler.restore(saved, ctx)
   events.get('load:end')()
   assert.equal(frames, 2)
@@ -92,6 +96,32 @@ test('historical closed-trade totals distinguish average win/loss from profit fa
   // Commission is already reflected according to the engine's accounting basis;
   // do not subtract it again or include open P&L / breakeven counts.
   assert.equal(payoffRatio({ ...summary, grossloss: 25 }), 2)
+})
+
+test('price scale persistence migrates older manual views and restores automatic scope without accepting invalid ranges', () => {
+  const handlers = new Map(), restored = [], writes = []
+  const scale = { range: null, onlyPrice: true, restore: range => restored.push(range) }
+  load('persistence.ts', {
+    '@luxalgo/vela/plugin': { registerStatePersistence(handler) { handlers.set(handler.key, handler) } },
+    './pineCompatibility.mjs': {}, './chartPresentation': {},
+    './provider': { fromVela: symbol => symbol.replace(/^(?:opentrading|replay\d*):/, '') },
+  })
+  const chart = { market: { symbol: 'opentrading:BTC' }, renderer: {
+    get: () => scale, set: (feature, value) => { writes.push([feature, value]); scale.onlyPrice = value },
+  } }
+  const handler = handlers.get('opentrading.priceScale'), ctx = { chart }
+  handler.restore({ version: 1, symbol: 'BTC', range: { min: 90, max: 110 } }, ctx)
+  assert.deepEqual(restored, [{ min: 90, max: 110 }])
+  assert.deepEqual(writes, [['scalePriceOnly', true]])
+  handler.restore({ version: 2, symbol: 'BTC', range: null, onlyPrice: false }, ctx)
+  assert.deepEqual(restored.at(-1), null)
+  assert.deepEqual(handler.serialize(ctx), { version: 2, symbol: 'BTC', range: null, onlyPrice: false })
+  for (const invalid of [undefined, {}, { version: 3, symbol: 'BTC', range: null },
+    { version: 2, symbol: 'BTC', range: { min: 110, max: 90 } },
+    { version: 2, symbol: 'BTC', range: { min: NaN, max: 110 } },
+    { version: 2, symbol: 'BTC', range: null, onlyPrice: 'false' }]) handler.restore(invalid, ctx)
+  assert.equal(restored.length, 2)
+  assert.equal(writes.length, 2)
 })
 
 test('one-sided trades and missing historical evidence have no observed win/loss ratio', () => {
@@ -176,9 +206,9 @@ async function withCharts(body, viewport) {
       const shell = document.createElement('section');
       shell.className = 'chart-workspace cw-dark'; shell.style.cssText = 'width:1280px;height:800px';
       const host = document.createElement('div'); host.className = 'cw-chart'; shell.append(host); document.body.append(shell);
-      const errors = [];
+      const errors = []; let dirtyCount = 0;
       const controller = createWorkspaceChart({ host: shallowRef(host), theme: ref('dark'),
-        dirty() {}, refreshQuotes() {}, log() {}, onError: error => errors.push(String(error)) });
+        dirty() { dirtyCount++; }, refreshQuotes() {}, log() {}, onError: error => errors.push(String(error)) });
       controller.pause(); controller.initialize(catalog); await controller.setLayout('4');
       const workspace = controller.workspace.value;
       const waitFor = async check => { const end = performance.now() + 5000;
@@ -237,6 +267,10 @@ test('price-axis modes update painted candles, labels and cursor prices after ma
       chart.renderer.applyConfig({priceScale:{log:false}});await settle();const configLinear=read();
       chart.renderer.applyConfig({priceScale:{log:true}});await settle();const configLog=read();
       const state=controller.snapshot();chart.renderer.set('logScale',false);await settle();controller.restore({state});await settle();
+      // A restored right margin can put the sample candle offscreen. Keep it
+      // visible so this check reads a newly painted price, rather than stale geometry.
+      chart.setVisibleRange({from:bars[0].time,to:bars.at(-1).time});
+      await waitFor(()=>Math.abs(paintedY-configLog.y)<1e-6);await settle();
       const restored=read();
       return {linear,percent,indexed,log,negativeWindow,frozenLog,frozenLinear,restoredLog,positiveBounds,configLinear,configLog,restored,screenshots,errors};
     }finally{backend.render=render;coords.priceToY=project;textContext.fillText=text;}
@@ -260,6 +294,271 @@ test('price-axis modes update painted candles, labels and cursor prices after ma
   assert.deepEqual(result.errors,[])
   if(result.screenshots)for(const [name,data] of Object.entries(result.screenshots))
     await fs.promises.writeFile(process.env.OPENTRADING_SCALE_SCREENSHOTS+'/'+name+'.png',Buffer.from(data.split(',')[1],'base64'))
+})
+
+test('automatic price scaling follows visible candles, isolates distant study levels and retains the selected scope', browserOptions, async () => {
+  const result = await withCharts(`
+    shell.style.cssText += ';position:fixed;top:0;left:0';
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const { registerNativeIndicator } = await import('/test/helpers/nativeIndicatorsPage.ts');
+    await controller.setLayout('1'); await settle();
+    const cell = workspace.active, chart = cell.chart, renderer = WorkspaceRenderer.forHost(cell.host);
+    const step = 3600000, start = Date.now() - 200 * step;
+    const bars = Array.from({ length: 180 }, (_, i) => ({ time: start + i * step, open: 100, close: 101,
+      high: i < 130 ? 500 : 104 + i % 3, low: i < 130 ? 20 : 98, volume: 20 }));
+    await chart.setMarket({ data: bars });
+    const read = () => { const scale = renderer.scene.panes.get('price').scale;
+      return { min: scale.min, max: scale.max, log: !!scale.log }; };
+    const span = value => value.max - value.min;
+    const show = async (from, to) => { chart.setVisibleRange({ from: bars[from].time, to: bars[to].time }); await settle(); return read(); };
+    const initialScope = chart.renderer.get('scalePriceOnly');
+    const wide = await show(0, 179), narrow = await show(145, 179), panned = await show(0, 25);
+    await show(145, 179);
+    registerNativeIndicator({ type: 'opentrading-scale-fixture', title: 'Distant level', overlay: true,
+      inputsSchema: () => [], defaultInputs: () => ({}), create() {
+        let ctx; const paint = () => ctx.emit({ series: [{ id: 'far', title: 'Far', kind: 'line',
+          points: ctx.bars().map((_, index) => ({ value: 5000 + index })), style: { color: '#ff8800', width: 1, lineStyle: 'solid' } }],
+          priceLines: [{ id: 'far-level', price: 10000, title: 'Far level', color: '#ff8800', width: 1, lineStyle: 'solid' }] });
+        return { start(value) { ctx = value; paint(); }, onBars: paint, stop() {} };
+      } });
+    const far = chart.addNativeIndicator('opentrading-scale-fixture');
+    await waitFor(() => renderer.scene.indicators.get(far.id)?.series.length); await settle();
+    const isolated = read();
+    const menu = async id => {
+      const canvas = [...cell.host.querySelectorAll('canvas')].find(el => getComputedStyle(el).pointerEvents !== 'none');
+      const rect = renderer.cursorSurface.plot.getBoundingClientRect(), pane = renderer.scene.panes.get('price');
+      canvas.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2,
+        clientX: rect.right - 10, clientY: rect.top + pane.bounds.top + pane.bounds.height * .5 }));
+      const selector = '[data-vei-id="' + id + '"]'; await waitFor(() => document.querySelector(selector));
+      const label = document.querySelector(selector).textContent; document.querySelector(selector).click(); await settle(); return label;
+    };
+    await new Promise(resolve => setTimeout(resolve, 350)); const beforeDirty = dirtyCount;
+    const scopeLabel = await menu('toggle:scalePriceOnly');
+    const included = read(), scopeSaved = dirtyCount > beforeDirty;
+    const saved = JSON.parse(JSON.stringify(controller.snapshot()));
+    await menu('toggle:scalePriceOnly'); const isolatedAgain = read();
+    controller.restore({ state: saved }); await settle();
+    const restoredScope = chart.renderer.get('scalePriceOnly'), restoredRange = read();
+    chart.renderer.set('scalePriceOnly', true); await settle();
+    far.moveTo({ pane: 'price', ownScale: true }); await settle();
+    chart.renderer.set('autoScale', { pane: 'price', value: false }); await settle();
+    const frozen = read();
+    await show(0, 20); const ownBefore = { ...renderer.scene.indicatorScales.get(far.id).scale };
+    await show(145, 179); const ownAfter = { ...renderer.scene.indicatorScales.get(far.id).scale }, stillFrozen = read();
+    chart.renderer.set('autoScale', { pane: 'price', value: true });
+    far.moveTo({ pane: 'price', ownScale: false }); await settle();
+    const candleBeforeResize = read(); shell.style.height = '640px'; await settle();
+    const resized = read();
+    chart.renderer.set('logScale', true); await settle(); const logarithmic = read();
+    chart.renderer.set('logScale', false); chart.renderer.set('scaleMode', 'percent'); await settle(); const percent = read();
+    chart.renderer.set('scaleMode', 'price');
+    renderer.updateBar({ ...bars.at(-1), high: 140, close: 135 }); await settle(); const tick = read();
+    const auto = chart.renderer.get('autoScale');
+    return { initialScope, wide, narrow, panned, isolated, included, isolatedAgain, scopeLabel, scopeSaved,
+      restoredScope, restoredRange, frozen, stillFrozen, ownBefore, ownAfter, candleBeforeResize, resized, logarithmic, percent, tick, auto, errors };
+  `, [1440, 900])
+  const span = range => range.max - range.min
+  assert.equal(result.initialScope, true)
+  assert.ok(span(result.narrow) < span(result.wide) / 20, 'zooming into quiet candles expands them vertically')
+  assert.ok(span(result.panned) > span(result.narrow) * 20, 'panning to volatile history refits the visible extremes')
+  assert.deepEqual(result.isolated, result.narrow)
+  assert.ok(result.included.max >= 10000, 'the optional combined scope includes study levels')
+  assert.deepEqual(result.isolatedAgain, result.narrow)
+  assert.match(result.scopeLabel, /仅按价格走势缩放/)
+  assert.equal(result.scopeSaved, true)
+  assert.equal(result.restoredScope, false)
+  assert.deepEqual(result.restoredRange, result.included)
+  assert.deepEqual(result.stillFrozen, result.frozen)
+  assert.notDeepEqual(result.ownAfter, result.ownBefore, 'an independent indicator scale keeps adapting while the main scale is frozen')
+  assert.deepEqual(result.resized, result.candleBeforeResize)
+  assert.equal(result.logarithmic.log, true)
+  assert.ok(result.logarithmic.min > 0 && result.logarithmic.max < 120)
+  assert.deepEqual(result.percent, result.narrow)
+  assert.ok(result.tick.max >= 140 && result.tick.max < 200)
+  assert.equal(result.auto, true)
+  assert.deepEqual(result.errors, [])
+})
+
+test('price-axis menus reset only the chosen pane and expose automatic state without changing time zoom', browserOptions, async () => {
+  const result = await withCharts(`
+    shell.style.cssText += ';position:fixed;top:0;left:0';
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    await controller.setLayout('1'); await settle();
+    const cell = workspace.active, chart = cell.chart, renderer = WorkspaceRenderer.forHost(cell.host);
+    const volume = chart.addNativeIndicator('volume');
+    await waitFor(() => renderer.scene.orderedPanes().length > 1); await settle();
+    const price = () => renderer.scene.panes.get('price');
+    const study = () => renderer.scene.orderedPanes().find(pane => pane.kind !== 'price');
+    const rect = () => renderer.cursorSurface.plot.getBoundingClientRect();
+    const canvas = [...cell.host.querySelectorAll('canvas')].find(el => getComputedStyle(el).pointerEvents !== 'none');
+    const buttons = () => [...cell.host.querySelectorAll('.vela-axis-btn')];
+    const visibleButton = () => buttons().find(button => button.textContent === 'A' && getComputedStyle(button.parentElement).display !== 'none');
+    const available = !!visibleButton();
+    const edit = async (pane, id) => {
+      const box = rect(); canvas.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2,
+        clientX: box.right - 10, clientY: box.top + pane.bounds.top + pane.bounds.height * .55 }));
+      const selector = '[data-vei-id="' + id + '"]'; await waitFor(() => document.querySelector(selector));
+      const label = document.querySelector(selector).textContent;
+      document.querySelector(selector).click(); await settle(); return label;
+    };
+    const timeBefore = chart.getVisibleRange();
+    await edit(study(), 'auto');
+    const studyManual = !!study().manualScale, mainUnaffected = !price().manualScale;
+    await edit(price(), 'auto');
+    const bothManual = !!price().manualScale && !!study().manualScale;
+    const inactive = visibleButton()?.getAttribute('aria-pressed');
+    const resetLabel = await edit(price(), 'reset-price-scale');
+    const mainReset = !price().manualScale, studyRetained = !!study().manualScale;
+    const active = visibleButton()?.getAttribute('aria-pressed');
+    const timeAfter = chart.getVisibleRange();
+    // Double-clicking a pane's own axis is the quick way back to automatic.
+    const box = rect(); canvas.dispatchEvent(new MouseEvent('dblclick', { bubbles: true,
+      clientX: box.right - 10, clientY: box.top + study().bounds.top + study().bounds.height * .5 })); await settle();
+    const doubleClickReset = !study().manualScale;
+    // The keyboard-accessible A button reflects the same state as the menu.
+    visibleButton().focus(); visibleButton().click(); await settle(); const buttonManual = !!price().manualScale;
+    visibleButton().click(); await settle(); const buttonAuto = !price().manualScale;
+    volume.remove();
+    return { available, studyManual, mainUnaffected, bothManual, inactive, resetLabel, mainReset, studyRetained,
+      active, timeBefore, timeAfter, doubleClickReset, buttonManual, buttonAuto, errors };
+  `, [1440, 900])
+  for (const key of ['available', 'studyManual', 'mainUnaffected', 'bothManual', 'mainReset', 'studyRetained', 'doubleClickReset', 'buttonManual', 'buttonAuto'])
+    assert.equal(result[key], true, key)
+  assert.equal(result.inactive, 'false')
+  assert.equal(result.active, 'true')
+  assert.match(result.resetLabel, /重置价格轴/)
+  assert.deepEqual(result.timeAfter, result.timeBefore)
+  assert.deepEqual(result.errors, [])
+})
+
+test('price-axis auto mode responds to wheel zoom and period changes and survives a fresh controller', browserOptions, async () => {
+  const result = await withCharts(`
+    shell.style.cssText += ';position:fixed;top:0;left:0';
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    await controller.setLayout('1'); await settle();
+    const cell = workspace.active, chart = cell.chart, renderer = WorkspaceRenderer.forHost(cell.host);
+    const step = 3600000, start = Date.now() - 180 * step;
+    const bars = Array.from({ length: 150 }, (_, i) => ({ time: start + i * step, open: 100, close: 101,
+      high: i < 110 ? 700 : 106, low: i < 110 ? 10 : 98, volume: 20 }));
+    await chart.setMarket({ data: bars }); chart.setVisibleRange({ from: bars[90].time, to: bars[149].time }); await settle();
+    const priceRange = () => { const scale = renderer.scene.panes.get('price').scale; return { min: scale.min, max: scale.max }; };
+    const before = priceRange(), timeBefore = chart.getVisibleRange();
+    const canvas = [...cell.host.querySelectorAll('canvas')].find(el => getComputedStyle(el).pointerEvents !== 'none');
+    const rect = renderer.cursorSurface.plot.getBoundingClientRect();
+    canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -400,
+      clientX: rect.left + renderer.coords.width - 5, clientY: rect.top + 80 }));
+    await settle(); const after = priceRange(), timeAfter = chart.getVisibleRange();
+    const request = chartApi.bars;
+    chartApi.bars = async query => { const result = await request(query), center = query.timeframe === '4h' ? 1000 : 100;
+      return { ...result, bars: result.bars.map(bar => ({ ...bar, open: center, close: center + 1, high: center + 10, low: center - 10 })) }; };
+    // Supplying the symbol also exits the temporary data fixture, as live market selection does.
+    await chart.setMarket({ symbol: cell.symbol, timeframe: '5' }); await chart.historyComplete(); await settle();
+    const fiveMinutes = priceRange();
+    const loaded = new Promise(resolve => { const off = chart.on('load:end', () => { off(); resolve(); }); });
+    await controller.setPeriod('240'); await loaded; await chart.historyComplete(); await settle();
+    const fourHours = priceRange();
+    chart.renderer.set('scalePriceOnly', false); await settle();
+    const saved = JSON.parse(JSON.stringify(controller.snapshot()));
+    await controller.setLayout('4'); await settle();
+    const pooled = workspace.cells().find(item => item.id === cell.id).chart;
+    const pooling = { auto: pooled.renderer.get('autoScale'), onlyPrice: pooled.renderer.get('scalePriceOnly') };
+    const reopenedHost = document.createElement('div'); reopenedHost.className = 'cw-chart';
+    reopenedHost.style.cssText = 'width:1280px;height:700px'; shell.append(reopenedHost);
+    const reopened = createWorkspaceChart({ host: shallowRef(reopenedHost), theme: ref('dark'),
+      dirty() {}, refreshQuotes() {}, log() {}, onError: error => errors.push(String(error)) });
+    let fresh;
+    try {
+      reopened.pause(); reopened.initialize(catalog); reopened.restore({ state: saved });
+      await waitFor(() => reopened.workspace.value.active.chart.getVisibleRange()); await settle();
+      const restored = reopened.workspace.value.active.chart;
+      const view = WorkspaceRenderer.forHost(reopened.workspace.value.active.host);
+      fresh = { auto: restored.renderer.get('autoScale'), onlyPrice: restored.renderer.get('scalePriceOnly'),
+        range: { min: view.scene.panes.get('price').scale.min, max: view.scene.panes.get('price').scale.max } };
+    } finally { reopened.dispose(); reopenedHost.remove(); chartApi.bars = request; }
+    return { before, after, timeBefore, timeAfter, fiveMinutes, fourHours, pooling, fresh, errors };
+  `, [1440, 900])
+  assert.ok(result.timeAfter.to - result.timeAfter.from < (result.timeBefore.to - result.timeBefore.from) / 3)
+  assert.ok(result.after.max - result.after.min < (result.before.max - result.before.min) / 20)
+  assert.ok(result.fiveMinutes.min < 90 && result.fiveMinutes.max > 110)
+  assert.ok(result.fourHours.min < 990 && result.fourHours.max > 1010)
+  assert.deepEqual(result.pooling, { auto: true, onlyPrice: false })
+  assert.equal(result.fresh.auto, true)
+  assert.equal(result.fresh.onlyPrice, false)
+  assert.deepEqual(result.fresh.range, result.fourHours)
+  assert.deepEqual(result.errors, [])
+})
+
+test('manual price-axis stretching autosaves and survives period changes, layout pooling and reopening', browserOptions, async () => {
+  const result = await withCharts(`
+    shell.style.cssText += ';position:fixed;top:0;left:0';
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    await controller.setLayout('1'); await settle();
+    const id = workspace.active.id, chart = workspace.active.chart;
+    const native = () => WorkspaceRenderer.forHost(workspace.cells().find(cell => cell.id === id).host);
+    const range = renderer => { const scale = renderer.scene.panes.get('price').manualScale;
+      return scale ? { min: scale.min, max: scale.max } : null; };
+    const renderer = native(), canvas = [...workspace.active.host.querySelectorAll('canvas')]
+      .find(canvas => getComputedStyle(canvas).pointerEvents !== 'none');
+    // Exercise the same axis gesture path as dragging the price labels.
+    await new Promise(resolve => setTimeout(resolve, 350));
+    const rect = renderer.cursorSurface.plot.getBoundingClientRect(), pane = renderer.scene.panes.get('price');
+    const beforeDirty = dirtyCount;
+    canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -70,
+      clientX: rect.left + renderer.coords.width + 12, clientY: rect.top + pane.bounds.top + pane.bounds.height * .4 }));
+    await waitFor(() => range(renderer)); await settle();
+    const stretched = range(renderer), autosaved = dirtyCount > beforeDirty;
+    const saved = JSON.parse(JSON.stringify(controller.snapshot()));
+    const serialized = saved.charts.find(cell => cell.id === id).ext['opentrading.priceScale'];
+    const switchPeriod = async value => {
+      const loaded = new Promise(resolve => { const off = chart.on('load:end', () => { off(); resolve(); }); });
+      await controller.setPeriod(value); await loaded; await chart.historyComplete(); await settle();
+      return range(native());
+    };
+    const fourHours = await switchPeriod('240'), fiveMinutes = await switchPeriod('5');
+    const beforeHistory = range(native());
+    await chart.setMarket({ bars: 1500 }); await chart.historyComplete(); await settle();
+    const history = range(native());
+    await controller.setLayout('4'); await settle();
+    const pooled = range(native()), independent = workspace.cells().filter(cell => cell.id !== id)
+      .every(cell => range(WorkspaceRenderer.forHost(cell.host)) === null);
+    workspace.cells().find(cell => cell.id === id).resetView(); await settle();
+    const reset = range(native());
+    controller.restore({ state: saved }); await settle();
+    const restored = range(native());
+    await controller.selectSymbol(catalog[1].id);
+    await waitFor(() => workspace.active.chart.market.symbol.endsWith(catalog[1].id)); await settle();
+    const differentSymbol = range(native());
+    // A fresh controller has no live renderer state to borrow from.
+    const reopenedHost = document.createElement('div'); reopenedHost.className = 'cw-chart';
+    reopenedHost.style.cssText = 'width:1280px;height:800px'; shell.append(reopenedHost);
+    const reopenedController = createWorkspaceChart({ host: shallowRef(reopenedHost), theme: ref('dark'),
+      dirty() {}, refreshQuotes() {}, log() {}, onError: error => errors.push(String(error)) });
+    let reopened, automatic;
+    try {
+      reopenedController.pause(); reopenedController.initialize(catalog); reopenedController.restore({ state: saved });
+      await waitFor(() => reopenedController.workspace.value.active.chart.getVisibleRange()); await settle();
+      const cell = reopenedController.workspace.value.active;
+      reopened = range(WorkspaceRenderer.forHost(cell.host));
+      cell.resetView(); await settle();
+      const autoState = JSON.parse(JSON.stringify(reopenedController.snapshot()));
+      const autoRange = autoState.charts.find(item => item.id === id).ext['opentrading.priceScale'];
+      reopenedController.restore({ state: saved }); await settle();
+      reopenedController.restore({ state: autoState }); await settle();
+      automatic = { range: range(WorkspaceRenderer.forHost(cell.host)), saved: autoRange };
+    } finally { reopenedController.dispose(); reopenedHost.remove(); }
+    return { stretched, autosaved, serialized, fourHours, fiveMinutes, beforeHistory, history,
+      pooled, independent, reset, restored, differentSymbol, reopened, automatic, errors };
+  `, [1440, 900])
+  assert.equal(result.autosaved, true, 'stretching the price axis must trigger autosave without a horizontal pan')
+  assert.deepEqual(result.serialized.range, result.stretched)
+  for (const key of ['fourHours', 'fiveMinutes', 'beforeHistory', 'history', 'pooled', 'restored', 'reopened'])
+    assert.deepEqual(result[key], result.stretched, key)
+  assert.equal(result.independent, true)
+  assert.equal(result.reset, null)
+  assert.equal(result.differentSymbol, null)
+  assert.equal(result.automatic.range, null)
+  assert.equal(result.automatic.saved.range, null)
+  assert.deepEqual(result.errors, [])
 })
 
 test('hovered price levels show signed deviation from the latest price and follow live updates', browserOptions, async () => {

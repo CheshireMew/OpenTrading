@@ -145,8 +145,12 @@ class AssetResearchService:
                     }
                     for item in response.data
                 ]
+                if not response.coverage.complete:
+                    issues.append("指数交易日历史行情不完整")
+                if not history:
+                    issues.append("所选区间没有代理价格")
                 return {
-                    "currentPrice": history[-1]["close"] if history else None,
+                    "currentPrice": history[-1]["close"] if history and response.coverage.complete else None,
                     "indicators": None,
                     "history": history,
                     "marketContext": {
@@ -154,7 +158,7 @@ class AssetResearchService:
                         "priceBasis": response.price_basis,
                         "pricingSymbol": response.pricing_symbol,
                     },
-                    "issues": [] if history else ["所选区间没有代理价格"],
+                    "issues": issues,
                 }
             except Exception as exc:
                 return {
@@ -176,9 +180,13 @@ class AssetResearchService:
             issues.append(str(realtime_result))
             current_price, indicators, history = None, None, []
         else:
-            current_price = realtime_result.current_price
-            indicators = realtime_result.indicators
             history = realtime_result.kline_data
+            if realtime_result.status == "fresh":
+                current_price = realtime_result.current_price
+                indicators = realtime_result.indicators
+            else:
+                current_price, indicators = None, None
+                issues.append("实时行情不完整或已过期，当前价格和技术指标暂不可用")
         if isinstance(context_result, Exception):
             issues.append(f"币安市场快照不可用：{context_result}")
         if isinstance(page_result, Exception):

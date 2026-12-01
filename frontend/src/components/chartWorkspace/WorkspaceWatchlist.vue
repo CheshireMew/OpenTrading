@@ -3,7 +3,6 @@
   <component :is="embedded ? 'div' : 'aside'" v-if="visible" ref="dialogRef" class="watch-panel" :class="{ 'watch-drawer': compact && !embedded, 'watch-embedded': embedded }" :style="embedded ? undefined : { width: width + 'px' }"
     tabindex="-1" :role="compact && !embedded ? 'dialog' : undefined" :aria-modal="compact && !embedded ? true : undefined" :aria-label="cw('watchlist')" >
     <header class="watch-header">
-      <button v-if="compact && !embedded" class="watch-icon" type="button" :aria-label="cw('close')" @click="emit('close')"><IconX /></button>
       <div class="watch-list-select">
         <select v-model="watchlistId" :aria-label="cw('watchlists')" :disabled="!watchlists.length">
           <option v-for="item in watchlists" :key="item.id" :value="item.id">{{ item.name }}</option>
@@ -21,10 +20,9 @@
           <button type="button" :disabled="!watchlist" @click="listAction(() => { editing = !editing })"><IconListDetails />{{ cw(editing ? 'finishWatchlistEditing' : 'editWatchlist') }}</button>
         </div>
       </WorkspacePopover>
+      <button v-if="closable || (compact && !embedded)" class="watch-icon watch-close" type="button" :aria-label="cw('close')" :title="cw('close')" @click="emit('close')"><IconX /></button>
     </header>
-    <div v-if="pendingWatch.includes(watchlistId)" class="watch-notice" role="status">
-      <span>{{ cw('pendingWatch') }}</span><button type="button" @click="controller.persistWatch(watchSymbols)">{{ cw('retrySave') }}</button>
-    </div>
+    <AppFeedback :message="pendingWatch.includes(watchlistId)?cw('pendingWatch'):''" kind="warning" :action-label="cw('retrySave')" @action="controller.persistWatch(watchSymbols)" />
     <div class="watch-rows">
       <table v-if="watchSymbols.length" :class="{ 'watch-editing': editing }">
         <colgroup><col class="watch-symbol-column" /><col class="watch-price-column" /><col class="watch-change-column" /><col class="watch-percent-column" /><col class="watch-remove-column" /></colgroup>
@@ -47,9 +45,9 @@
     <section v-if="activeSymbol" class="watch-instrument">
       <strong>{{ symbolName(activeSymbol) }}</strong>
       <small>{{ workspaceMarketLabel(activeSymbol.id) }}</small>
-      <div class="watch-price" :class="quoteClass(activeSymbol.id)">{{ priceText(activeQuote?.price) }} <small>{{ symbolUnit(activeSymbol) }}</small></div>
-      <p v-if="activeSymbol.metadata?.data_status === 'delayed'" class="watch-source">{{ sourceHint }}</p>
-      <p v-if="activeQuote?.error" class="watch-quote-error">{{ messageText(activeQuote.error) }}</p>
+      <div class="watch-price" :class="quoteClass(activeSymbol.id)">{{ priceText(activeQuote?.price) }} <small>{{ symbolUnit(activeSymbol) }}</small> <small v-if="activeSymbol.metadata?.data_status === 'delayed'" :title="sourceHint">{{ cw('delayedQuotes') }}</small></div>
+
+      <AppFeedback :message="messageText(activeQuote?.error)" />
       <dl>
         <dt>{{ cw('unit') }}</dt><dd>{{ activeSymbol.metadata?.quote_unit === 'points' ? symbolUnit(activeSymbol) : activeSymbol.metadata?.basecurrency ?? cw('notProvided') }}</dd>
         <dt>{{ cw(activeSymbol.metadata?.quote_unit === 'points' ? 'quoteUnit' : 'quoteCurrency') }}</dt><dd>{{ symbolUnit(activeSymbol) }}</dd>
@@ -64,6 +62,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, ref } from 'vue'
 import IconPlus from '@tabler/icons-vue/icons/IconPlus'
 import IconX from '@tabler/icons-vue/icons/IconX'
@@ -91,6 +90,7 @@ const props = defineProps<{
   compact: boolean
   width: number
   embedded?: boolean
+  closable?: boolean
 }>()
 const sourceHint = computed(() => {
   const metadata = activeSymbol.value?.metadata
@@ -179,7 +179,6 @@ function startDrag(event: DragEvent, index: number) {
 .watch-instrument dd { margin: 0; text-align: right; }
 .watch-instrument footer { display: flex; gap: 4px; margin-top: 6px; }
 .watch-instrument footer button{min-height:32px;padding:4px 6px}
-.watch-quote-error { color: var(--ui-negativeInk); margin-bottom: 6px; }
 .watch-backdrop { position: absolute; inset: 0; z-index: 29; background: #0005 !important; border-radius: 0 !important; }
 .watch-drawer { position: absolute; inset-block: 0; right: 0; z-index: 30; min-width: 0; max-width: calc(100% - 32px); box-shadow: -8px 0 24px #0003; }
 @media(pointer:coarse){.watch-remove-column{width:44px}.watch-rows .watch-remove{width:44px;height:44px}.watch-rows td{height:44px}.watch-icon,.watch-options :deep(summary),.watch-instrument footer button{min-width:44px;min-height:44px}.watch-header{padding-left:8px}.watch-rows table{min-width:320px}}

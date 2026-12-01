@@ -1,2 +1,2 @@
 export { VelaWorkspace } from '@luxalgo/vela/workspace'
-export { getNativeIndicator } from '@luxalgo/vela/plugin'
+export { getNativeIndicator, registerNativeIndicator } from '@luxalgo/vela/plugin'

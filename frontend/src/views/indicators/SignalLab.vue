@@ -27,12 +27,8 @@
       </div>
     </header>
     <div class="liquidity-content">
-      <div v-if="liquidityError" class="notice error" role="alert">
-        <strong>{{ t('signalLab.readError') }}</strong>
-        <span>{{ liquidityError }}</span>
-        <button type="button" class="liquidity-button" @click="loadLiquidity">{{ t('common.retry') }}</button>
-      </div>
-      <div v-else-if="(!liquidity && (loading || refreshing)) || refreshSummary || liquidity?.score === null" class="notice" :class="status.tone" role="status" aria-live="polite">{{ status.text }}</div>
+      <AppFeedback :message="liquidityError" :action-label="t('common.retry')" @action="loadLiquidity" />
+      <AppFeedback :message="liquidity?.score===null?t('signalLab.noScore'):''" kind="warning" />
 
       <div v-if="liquidity" class="content-grid">
         <article class="panel score-panel">
@@ -130,6 +126,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import SignalLabChart from '@/components/market/SignalLabChart.vue'
 import LiquidityIndicatorDialog from '@/components/market/LiquidityIndicatorDialog.vue'
 import { ArrowUpRightIcon } from '@heroicons/vue/24/outline'
@@ -154,7 +151,6 @@ const methodSteps = ['Direction', 'Normalize', 'Weight', 'Rank']
 const days = ref(365)
 const changeDays = ref(30)
 const refreshing = ref(false)
-const refreshSummary = ref<{ series: number; rows: number }>()
 const { data: liquidity, loading, error: liquidityError, load } = useSignalResource<SignalLabLiquidityResponse>()
 const selectedId = ref('')
 const selectedIndicator = computed(() => liquidity.value?.indicators.find(item => item.indicator_id === selectedId.value))
@@ -194,21 +190,16 @@ function fetchLiquidity(signal: AbortSignal) {
 }
 
 function loadLiquidity() {
-  refreshSummary.value = undefined
   return load(fetchLiquidity)
 }
 
 async function refreshLiquidity() {
   if (PUBLIC_SITE) return loadLiquidity()
   refreshing.value = true
-  refreshSummary.value = undefined
   try {
     await load(async signal => {
       const updated = await apiPost('refresh_signal_lab_liquidity', {}, { signal, client: 'longTask' })
       const result = days.value === 365 && changeDays.value === 30 ? updated.liquidity : await fetchLiquidity(signal)
-      if (!signal.aborted) {
-        refreshSummary.value = { series: updated.refresh.series_count, rows: updated.refresh.row_count }
-      }
       return result
     })
   } finally {
@@ -217,18 +208,6 @@ async function refreshLiquidity() {
 }
 
 watch([days, changeDays], loadLiquidity, { immediate: true })
-
-const status = computed(() => {
-  if (refreshing.value) return { tone: 'info', text: t('signalLab.refreshingNote') }
-  if (loading.value || !liquidity.value) return { tone: 'info', text: t('signalLab.loading') }
-  if (refreshSummary.value) {
-    const { series, rows } = refreshSummary.value
-    return { tone: 'success', text: t('signalLab.refreshed', { series: n(series, 0), rows: n(rows, 0) }) }
-  }
-  return liquidity.value.score === null
-    ? { tone: 'warning', text: t('signalLab.noScore') }
-    : { tone: 'success', text: t('signalLab.scoreCoverage', { coverage: n(liquidity.value.coverage, 1) }) }
-})
 
 function miniChartPath(history: SignalLabPoint[]): string {
   const values = history.slice(-50).map(point => point.value)

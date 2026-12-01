@@ -47,13 +47,14 @@
           </a>
         </div>
       </section>
-      <p v-if="copyError" class="referral-copy-error" role="alert">{{ t('referrals.copyFailed') }}</p>
+      <AppFeedback :message="copyError?t('referrals.copyFailed'):''" />
       <span class="sr-only" role="status">{{ copied ? t('referrals.copied', { code: copied }) : '' }}</span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRightIcon, CheckIcon, ClipboardDocumentIcon } from '@heroicons/vue/24/outline'

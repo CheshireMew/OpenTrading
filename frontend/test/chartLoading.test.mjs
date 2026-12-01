@@ -2,6 +2,77 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { browserSession } from './helpers/browserSession.mjs'
 
+test('live candles retain right padding through saved layouts and multi-chart changes', {
+  timeout: 45_000, skip: !process.env.OPENTRADING_TEST_BROWSER,
+}, async t => {
+  const browser = await browserSession(), page = await browser.page(await browser.context())
+  t.after(async () => { await page.close(); await browser.close() })
+  const result = await page.evaluate(`
+    const { ref } = await import('/test/helpers/vuePage.ts');
+    const { chartApi } = await import('/src/modules/chartWorkspace/api.ts');
+    const { createWorkspaceChart } = await import('/src/modules/chartWorkspace/workspaceChart.ts');
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const { OpenTradingProvider, fromVela, timeframes } = await import('/src/modules/chartWorkspace/provider.ts');
+    await import('/src/style.css');
+    const catalog = [{ id:'binance:spot:BTCUSDT', symbol:'BTCUSDT', name:'BTC/USDT', exchange:'binance', market:'spot',
+      currency:'USDT', timezone:'Etc/UTC', session:'24x7', timeframes:['5m','15m'], metadata:{mintick:.01} }];
+    const feeds = new Map(), errors = [], feedKey = (symbol,timeframe) => fromVela(symbol)+':'+(timeframes[timeframe]??timeframe);
+    const candle = (time,step=300000) => ({time,closeTime:time+step,open:100,high:102,low:99,close:101,volume:20,closed:time+step<=Date.now()});
+    chartApi.symbols = async () => catalog;
+    chartApi.bars = async query => {
+      const step = query.timeframe === '15m' ? 900000 : 300000, end = Math.floor((query.end ?? Date.now()) / step) * step;
+      const first = query.start ?? end - (query.limit - 1) * step;
+      return {symbol:catalog[0],bars:Array.from({length:Math.min(query.limit,Math.floor((end-first)/step)+1)},(_,i)=>candle(first+i*step,step))};
+    };
+    OpenTradingProvider.prototype.subscribe = (symbol,timeframe,onBar) => {
+      const key = feedKey(symbol,timeframe);
+      if (!feeds.has(key)) feeds.set(key,new Set());
+      feeds.get(key).add(onBar);
+      return () => feeds.get(key).delete(onBar);
+    };
+    const host = document.createElement('div'); host.style.cssText='width:1200px;height:700px'; document.body.append(host);
+    const control = createWorkspaceChart({host:ref(host),theme:ref('dark'),dirty(){},log(){},refreshQuotes(){},onError:error=>errors.push(String(error))});
+    const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const native = cell => WorkspaceRenderer.forHost(cell.host);
+    const read = cell => { const r=native(cell),last=r.priceBars.at(-1),viewport=r.coords.getViewport(); return {
+      range:r.viewportRange(),spacing:viewport.barSpacing,offset:viewport.rightOffset,margin:r.coords.width-r.coords.timeToX(last.time)}; };
+    const stream = async (cell,count) => {
+      const last=native(cell).priceBars.at(-1).time,step=timeframes[cell.timeframe]==='15m'?900000:300000;
+      const callbacks=feeds.get(feedKey(cell.symbol,cell.timeframe));
+      if(!callbacks?.size)throw Error('Missing live subscription');
+      for(let i=1;i<=count;i++)for(const callback of callbacks)callback(candle(last+i*step,step));
+      await settle(); return read(cell);
+    };
+    try {
+      control.initialize(catalog); const workspace=control.workspace.value,first=workspace.active;
+      await first.chart.ready();await first.chart.historyComplete();await settle();
+      const initial=read(first),saved=control.snapshot();control.restore({state:saved});await settle();const restored=read(first);
+      const live=await stream(first,24);
+      await control.setLayout('2h');const second=workspace.cells()[1];await second.chart.ready();await second.chart.historyComplete();
+      workspace.setActiveCell(second.id);await control.setPeriod('15');await second.chart.historyComplete();await settle();
+      const dual=[await stream(first,12),await stream(second,12)];
+      await control.setLayout('4');await Promise.all(workspace.cells().map(cell=>cell.chart.ready()));await settle();
+      const multi=workspace.cells().map(read);
+      const cell=workspace.cells()[0],r=native(cell);r.restoreViewport(cell.chart.getVisibleRange());await settle();const legacy=read(cell);
+      const bars=r.priceBars;cell.chart.setVisibleRange({from:bars.at(-90).time,to:bars.at(-30).time});await settle();
+      const historical=read(cell),historyState=control.snapshot();control.restore({state:historyState});await settle();
+      const historicalRestored=read(cell);
+      return {initial,restored,live,dual,multi,legacy,historical,historicalRestored,errors};
+    } finally {control.dispose();host.remove()}
+  `)
+  assert.deepEqual(result.errors, [])
+  assert.deepEqual(result.restored.range, result.initial.range)
+  assert.equal(result.restored.spacing, result.initial.spacing)
+  for (const view of [result.initial,result.restored,result.live,...result.dual,...result.multi,result.legacy]) {
+    assert.ok(Math.abs(view.offset-6)<1e-6, JSON.stringify(view))
+    assert.ok(view.margin>=view.spacing*5.9, 'the complete newest candle must stay inside the plot with right padding')
+  }
+  assert.ok(result.live.range.to>result.restored.range.to, 'new candles advance the view after more bars than the initial padding')
+  assert.ok(result.historical.offset<0)
+  assert.deepEqual(result.historicalRestored.range,result.historical.range,'restoring a historical view must not jump to live candles')
+  assert.equal(result.historicalRestored.spacing,result.historical.spacing)
+})
+
 test('market switches and replay paint promptly while full history continues loading', {
   timeout: 60_000, skip: !process.env.OPENTRADING_TEST_BROWSER,
 }, async t => {

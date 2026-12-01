@@ -5,7 +5,7 @@
         <div><h1 class="app-title">{{ asset?.symbol || routeSymbol }}</h1></div>
         <div class="flex flex-wrap gap-2"><select :aria-label="t('assetResearch.timeframe')" v-model="timeframe" class="app-control"><option v-for="value in timeframes" :key="value" :value="value">{{ value }}</option></select><button type="button" class="app-button-secondary" :disabled="loading" @click="load">{{ t('assetResearch.refresh') }}</button><router-link v-if="compareTarget" :to="compareTarget" class="app-button-secondary">{{ t('assetResearch.openCompare') }}</router-link><AddToResearchButton v-if="asset" :symbol="asset.symbol" :asset-class="asset.assetClass" :display-name="asset.symbol" :source-context="researchSourceContext" @added="onResearchAdded" /></div>
       </section>
-      <div v-if="error" class="border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200" role="alert">{{ error }}</div>
+      <AppFeedback :message="error" />
       <div v-if="loading && !asset" class="app-panel p-10 text-center app-muted">{{ t('assetResearch.loading') }}</div>
       <template v-else-if="asset">
         <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
@@ -34,6 +34,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onActivated, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'; import { useDateTime } from '@/composables/useDateTime'

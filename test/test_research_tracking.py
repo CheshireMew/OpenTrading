@@ -207,6 +207,34 @@ class _AlertQuery:
         raise AssertionError("snapshot price should be used")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["fresh", "stale", "unavailable"])
+async def test_research_price_alert_fallback_never_triggers_from_an_invalid_quote(installed_database_runtime, status):
+    from app.contracts.dto.market_history import CurrentPriceResponse
+
+    class EmptySnapshot:
+        async def get_market_page_snapshot_data(self):
+            return {}
+
+    class QuoteQuery:
+        async def get_current_price(self, **_kwargs):
+            return CurrentPriceResponse(symbol="BTC/USDT", timeframe="1h", timestamp="2026-01-01T00:00:00Z",
+                                        current_price=110, status=status, source="fixture")
+
+    repository = ResearchRepository(installed_database_runtime)
+    service = ResearchService(repository)
+    alert = service.create_alert(ResearchAlertCreateCommand(symbol="BTC/USDT", name="Price",
+        metric="price", operator="gt", threshold=100, notificationChannels=["in_app"]))
+    runtime = ResearchAlertRuntime(research_repository=repository, market_query_service=QuoteQuery(),
+                                   binance_market_service=_AlertMarket(EmptySnapshot()))
+    result = await runtime.evaluate_once()
+    valid = status == "fresh"
+    assert result.evaluatedCount == int(valid)
+    assert result.triggeredCount == int(valid)
+    assert result.unavailableCount == int(not valid)
+    saved = repository.list_enabled_alerts()[0]
+    assert saved["id"] == alert.id
+    assert saved["last_value"] == (110 if valid else None)
 
 
 @pytest.mark.asyncio

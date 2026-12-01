@@ -429,18 +429,21 @@ if bar_index==5
 
 
 @pytest.mark.asyncio
-async def test_gap_inside_page_fails_without_results(tmp_path):
+@pytest.mark.parametrize("missing", [0, 5, 9])
+async def test_gap_inside_page_fails_without_results(tmp_path, missing):
     payload=worker_input()
     store=ChartWorkspaceStore(tmp_path)
     store.put('scripts','test',WorkspaceWrite(name='S',data={'source':payload['source']}))
     class Market:
         async def resolve(self,key):return ChartSymbol.model_validate(payload['symbol'])
         async def bars(self,*args,**kwargs):
-            return ChartBars(symbol=await self.resolve(''),timeframe='1m',bars=[ChartBar.model_validate(b) for i,b in enumerate(payload['bars']) if i!=5],source='fixture')
+            return ChartBars(symbol=await self.resolve(''),timeframe='1m',bars=[ChartBar.model_validate(b)
+                for i,b in enumerate(payload['bars']) if i != missing and b['time'] >= kwargs.get('start', 0)],source='fixture')
     runs=ChartPineRuns(store,Market())
     item=await runs.create(PineRunRequest.model_validate(payload['request']),'http://127.0.0.1:1')
     await runs.tasks[item.id]
-    assert runs.get(item.id).status=='failed' and '缺口' in runs.get(item.id).error
+    assert runs.get(item.id).status=='failed'
+    assert any(message in runs.get(item.id).error for message in ('缺口', '不完整'))
     assert not (runs.folder(item.id)/'result.json').exists()
     await runs.close()
 

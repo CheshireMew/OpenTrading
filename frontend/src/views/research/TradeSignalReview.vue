@@ -10,8 +10,8 @@
         </button>
       </section>
 
-      <div v-if="error" class="border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200" role="alert">{{ error }}</div>
-      <div v-if="feedback" class="border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200" role="status">{{ feedback }}</div>
+      <AppFeedback :message="error" />
+      <AppFeedback :message="feedback" kind="success" />
 
       <section class="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         <article v-for="card in statCards" :key="card.label" class="app-panel p-5">
@@ -104,6 +104,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { researchApi, type TradeSignalResponse, type TradeSignalStatsResponse } from '@/modules/research'

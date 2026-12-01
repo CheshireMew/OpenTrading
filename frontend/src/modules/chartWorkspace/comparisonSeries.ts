@@ -3,7 +3,7 @@ import { registerNativeIndicator } from '@luxalgo/vela/plugin'
 import type { DataControl, InputValue, NativeIndicatorContext, OHLCV, SeriesPoint, VisibleRange } from '@luxalgo/vela'
 import { chartApi } from './api'
 import { fromVela, timeframes, type OpenTradingProvider } from './provider'
-import { periodEnd } from './replayModel'
+import { periodEnd, periodStart } from './replayModel'
 
 export const COMPARISON_TYPE = 'opentrading-comparison'
 export const COMPARISON_COLORS = ['#3786ff', '#c47b10', '#9b6dff', '#168d82', '#e85d75', '#1395a5', '#af57cf', '#958000']
@@ -21,7 +21,11 @@ export function nextComparisonColor(colors: Iterable<string>) {
     if (!used.has(color)) return color
   }
 }
-export type ComparisonState = { status: 'loading' | 'ready' | 'empty' | 'error' | 'same'; error?: string; change?: number; price?: number }
+export const COMPARISON_MODES = ['percent', 'price', 'pane'] as const
+export type ComparisonMode = typeof COMPARISON_MODES[number]
+export const comparisonMode = (value: unknown): ComparisonMode => COMPARISON_MODES.includes(value as ComparisonMode) ? value as ComparisonMode : 'percent'
+export const comparisonModeLabel = (mode: ComparisonMode) => ({ percent: 'comparisonPercent', price: 'comparisonPriceScale', pane: 'comparisonPane' }[mode])
+export type ComparisonState = { status: 'loading' | 'ready' | 'empty' | 'error' | 'same'; error?: string; change?: number; price?: number; time?: number }
 type Runtime = { state: ShallowRef<Record<string, ComparisonState>>; paused: boolean; replayTime?: () => number | undefined; visibleRange?: () => VisibleRange | null; actions: Map<string, { refresh: () => void; activity: () => void }> }
 const runtimes = new WeakMap<DataControl, Runtime>()
 export function comparisonRuntime(data: DataControl): Runtime {
@@ -30,21 +34,37 @@ export function comparisonRuntime(data: DataControl): Runtime {
   return runtime
 }
 
-/** Align by timestamp, preserving missing candles rather than joining unrelated bars. */
-export function comparisonPoints(main: readonly OHLCV[], other: readonly OHLCV[], from?: number) {
-  const values = new Map(other.filter(bar => Number.isFinite(bar.close) && bar.close > 0).map(bar => [bar.time, bar.close]))
+export function comparisonBarEnd(bar: OHLCV, timeframe: string) {
+  return (bar as OHLCV & { closeTime?: number }).closeTime ??
+    bar.time + periodEnd(bar.time, timeframe) - periodStart(bar.time, timeframe)
+}
+
+/** Adopt observations into the containing chart candle, without filling missing sessions. */
+export function comparisonPoints(main: readonly OHLCV[], other: readonly OHLCV[], from?: number, timeframe = '1h', mode: ComparisonMode = 'percent', to = Infinity) {
+  const valid = other.filter(bar => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.close > 0)
+    .sort((left, right) => left.time - right.time)
+  const aligned: (OHLCV | undefined)[] = []
+  let cursor = 0
+  for (const bar of main) {
+    while (cursor < valid.length && valid[cursor]!.time < bar.time) cursor++
+    const end = comparisonBarEnd(bar, timeframe)
+    let value: OHLCV | undefined
+    while (cursor < valid.length && valid[cursor]!.time < end) value = valid[cursor++]
+    aligned.push(value)
+  }
   let anchor = 0
   while (anchor + 1 < main.length && main[anchor + 1]!.time <= (from ?? main[0]!.time)) anchor++
-  // An instrument may start later than the main chart. Rebase at their first
-  // common candle, and leave the preceding history blank.
+  // Each symbol starts at 0% at its own first visible observation. Its price
+  // transform must use the MAIN visible baseline, even if its session opens later.
   let shared = anchor
-  while (shared < main.length && (!values.has(main[shared]!.time) || main[shared]!.close <= 0)) shared++
-  const reference = main[shared], baseline = reference && values.get(reference.time)
-  const points: SeriesPoint[] = main.map(bar => ({ time: bar.time,
-    value: baseline && reference && values.has(bar.time) ? values.get(bar.time)! / baseline * reference.close : null }))
-  const last = [...main].reverse().find(bar => values.has(bar.time))
-  const price = last && values.get(last.time)
-  return { points, price, change: baseline && price ? (price / baseline - 1) * 100 : undefined }
+  while (shared < main.length && !aligned[shared]) shared++
+  const reference = main[anchor]?.close, baseline = aligned[shared]?.close
+  const points: SeriesPoint[] = main.map((bar, index) => ({ time: bar.time,
+    value: aligned[index] ? mode !== 'percent' ? aligned[index]!.close : baseline && reference && reference > 0
+      ? aligned[index]!.close / baseline * reference : null : null }))
+  const last = [...aligned].reverse().find(bar => bar !== undefined), price = last?.close
+  const visible = aligned.some((bar, index) => bar && index >= anchor && main[index]!.time <= to)
+  return { points, price, time: last?.time, visible, change: baseline && price ? (price / baseline - 1) * 100 : undefined }
 }
 
 registerNativeIndicator({
@@ -54,8 +74,9 @@ registerNativeIndicator({
     { key: 'symbol', title: 'Symbol', type: 'string', defval: '' },
     { key: 'name', title: 'Name', type: 'string', defval: '' },
     { key: 'color', title: 'Color', type: 'color', defval: COMPARISON_COLORS[0]! },
+    { key: 'mode', title: 'Display', type: 'string', defval: 'percent' },
   ],
-  defaultInputs: () => ({ symbol: '', name: '', color: COMPARISON_COLORS[0]! }),
+  defaultInputs: () => ({ symbol: '', name: '', color: COMPARISON_COLORS[0]!, mode: 'percent' }),
   create() {
     let ctx: NativeIndicatorContext | undefined, inputs: Record<string, InputValue> = {}
     let bars: OHLCV[] = [], viewport: VisibleRange | undefined, suspended = false, stopped = false
@@ -69,17 +90,22 @@ registerNativeIndicator({
     }
     const active = () => !!ctx && !stopped && !suspended && !comparisonRuntime(ctx.data).paused
     const replaying = () => /^replay\d*:/.test(ctx?.symbol ?? '')
+    const timeframe = () => timeframes[ctx!.timeframe] ?? ctx!.timeframe
+    const replayCutoff = () => comparisonRuntime(ctx!.data).replayTime?.() ??
+      Math.max(0, ...ctx!.bars().filter(bar => (bar as OHLCV & { closed?: boolean }).closed !== false).map(bar => comparisonBarEnd(bar, timeframe())))
     const cancel = () => { pending?.abort(); pending = undefined; unsubscribe?.(); unsubscribe = undefined }
     function paint() {
       if (!ctx || !active()) return
       if (fromVela(ctx.symbol) === inputs.symbol) { ctx.emit({ series: [] }); update({ status: 'same' }); return }
-      const from = comparisonRuntime(ctx.data).visibleRange?.()?.from ?? viewport?.from
-      const { points, price, change } = comparisonPoints(ctx.bars(), bars, from)
+      const range = comparisonRuntime(ctx.data).visibleRange?.() ?? viewport
+      const cutoff = replaying() ? replayCutoff() : Infinity
+      const known = replaying() ? bars.filter(bar => (bar as OHLCV & { closed?: boolean }).closed !== false && comparisonBarEnd(bar, timeframe()) <= cutoff) : bars
+      const { points, price, change, time, visible } = comparisonPoints(ctx.bars(), known, range?.from, timeframe(), comparisonMode(inputs.mode), range?.to)
       ctx.emit({ series: [{ id: 'comparison', title: String(inputs.name || inputs.symbol), paneId: 'price', kind: 'line',
         points, style: { color: String(inputs.color), width: 2, lineStyle: 'solid' },
         display: { legend: false, dataWindow: false } }] })
       const state = comparisonRuntime(ctx.data).state.value[ctx.id]
-      update({ ...state, status: state?.status === 'error' ? 'error' : pending ? 'loading' : price === undefined ? 'empty' : 'ready', price, change })
+      update({ ...state, status: state?.status === 'error' ? 'error' : pending ? 'loading' : !visible ? 'empty' : 'ready', price, change, time })
     }
     function subscribe() {
       if (!ctx || unsubscribe || !covered || !active() || !ctx.live || replaying() || fromVela(ctx.symbol) === inputs.symbol) return
@@ -103,25 +129,27 @@ registerNativeIndicator({
       if (fromVela(ctx.symbol) === inputs.symbol) {
         cancel(); ctx.emit({ series: [] }); update({ status: 'same' }); return
       }
-      const timeframe = timeframes[ctx.timeframe] ?? ctx.timeframe
-      const closeTime = (bar: OHLCV) => (bar as OHLCV & { closeTime?: number }).closeTime ?? periodEnd(bar.time, timeframe)
-      const clock = comparisonRuntime(ctx.data).replayTime?.()
-      const main = replaying() ? ctx.bars().filter(bar => (bar as OHLCV & { closed?: boolean }).closed !== false &&
-        (clock === undefined || closeTime(bar) <= clock)) : ctx.bars()
+      const tf = timeframe(), main = ctx.bars()
       const first = main[0], last = main[main.length - 1]
       if (!first || !last) return
-      if (covered && covered.from <= first.time && covered.to >= last.time) { paint(); subscribe(); return }
+      const upper = Math.min(comparisonBarEnd(last, tf), replaying() ? replayCutoff() : Infinity) - 1
+      if (upper < first.time) { paint(); return }
+      if (covered && covered.from <= first.time && covered.to >= upper) { paint(); subscribe(); return }
       const abort = pending = new AbortController()
-      const from = !covered || first.time < covered.from ? first.time : covered.to + 1
-      const to = covered && first.time < covered.from ? Math.min(last.time, covered.from - 1) : last.time
-      const end = replaying() ? (to === last.time ? closeTime(last) : covered!.from) : to
+      const older = covered && first.time < covered.from
+      // A replay can advance inside the same chart candle. Revisit the source
+      // window whose final close was not available at the preceding cutoff.
+      const overlap = replaying() && covered ? comparisonBarEnd(last, tf) - last.time : 0
+      const from = !covered || older ? first.time : Math.max(first.time, covered.to + 1 - overlap)
+      const to = older ? Math.min(upper, covered!.from - 1) : upper
+      const end = replaying() ? to + 1 : to
       const current = ctx
       update({ ...comparisonRuntime(ctx.data).state.value[ctx.id], status: 'loading', error: undefined })
       try {
         let start = from
         while (start <= to && !abort.signal.aborted) {
           const result = await (replaying() ? chartApi.replayBars : chartApi.bars)({
-            symbol: String(inputs.symbol), timeframe,
+            symbol: String(inputs.symbol), timeframe: tf,
             start, end, limit: 1000,
           }, abort.signal)
           if (abort.signal.aborted || !active() || ctx !== current) return

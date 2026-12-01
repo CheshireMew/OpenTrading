@@ -6,10 +6,10 @@ export function replayPriceAlertMatches(rule: ResearchAlertResponse, bar: ChartB
   const level = rule.threshold, previous = rule.lastValue, second = rule.secondaryThreshold
   // Directional crosses require a crossing demonstrated by the candle's
   // endpoints and extremes; OHLC cannot tell us the order of high and low.
-  const above = (previous != null && previous < level && bar.open >= level) ||
-    (bar.open < level && bar.high >= level) || (bar.low < level && bar.close >= level)
-  const below = (previous != null && previous > level && bar.open <= level) ||
-    (bar.open > level && bar.low <= level) || (bar.high > level && bar.close <= level)
+  const above = (previous != null && (previous < level && bar.open >= level || previous === level && bar.open > level)) ||
+    (bar.open <= level && bar.high > level) || (bar.open < level && bar.high === level) || (bar.low < level && bar.close >= level)
+  const below = (previous != null && (previous > level && bar.open <= level || previous === level && bar.open < level)) ||
+    (bar.open >= level && bar.low < level) || (bar.open > level && bar.low === level) || (bar.high > level && bar.close <= level)
   return {
     gt: bar.high > level, gte: bar.high >= level, lt: bar.low < level, lte: bar.low <= level,
     crosses: above || below, crosses_above: above, crosses_below: below,

@@ -12,7 +12,7 @@
           <button type="button" class="app-icon-button binance-refresh" :disabled="loading" :aria-label="t('binanceMarket.refresh')" :title="loading ? t('binanceMarket.refreshing') : t('binanceMarket.refresh')" @click="fetchData"><ArrowPathIcon :class="{ 'animate-spin': loading }" aria-hidden="true" /></button>
         </div>
       </header>
-      <div v-if="error" role="alert" class="app-inline-note text-rose-700 dark:text-rose-300">{{ error }} <button type="button" class="ml-3 underline" :disabled="loading" @click="fetchData">{{ t('common.retry') }}</button></div>
+      <AppFeedback :message="error" :action-label="t('common.retry')" :action-disabled="loading" @action="fetchData" />
       <div class="binance-overview-row">
         <AppTabs id="binance" v-model="activeView" :label="t('nav.binanceMarket')" :tabs="viewTabs" />
         <dl class="binance-summary">
@@ -313,6 +313,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import AppLayoutSwitch from "@/components/AppLayoutSwitch.vue"
 import { usePageLayout } from "@/composables/usePageLayout"
 defineOptions({ name: 'BinanceMarket' })

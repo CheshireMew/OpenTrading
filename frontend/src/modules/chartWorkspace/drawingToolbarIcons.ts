@@ -17,7 +17,6 @@ import IconEraser from '@tabler/icons-vue/icons/IconEraser'
 import IconMagnet from '@tabler/icons-vue/icons/IconMagnet'
 import IconPencil from '@tabler/icons-vue/icons/IconPencil'
 import IconCopy from '@tabler/icons-vue/icons/IconCopy'
-import IconChartCandle from '@tabler/icons-vue/icons/IconChartCandle'
 import IconChevronRight from '@tabler/icons-vue/icons/IconChevronRight'
 import IconChevronsLeft from '@tabler/icons-vue/icons/IconChevronsLeft'
 import IconChevronsRight from '@tabler/icons-vue/icons/IconChevronsRight'
@@ -30,11 +29,13 @@ const components: Record<string, Component> = {
   fibretracement: IconAdjustmentsHorizontal, datepricerange: IconDimensions,
   freehand: IconBrush, arrow: IconArrowUpRight, box: IconSquare, text: IconLetterT,
   ruler: IconRuler2, eraser: IconEraser, magnet: IconMagnet,
-  'pen-lock': IconPencil, 'pen-sync': IconCopy, 'style-candles': IconChartCandle,
+  'pen-lock': IconPencil, 'pen-sync': IconCopy,
   'chevron-right': IconChevronRight, 'chevrons-left': IconChevronsLeft, 'chevrons-right': IconChevronsRight,
 }
 
-const utilityIcons = ['cursor', 'ruler', 'eraser', 'magnet', 'pen-lock', 'pen-sync', 'style-candles', 'chevron-right', 'chevrons-left', 'chevrons-right']
+// Keep Vela's price-style icons: the topbar and menu share the same glyph,
+// and Vela updates the topbar when the active chart's style changes.
+const utilityIcons = ['cursor', 'ruler', 'eraser', 'magnet', 'pen-lock', 'pen-sync', 'chevron-right', 'chevrons-left', 'chevrons-right']
 const scope = '.vela-dtb, .vela-dtb-flyout, .vela-widget-style'
 const signature = (svg: Element) => `${svg.getAttribute('viewBox')}:${svg.innerHTML}`
 const strokeWidth = 1.25

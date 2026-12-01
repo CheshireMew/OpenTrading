@@ -1,4 +1,4 @@
-import type { ChartSymbol, ChartBars, ChartQuote, WorkspaceDocument, WorkspaceWrite, PineRun, PineRunRequest, PineRecords, PineCapabilities } from './generatedContracts'
+import type { ChartSymbol, ChartBars, ChartQuote, WorkspaceDocument, WorkspaceWrite, PineRun, PineRunRequest, PineRecords, PineCapabilities, PatternSearchJob, PatternSearchRequest } from './generatedContracts'
 import { ApiRequestError } from '@/api/request'
 import { createBrowserDocuments } from './browserDocuments'
 import { PUBLIC_SITE } from '@/app/publicSite'
@@ -53,6 +53,9 @@ const symbols = createSymbolRequests((symbol, wait) => {
 })
 
 export const chartApi = {
+  startPatternSearch: (body: PatternSearchRequest, signal?: AbortSignal) => request<PatternSearchJob>('/pattern-searches', { method: 'POST', body: JSON.stringify(body), signal }, 90_000),
+  patternSearch: (id: string) => request<PatternSearchJob>(`/pattern-searches/${encodeURIComponent(id)}`),
+  cancelPatternSearch: (id: string) => request<PatternSearchJob>(`/pattern-searches/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
   capabilities: () => request<PineCapabilities>('/capabilities'),
   searchSymbols: (query: string, signal?: AbortSignal) => request<ChartSymbol[]>(
     '/symbols/search?' + new URLSearchParams({ query }), { signal }, 90_000),

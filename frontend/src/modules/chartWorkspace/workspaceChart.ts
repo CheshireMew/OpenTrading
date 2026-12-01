@@ -11,6 +11,7 @@ import { cw, formatDate, formatNumber } from './locale'
 import { installDrawingToolbarIcons } from './drawingToolbarIcons'
 import { createWorkspaceReplay } from './workspaceReplay'
 import { createWorkspacePaper } from './workspacePaper'
+import { createPaperJournal } from './paperJournal'
 import { createWorkspaceCursor } from './workspaceCursor'
 import { registerWorkspaceIndicatorDefinitions } from './workspaceIndicatorDefinitions'
 import { registerMovingAverageDefinitions } from './movingAverages'
@@ -19,6 +20,7 @@ import { registerWorkspaceDrawingDefaults } from './drawingDefaults'
 import { installCellTimeframe } from './cellTimeframes'
 import { installChartHistory } from './chartHistory'
 import { createWorkspaceComparisons } from './workspaceComparisons'
+import { registerVolumeProfileDefinition, upgradeVolumeProfileInputs, volumeProfileRuntime } from './volumeProfile'
 
 const DIRECT_CHART_MOTION = { zoom: false, pan: false, autoscale: false } as const
 
@@ -44,7 +46,8 @@ export function createWorkspaceChart(deps: {
   const cursor = createWorkspaceCursor({ workspace, host: deps.host })
   const activeCell = ref('c1'), activeSymbolId = ref('binance:spot:BTCUSDT'), activeTimeframe = ref('60')
   const layout = ref('1'), historyDepth = ref(1000), snapshotRun = ref('')
-  const replay = createWorkspaceReplay({ workspace, symbols, settled:async()=>{await Promise.all([...engines].map(engine=>engine.settled()))} })
+  const journal = createPaperJournal()
+  const replay = createWorkspaceReplay({ workspace, symbols, journal, settled:async()=>{await Promise.all([...engines].map(engine=>engine.settled()))} })
   const comparisons = createWorkspaceComparisons({ workspace, symbols, replayTime: () => replay.active.value ? replay.actualTime() : undefined, dirty: deps.dirty, onError: deps.onError })
   const historyByCell = ref<Record<string, { loaded: number; state: string }>>({})
   const feedStatus = ref('connecting'), feedError = ref('')
@@ -62,8 +65,8 @@ export function createWorkspaceChart(deps: {
   const cellTimeframes = new Map<string, () => void>()
   const cellHistories = new Map<string, ReturnType<typeof installChartHistory>>()
   let provider: OpenTradingProvider | undefined, snapshotChart: Vela | undefined
-  const paper = createWorkspacePaper({ workspace, symbols, symbolId: activeSymbolId, timeframe: backendPeriod,
-    subscribe: (id, tf, onQuote) => provider!.subscribeQuotes(id, tf, onQuote) })
+  const paper = createWorkspacePaper({ workspace, symbols, journal, symbolId: activeSymbolId, timeframe: backendPeriod,
+    subscribe: (id, tf, onQuote) => provider!.subscribeQuotes(id, tf, onQuote), latestQuote: id => provider?.latestQuote(id) })
   let disposeDrawings: (() => void) | undefined, disposeLocale: (() => void) | undefined, disposeToolbarIcons: (() => void) | undefined
   let disposeIndicatorHelp: (() => void) | undefined
   let disposed = false, paused = false, marketEpoch = 0
@@ -100,11 +103,13 @@ export function createWorkspaceChart(deps: {
   function pause() {
     paused = true; clearInterval(catalogTimer); catalogTimer = undefined
     comparisons.setPaused(true)
+    setVolumeProfilePaused(true)
     cancelPreload(); provider?.setPaused(true)
   }
   function resume() {
     paused = false; provider?.setPaused(false)
     comparisons.setPaused(false)
+    setVolumeProfilePaused(false)
     for (const history of cellHistories.values()) history.refresh()
     startCatalogRefresh()
   }
@@ -143,12 +148,19 @@ export function createWorkspaceChart(deps: {
   function configureCells() {
     for (const cell of workspace.value?.cells() ?? []) {
       if (configuredCharts.has(cell.chart)) continue
+      const profile = volumeProfileRuntime(cell.chart.data)
+      profile.paused = paused
+      profile.replayTime = replay.actualTime
+      profile.visibleRange = () => cell.chart.getVisibleRange()
+      profile.onError = deps.onError
+      upgradeVolumeProfileInputs(cell.chart)
       cellTimeframes.set(cell.id, installCellTimeframe(cell, {
         symbols,
         select: async timeframe => { workspace.value?.setActiveCell(cell.id); await setPeriod(timeframe) },
         onError: deps.onError,
       }))
       bindWorkspaceRenderer(cell.chart, cell.host)
+      WorkspaceRenderer.forHost(cell.host)?.onPriceScaleChange(deps.dirty)
       WorkspaceRenderer.forHost(cell.host)?.bindIndicatorInteraction({
         activate: () => workspace.value?.setActiveCell(cell.id),
         enabled: () => !cell.chart.drawings.getTool() && !cell.chart.drawings.getMode() &&
@@ -165,7 +177,8 @@ export function createWorkspaceChart(deps: {
       configuredCharts.add(cell.chart)
       separateVolumePane(cell.chart)
       // Volume may mount after the initial market load or be restored from a layout.
-      cell.chart.on('indicator:added', () => separateVolumePane(cell.chart))
+      cell.chart.on('indicator:added', () => { separateVolumePane(cell.chart); upgradeVolumeProfileInputs(cell.chart) })
+      cell.chart.on('indicator:inputs', () => upgradeVolumeProfileInputs(cell.chart))
       // Indicator changes are immediate; the workspace's state event is delayed.
       // Capture them now so autosave cannot restore an already closed study.
       for (const event of ['indicator:added', 'indicator:removed', 'indicator:visibility', 'indicator:moved', 'indicator:inputs'] as const) {
@@ -186,6 +199,13 @@ export function createWorkspaceChart(deps: {
       })
       const offViewport = WorkspaceRenderer.forHost(cell.host)?.onHistoryViewport(history.refresh)
       cellHistories.set(cell.id, { refresh: history.refresh, dispose: () => { offViewport?.(); history.dispose() } })
+    }
+  }
+  function setVolumeProfilePaused(value: boolean) {
+    for (const cell of workspace.value?.cells() ?? []) {
+      const runtime = volumeProfileRuntime(cell.chart.data)
+      runtime.paused = value
+      for (const activity of runtime.actions) activity()
     }
   }
   function applyChartTheme(preserveAppearance = false) {
@@ -272,8 +292,7 @@ export function createWorkspaceChart(deps: {
       // Older layouts saved the former linked-zoom default automatically.
       // Migrate it once; subsequent explicit sync choices are kept in snapshots.
       if (viewportSyncVersion !== 1) state.sync = { ...state.sync, viewport: false }
-      // These views now live in the app sidebar. An older layout must not open
-      // the library's separate dock alongside it.
+      // Retired object/data panels must not reopen from an older layout.
       if (state.panels) state.panels = { ...state.panels,
         open: ['objects', 'dataWindow'].includes(state.panels.open) ? undefined : state.panels.open,
         pinned: state.panels.pinned?.filter((id: string) => id !== 'objects' && id !== 'dataWindow'),
@@ -318,6 +337,7 @@ export function createWorkspaceChart(deps: {
     // Vela registers its built-ins when the first chart is constructed.
     registerWorkspaceIndicatorDefinitions()
     registerMovingAverageDefinitions()
+    registerVolumeProfileDefinition()
     registerWorkspaceDrawingDefaults()
     workspace.value = chart
     if (initial.close_only) chart.context().setPriceStyle('line')
@@ -346,6 +366,7 @@ export function createWorkspaceChart(deps: {
     chart.on('script:run', event => { if (event.first) for (const warning of event.warnings) deps.log(String(warning.message)) })
     projectActive()
     startCatalogRefresh()
+    void paper.initialize()
   }
   const stopTheme = watch(deps.theme, () => applyChartTheme())
   function dispose() {
@@ -353,6 +374,7 @@ export function createWorkspaceChart(deps: {
     cursor.dispose()
     replay.dispose()
     paper.dispose()
+    journal.dispose()
     disposed = true
     marketEpoch++
     stopTheme()
@@ -371,5 +393,5 @@ export function createWorkspaceChart(deps: {
   }
   return { workspace, symbols, activeCell, activeSymbolId, activeTimeframe, activeSymbol, backendPeriod,
     layout, historyDepth, historyText, feedText, feedError, sync, snapshotRun,
-    replay, paper, cursor, comparisons, initializationFailed, selectSymbol, setPeriod, preloadPeriod, preloadSymbol, setLayout, setSync, returnLive, locateTrade, snapshot, restore, initialize, pause, resume, refreshCatalog, registerSymbols, dispose }
+    replay, paper, journal, cursor, comparisons, initializationFailed, selectSymbol, setPeriod, preloadPeriod, preloadSymbol, setLayout, setSync, returnLive, locateTrade, snapshot, restore, initialize, pause, resume, refreshCatalog, registerSymbols, dispose }
 }

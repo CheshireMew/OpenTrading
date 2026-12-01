@@ -155,6 +155,32 @@ def test_chart_crossing_and_repeat_cooldown():
     assert should_trigger(rule, 90, now + timedelta(seconds=60))
 
 
+@pytest.mark.parametrize("operator,price,expected", [
+    ("crosses", 101, True), ("crosses", 99, True), ("crosses", 100, False),
+    ("crosses_above", 101, True), ("crosses_above", 99, False),
+    ("crosses_below", 99, True), ("crosses_below", 101, False),
+])
+def test_chart_alert_armed_exactly_on_the_line(operator, price, expected):
+    rule = {"operator": operator, "threshold": 100, "last_value": 100, "cooldown_minutes": 1}
+    assert should_trigger(rule, price, utc_now_naive()) is expected
+
+
+@pytest.mark.asyncio
+async def test_refresh_snapshot_cannot_skip_a_crossing_back_to_its_cached_price(installed_database_runtime):
+    repository = ResearchRepository(installed_database_runtime)
+    service = ResearchService(repository)
+    alert = create_alert(service, cooldownMinutes=0,
+                         configuration={"chartSymbolId": "binance:usdm:BTCUSDT", "initialPrice": 90, "once": False})
+    runtime = ChartPriceAlertRuntime(repository.alerts, None)
+    runtime.rules = {row["id"]: row for row in repository.list_enabled_alerts()}
+    # A refresh read began before the upward tick committed. Its cached price is
+    # 90 while persistence already holds 105; returning to 90 is a real crossing.
+    repository.record_alert_evaluation(alert.id, value=105, evaluated_at=utc_now_naive(), expected_version=1)
+    await runtime.evaluate_price("binance:usdm:BTCUSDT", 90)
+    events = service.list_events(kind="alert_triggered", unacknowledged_only=True, since=None, limit=10).items
+    assert len(events) == 2
+
+
 @pytest.mark.parametrize("price", [float("nan"), float("inf"), 0, -1])
 def test_chart_alert_rejects_invalid_prices(price):
     with pytest.raises(ValueError):

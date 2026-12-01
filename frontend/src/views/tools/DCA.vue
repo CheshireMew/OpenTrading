@@ -4,9 +4,7 @@
       <div ref="overview" class="dca-overview">
       <header class="app-workspace-header"><h1 class="app-title">{{ $t('nav.dca') }}</h1></header>
       <span v-if="initializing" role="status" class="sr-only">{{ $t('ui.initializing') }}</span>
-      <div v-if="initializationError" class="app-inline-note flex flex-wrap items-center justify-between gap-3" role="alert">
-        <span>{{ initializationError }}</span><button type="button" class="app-button-secondary" :disabled="initializing" @click="initialize">{{ $t('common.retry') }}</button>
-      </div>
+      <AppFeedback :message="initializationError" :action-label="$t('common.retry')" :action-disabled="initializing" @action="initialize" />
       <section class="dca-market-context app-panel">
         <div class="dca-market-strip">
           <h2 class="app-section-title">{{ $t('dca.market') }}</h2>
@@ -17,7 +15,7 @@
           </dl>
           <div class="dca-market-actions"><time v-if="marketData.updatedAt" class="app-muted">{{ $t('dca.marketUpdated', { time: formatDateTime(marketData.updatedAt) }) }}</time><button type="button" class="app-icon-button" :disabled="!ready || marketData.loading" :aria-label="$t('dca.refreshMarket')" :title="marketData.loading ? $t('dca.marketLoading') : $t('dca.refreshMarket')" @click="fetchMarketIndicators"><ArrowPathIcon :class="{ 'animate-spin': marketData.loading }" aria-hidden="true" /></button></div>
         </div>
-        <div v-if="marketData.error" role="alert" class="app-inline-note mt-2 text-amber-800 dark:text-amber-200">{{ marketData.error }}</div>
+        <AppFeedback :message="marketData.error" kind="warning" />
       </section>
       </div>
       <div class="dca-workspace" :class="{ 'dca-results-expanded': resultsExpanded }">
@@ -32,12 +30,12 @@
               <label v-if="config.strategy && config.strategy !== 'standard' && config.strategy !== 'value_averaging'"><span class="label">{{ $t('dca.strength') }}</span><input id="dca-strength" v-model.number="config.strategy_params.multiplier" type="number" min="0" step="0.1" class="app-control w-full" /></label>
             </div>
             <div class="dca-execution-settings"><label><span class="label">{{ $t('dca.investTime') }}</span><select id="dca-investment-time" v-model="config.investment_time" class="app-control w-full"><option v-for="time in ['00:00','02:00','04:00','06:00','08:00','10:00','12:00','14:00','16:00','18:00','20:00','22:00','23:00']" :key="time" :value="time">{{ time }}</option></select></label><label><span class="label">{{ $t('dca.timezone') }}</span><AppTimezoneSelect id="dca-timezone" :aria-label="$t('dca.timezone')" /></label></div>
-            <div v-if="errorMessage" role="alert" class="app-inline-note mt-4 text-rose-700 dark:text-rose-300">{{ errorMessage }}</div>
+            <AppFeedback :message="errorMessage" />
             <button type="submit" :disabled="loading || !canRunSimulation" class="app-button-primary dca-submit w-full"><ArrowPathIcon v-if="loading" class="h-4 w-4 animate-spin" aria-hidden="true" />{{ loading ? $t('dca.calculating') : $t('dca.calculate') }}</button>
           </form>
         </aside>
         <section class="dca-results min-w-0" :aria-label="$t('dca.asset')" :aria-busy="loading">
-          <div v-if="result?.data_quality === 'synthetic_and_exchange_proxy'" role="note" class="app-inline-note text-amber-800 dark:text-amber-200">{{ $t('dca.syntheticHistoryWarning') }}</div>
+          <AppFeedback :message="result?.data_quality==='synthetic_and_exchange_proxy'?$t('dca.syntheticHistoryWarning'):''" kind="warning" />
           <template v-if="result">
             <div ref="resultHeader" class="dca-result-header">
             <div v-if="resultContext" class="dca-result-context">
@@ -57,7 +55,7 @@
           </template>
           <div v-else-if="loading" class="app-panel"><AppLoadingState :label="$t('dca.calculating')" :rows="6" /></div>
           <div v-else class="dca-empty">
-            <AppEmptyState :title="$t('dca.emptyResultTitle')" :description="$t('ui.dcaEmptyHint')" :icon="PresentationChartLineIcon" /></div>
+            <AppEmptyState :title="$t('dca.emptyResultTitle')"  :icon="PresentationChartLineIcon" /></div>
         </section>
       </div>
     </div>
@@ -65,6 +63,7 @@
 </template>
 
 <script setup>
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"
 import { useDateTime } from '@/composables/useDateTime'

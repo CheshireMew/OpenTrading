@@ -10,7 +10,9 @@ SOURCE_TIMEFRAMES = ("1d", "4h", "1h", "30m", "15m", "5m", "1m")
 
 def synthesis_sources(symbol: str, timeframe: str) -> list[str]:
     # Session markets and provider-specific boundaries need their own calendars.
-    if not re.fullmatch(r"[A-Z0-9_.-]+/[A-Z0-9_.-]+", symbol):
+    pair = re.fullmatch(r"(?:(?:binance|binanceusdm|okx):)?[A-Z0-9_.-]+/[A-Z0-9_.-]+", symbol)
+    qualified = re.fullmatch(r"(?:binance:(?:spot|usdm)|okx:spot):[A-Z0-9_.-]+", symbol)
+    if not pair and not qualified:
         return []
     if timeframe not in (*SOURCE_TIMEFRAMES, "1w", "1M"):
         return []

@@ -61,7 +61,7 @@ const prepare = `
     history:[{timestamp:'2026-11-28',value:39},{timestamp:'2026-11-29',value:40}],unit:'',description:''};
   stub(market.marketInsightApi,'getIndicators',[indicator]);
   const history={symbol:'BTC/USDT',timeframe:'1d',items:bars.map(row=>({timestamp:row.time,open:row.open,high:row.high,low:row.low,close:row.close,volume:row.volume}))};
-  stub(market.marketHistoryApi,'getPriceHistory',history);stub(market.marketHistoryApi,'getCurrentPrice',{symbol:'BTC/USDT',timeframe:'1d',current_price:123,timestamp:new Date().toISOString()});
+  stub(market.marketHistoryApi,'getPriceHistory',history);stub(market.marketHistoryApi,'getCurrentPrice',{symbol:'BTC/USDT',timeframe:'1d',current_price:123,status:'fresh',timestamp:new Date().toISOString()});
   stub(market.marketHistoryApi,'getBitcoinHalving',{block_height:970000,block_timestamp:Date.now(),next_halving_height:1050000,estimated_at:Date.now(),confirmed_halvings_after_2024:[]});
   stub(market.marketHistoryApi,'getCurrentPriceBatch',{timeframe:'1d',items:[]});
   stub(market.binanceMarketApi,'getBinanceMarketPage',{monitor:{items:[],updated_at:Date.now(),summary:{monitored_count:0,natural_count:0,momentum_count:0,focus_count:0}},
@@ -201,6 +201,99 @@ test('cached pages keep visible content and edited selections while refreshing o
     `)
     assert.equal(halving.after,halving.before,JSON.stringify(halving))
     assert.deepEqual(halving.errors,[])
+  } finally {await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('workspace retains EMA 60 through page navigation, autosave and a fresh app mount', options, async () => {
+  session ??= await browserSession({publicSite:false})
+  installResponses()
+  const page=await session.page(await session.context())
+  try {
+    await page.viewport(1440,900)
+    await page.evaluate(prepare)
+    const edited=await page.evaluate(`
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const originalBars=chartApi.bars,documents=chartApi.documents,save=chartApi.save;
+      window.savedLayouts=new Map();
+      chartApi.bars=async query=>{const response=await originalBars(query),step=3600000,end=Math.floor(Date.now()/step)*step;
+        return {...response,bars:Array.from({length:300},(_,i)=>({time:end-(300-i)*step,closeTime:end-(299-i)*step,open:100+i*.2,high:105+i*.2,low:95+i*.2,close:102+i*.2,volume:10,closed:true}))}};
+      chartApi.documents=async kind=>kind==='layouts'?[...savedLayouts.values()]:documents(kind);
+      chartApi.save=async(kind,id,body)=>{const value=await save(kind,id,body);if(kind==='layouts')savedLayouts.set(id,structuredClone(value));return value};
+      await visit('/');await wait(()=>document.querySelector('.cw-symbol')&&!document.querySelector('.cw-loading'));
+      window.chartState=()=>document.querySelector('.chart-workspace').__vueParentComponent.setupState;
+      const state=chartState();await state.chart.setLayout('2h');await settle();
+      const workspace=state.workspace;await Promise.all(workspace.cells().map(c=>c.chart.ready()));
+      workspace.cells()[0].chart.addNativeIndicator('ema').setInputs({length:10});
+      workspace.setActiveCell(workspace.cells()[1].id);workspace.context().addNativeIndicator('ema');await settle();
+      const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+      window.openEma=async()=>{const cell=chartState().workspace.active,handle=cell.chart.indicators().find(h=>h.nativeType==='ema');
+        const end=performance.now()+5000;while(true){WorkspaceRenderer.forHost(cell.host).openIndicatorSettings(handle.id);await settle();if(document.querySelector('.cw-ma-settings'))return;if(performance.now()>end)throw Error('EMA settings did not open');await new Promise(resolve=>setTimeout(resolve,20))}};
+      await openEma();document.querySelector('.cw-ma-add').click();await settle();document.querySelectorAll('.vela-ind-dialog .vela-dialog-footer button')[2].click();await settle();
+      window.emaInputs=structuredClone(workspace.active.chart.indicators().find(h=>h.nativeType==='ema').inputValues());
+      await state.layoutsController.saveNow();
+      return {lengths:[emaInputs.length,...JSON.parse(emaInputs.additionalLines).map(line=>line.length)],saved:savedLayouts.size,errors};
+    `)
+    assert.deepEqual(edited.lengths,[20,60]);assert.equal(edited.saved,1);assert.deepEqual(edited.errors,[])
+    const returned=await page.evaluate(`
+      const original=chartState().workspace;
+      await visit('/referrals');await visit('/');await settle();await openEma();
+      const lengths=[...document.querySelectorAll('.cw-ma-row:not(.cw-ma-head) input[data-field=length]')].map(input=>Number(input.value));
+      document.querySelectorAll('.vela-ind-dialog .vela-dialog-footer button')[1].click();await settle();
+      await chartState().layoutsController.saveNow();
+      return {same:chartState().workspace===original,lengths,retained:JSON.stringify(chartState().workspace.active.chart.indicators().find(h=>h.nativeType==='ema').inputValues())===JSON.stringify(emaInputs),errors};
+    `)
+    assert.equal(returned.same,true);assert.deepEqual(returned.lengths,[20,60]);assert.equal(returned.retained,true);assert.deepEqual(returned.errors,[])
+    const reloaded=await page.evaluate(`
+      app.unmount();
+      const {createApp,createPinia}=await import('/test/helpers/vuePage.ts'),i18n=(await import('/src/i18n/index.ts')).default;
+      window.app=createApp((await import('/src/App.vue')).default).use(i18n).use(createPinia()).use(router);
+      app.config.errorHandler=error=>errors.push(String(error));app.mount('#app');
+      await wait(()=>document.querySelector('.cw-symbol')&&!document.querySelector('.cw-loading'));
+      await openEma();const lengths=[...document.querySelectorAll('.cw-ma-row:not(.cw-ma-head) input[data-field=length]')].map(input=>Number(input.value));
+      document.querySelectorAll('.vela-ind-dialog .vela-dialog-footer button')[1].click();await settle();
+      const cell=chartState().workspace.active,h=cell.chart.indicators().find(h=>h.nativeType==='ema');
+      const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+      return {lengths,retained:JSON.stringify(h.inputValues())===JSON.stringify(emaInputs),painted:WorkspaceRenderer.forHost(cell.host).readFeature('opentrading.indicatorPicking').geometry(h.id).length,errors};
+    `)
+    assert.deepEqual(reloaded.lengths,[20,60]);assert.equal(reloaded.retained,true);assert.equal(reloaded.painted,2);assert.deepEqual(reloaded.errors,[])
+  } finally {await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('paper orders fill at the fresh chart price across candle periods and retain their protection', options, async () => {
+  session ??= await browserSession({publicSite:false})
+  installResponses()
+  const page=await session.page(await session.context())
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare)
+    const pending=await page.evaluate(`
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      for(const info of infos)info.timeframes.push('1m','5m');
+      chartApi.quotes=async ids=>ids.map(id=>({id,price:60750,updated_at:Date.now()-1000}));
+      chartApi.bars=async q=>{const size=({'1m':60000,'5m':300000,'1h':3600000}[q.timeframe]??86400000),end=Math.floor(Date.now()/size)*size;
+        return {symbol:infos.find(i=>i.id===q.symbol),timeframe:q.timeframe,source:'test',bars:Array.from({length:200},(_,i)=>({time:end-(199-i)*size,closeTime:end-(198-i)*size,open:60750,high:60800,low:60700,close:60750,volume:10,closed:i<199}))}};
+      await visit('/');await wait(()=>document.querySelector('.cw-symbol')&&!document.querySelector('.cw-loading'));
+      window.state=document.querySelector('.chart-workspace').__vueParentComponent.setupState;
+      await state.chart.setPeriod('5');await wait(()=>state.workspace.active.chart.market.timeframe==='5');
+      await wait(()=>sockets.some(socket=>socket.subscriptions.has('binance:spot:BTCUSDT:5m')));
+      const placed=await state.chart.paper.place(-1,'limit',60756.7);
+      state.chart.paper.account.addExit(61007.72,Date.now());state.chart.paper.account.addExit(60274.65,Date.now());await settle();
+      return {placed,pending:!!state.chart.paper.account.pending,label:document.querySelector('.cw-replay-order .cw-replay-pnl')?.textContent,errors};
+    `)
+    assert.equal(pending.placed,true);assert.equal(pending.pending,true);assert.match(pending.label,/待成交/);assert.deepEqual(pending.errors,[])
+    const filled=await page.evaluate(`
+      const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+      const cell=state.workspace.active,renderer=WorkspaceRenderer.forHost(cell.host),last=renderer.priceBars.at(-1);
+      const socket=sockets.find(socket=>socket.subscriptions.has('binance:spot:BTCUSDT:5m')),subscription=socket.subscriptions.get('binance:spot:BTCUSDT:5m');
+      socket.onmessage({data:JSON.stringify({...subscription,type:'bar',sequence:1,live:true,observed_at:Date.now(),bar:{...last,close:60772.66}})});
+      await wait(()=>!!state.chart.paper.account.position);await settle();await state.chart.journal.flush();
+      const record=state.chart.journal.records.value.find(record=>record.state==='open');
+      return {chart:renderer.latestPrice,entry:state.chart.paper.account.position.price,pending:!!state.chart.paper.account.pending,
+        exits:state.chart.paper.account.position.exits.length,label:document.querySelector('.cw-replay-order .cw-replay-pnl')?.textContent,
+        savedEntry:record?.position.price,requested:record?.placed.price,errors};
+    `)
+    assert.equal(filled.chart,60772.66);assert.equal(filled.entry,60772.66);assert.equal(filled.pending,false)
+    assert.equal(filled.exits,2);assert.doesNotMatch(filled.label,/待成交/)
+    assert.equal(filled.savedEntry,60772.66);assert.equal(filled.requested,60756.7);assert.deepEqual(filled.errors,[])
   } finally {await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
 })
 

@@ -5,7 +5,7 @@
 // imports are linked only while compiling or scanning their metadata.
 import { PineTS, Indicator } from 'pinets'
 import { codeOnly, linkPine } from './pineCompatibility.mjs'
-export const PINE_ADAPTER_VERSION='opentrading-3'
+export const PINE_ADAPTER_VERSION='opentrading-4'
 let primaryIdentity='',primaryBars=new Map()
 let symbolCatalog=[]
 let replayTime
@@ -27,6 +27,20 @@ export function installPineRuntimeCompat(){
   const prepare=Indicator.prototype.prepare,restore=PineTS.prototype._restoreVarState,initialize=PineTS.prototype._initializeContext
   if(typeof restore!=='function')throw new Error('Pine 引擎回滚接口改变，需要重新验证兼容层')
   const preparedObjects=new WeakSet(),keysByContext=new WeakMap(),states=new WeakMap()
+  const load=PineTS.prototype.loadMarketData,ready=PineTS.prototype.ready,loadErrors=new WeakMap()
+  if(typeof load!=='function'||typeof ready!=='function')throw new Error('Pine 引擎行情加载接口改变，需要重新验证兼容层')
+  // Upstream's constructor never rejects its readiness promise on a failed
+  // provider fetch. Settle initialization, then surface the original failure
+  // through ready() before either the primary or a secondary context executes.
+  PineTS.prototype.loadMarketData=async function(...args){
+    try{return await load.apply(this,args)}
+    catch(error){loadErrors.set(this,error);return []}
+  }
+  PineTS.prototype.ready=async function(...args){
+    const value=await ready.apply(this,args)
+    if(loadErrors.has(this))throw loadErrors.get(this)
+    return value
+  }
   for(const method of ['getInputsMeta','getPropsMeta','getDeclarationType']){
     const read=Indicator.prototype[method]
     Indicator.prototype[method]=function(...args){

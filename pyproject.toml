@@ -30,6 +30,8 @@ dependencies = [
   "uvicorn>=0.20.0",
   "websockets>=15.0.0",
   "yfinance>=0.2.0",
+  "dtaidistance==2.5.1",
+  "numpy==2.5.2",
 ]
 
 [dependency-groups]

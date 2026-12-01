@@ -1,7 +1,7 @@
 // Shared by the local Node runtime and the public website's browser worker.
 import { PineTS, Indicator } from 'pinets'
 import { checkPine, PINE_ENGINE_VERSION } from './pineCompatibility.mjs'
-import { installPineRuntimeCompat, PINE_ADAPTER_VERSION } from './pineRuntimeCompat.mjs'
+import { installPineRuntimeCompat, setPineSymbolCatalog, PINE_ADAPTER_VERSION } from './pineRuntimeCompat.mjs'
 installPineRuntimeCompat()
 
 export async function runPineComputation(input, { write = () => {}, hash, runtimeVersion = 'browser', reportOnly = true }) {
@@ -24,6 +24,9 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
   const allSeries = input.series ?? {}
   const primaryKey = `${input.request.symbol}|${input.request.timeframe}`
   allSeries[primaryKey] = {symbol:input.symbol, bars:input.bars}
+  const syncSymbols = () => setPineSymbolCatalog(Object.values(allSeries).map(item => item.symbol))
+  syncSymbols()
+  const pineTicker = `${input.symbol.exchange.toUpperCase()}:${input.symbol.symbol}${input.symbol.market === 'usdm' ? '.P' : ''}`
   const mapping = {'1':'1m','5':'5m','15':'15m','30':'30m','60':'1h','240':'4h','D':'1d','1D':'1d','W':'1w','1W':'1w','M':'1M','1M':'1M'}
   const boundary=(time,tf)=>{
     if(tf==='1M'){const date=new Date(time);date.setUTCMonth(date.getUTCMonth()+1,1);date.setUTCHours(0,0,0,0);return date.getTime()}
@@ -33,7 +36,7 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
   }
   let catalog
   const resolve = async ticker => {
-    if (ticker.replace(/^(?:opentrading|heimdall):/i,'') === input.request.symbol || ticker === input.symbol.symbol) return input.request.symbol
+    if (ticker.replace(/^(?:opentrading|heimdall):/i,'') === input.request.symbol || ticker === input.symbol.symbol || ticker === pineTicker) return input.request.symbol
     if(input.frozen){
       const plain=ticker.replace(/^(?:opentrading|heimdall):/i,'')
       const candidates=Object.values(allSeries).map(item=>item.symbol)
@@ -76,11 +79,12 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
       }
       if (!bars.length) throw new Error(`没有 ${key} 的历史数据`)
       if(info.market!=='index'){
-        if(bars[0].time>boundary(input.request.start,tf))throw new Error(`${key} 开始区间数据不完整`)
+        if(bars[0].time>=boundary(input.request.start,tf))throw new Error(`${key} 开始区间数据不完整`)
         if(boundary(bars.at(-1).closeTime,tf)<=input.request.end)throw new Error(`${key} 结束区间数据不完整`)
         if(bars.some(b=>b.low>Math.min(b.open,b.close)||Math.max(b.open,b.close)>b.high||b.volume<0))throw new Error(`${key} OHLCV 数据无效`)
       }
       allSeries[key] = {symbol:info,bars}
+      syncSymbols()
       write('series.json',allSeries)
     }
     return allSeries[key]
@@ -100,7 +104,7 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
         timezone:info.timezone,session:info.session,type:info.market === 'usdm' ? 'futures':'crypto',description:info.name}
     }
   }
-  const pine = new PineTS(provider,input.request.symbol,input.request.timeframe,input.bars.length,input.request.start,input.request.end)
+  const pine = new PineTS(provider,pineTicker,input.request.timeframe,input.bars.length,input.request.start,input.request.end)
   pine.setMaxLoops(500000)
   const orders = new Set(), equity = [], observed = new WeakSet(),cancelled=new WeakSet()
   const remember = context => {if(!reportOnly&&context.strategy)for(const order of context.strategy.pending_orders)orders.add(order)}

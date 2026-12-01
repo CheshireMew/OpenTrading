@@ -26,6 +26,7 @@ import IconEye from '@tabler/icons-vue/icons/IconEye'
 
 const icons: Record<string, Component> = {
   'reset-view': IconRestore,
+  'reset-price-scale': IconRestore,
   'remove-drawings': IconEraser,
   'remove-indicators': IconChartBarOff,
   auto: IconArrowsMaximize,
@@ -37,6 +38,7 @@ const icons: Record<string, Component> = {
   labels: IconTag,
   levels: IconMinus,
   'toggle:axisLabels': IconRuler2,
+  'toggle:scalePriceOnly': IconChartCandle,
   'toggle:priceLabel': IconTag,
   'toggle:countdown': IconClock,
   'toggle:currentPriceLine': IconMinus,

@@ -1,8 +1,8 @@
 <template>
   <div class="app-page"><div class="app-page-inner-wide">
     <header class="app-workspace-header"><div><h1 class="app-title">{{ t('dataHealth.title') }}</h1><p class="app-muted">{{ health ? dateTime(health.checkedAt) : '\u00a0' }}</p></div><div class="flex flex-wrap gap-2"><button type="button" class="app-button-secondary" :disabled="loading || repairing" @click="load">{{ loading ? t('dataHealth.loading') : t('dataHealth.refresh') }}</button><button type="button" class="app-button-secondary" :disabled="repairing" @click="repair('verify_database')">{{ t('dataHealth.verifyDb') }}</button></div></header>
-    <div v-if="error" role="alert" class="app-inline-note text-rose-700 dark:text-rose-300">{{ error }}<button type="button" class="ml-3 underline" :disabled="loading" @click="load">{{ t('common.retry') }}</button></div>
-    <div v-if="feedback" role="status" class="app-inline-note">{{ feedback }}</div>
+    <AppFeedback :message="error" :action-label="t('common.retry')" :action-disabled="loading" @action="load" />
+    <AppFeedback :message="feedback" kind="success" />
     <section v-if="lastRepair?.coverage && !lastRepair.coverage.complete" class="app-inline-note" aria-live="polite">
       <h2 class="font-semibold">{{ t('dataHealth.remainingGaps') }}</h2>
       <ul v-if="repairGaps.length" class="mt-2 space-y-1"><li v-for="gap in repairGaps.slice(0, visibleGaps)" :key="gap">{{ gap }}</li></ul>
@@ -10,11 +10,11 @@
       <button v-if="visibleGaps < repairGaps.length" type="button" class="mt-3 underline" @click="visibleGaps += 20">{{ t('dataHealth.moreGaps', { count: repairGaps.length - visibleGaps }) }}</button>
     </section>
     <dl class="app-metric-strip" :aria-busy="loading"><div><dt>{{ t('dataHealth.overall') }}</dt><dd :class="health ? statusTone(health.status) : 'app-muted'">{{ health ? statusLabel(health.status) : '—' }}</dd></div><div><dt>{{ t('ui.needsAttention') }}</dt><dd><a href="#health-attention" class="health-summary-link">{{ health ? affectedSources.length : '—' }}</a></dd></div><div><dt>{{ t('dataHealth.sources') }}</dt><dd>{{ health ? health.sources?.length || 0 : '—' }}</dd></div><div><dt>{{ t('dataHealth.revision') }}</dt><dd>{{ health?.databaseRevision || '—' }}</dd></div></dl>
-    <section ref="historyPanel" class="app-panel p-5" tabindex="-1"><h2 class="app-section-title">{{ t('dataHealth.repairHistory') }}</h2><p class="app-muted mt-2 text-sm">{{ t('dataHealth.repairHint') }}</p><form class="health-history-form" @submit.prevent="repair('hydrate_symbol_history')"><label><span class="label">{{ t('dataHealth.symbol') }}</span><input ref="symbolField" v-model.trim="symbol" class="app-control w-full" placeholder="BTC/USDT" required /></label><label><span class="label">{{ t('dataHealth.timeframe') }}</span><select v-model="timeframe" class="app-control w-full"><option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option></select></label><label><span class="label">{{ t('dataHealth.days') }}</span><input v-model.number="days" type="number" min="1" max="3650" class="app-control w-full" required /></label><button type="submit" class="app-button-primary" :disabled="repairing || !symbol">{{ pendingAction === 'hydrate_symbol_history' ? t('ui.working') : t('dataHealth.hydrate') }}</button></form></section>
+    <section ref="historyPanel" class="app-panel p-5" tabindex="-1"><h2 class="app-section-title">{{ t('dataHealth.repairHistory') }}</h2><form class="health-history-form" @submit.prevent="repair('hydrate_symbol_history')"><label><span class="label">{{ t('dataHealth.symbol') }}</span><input ref="symbolField" v-model.trim="symbol" class="app-control w-full" placeholder="BTC/USDT" required /></label><label><span class="label">{{ t('dataHealth.timeframe') }}</span><select v-model="timeframe" class="app-control w-full"><option value="1h">1h</option><option value="4h">4h</option><option value="1d">1d</option></select></label><label><span class="label">{{ t('dataHealth.days') }}</span><input v-model.number="days" type="number" min="1" max="3650" class="app-control w-full" required /></label><button type="submit" class="app-button-primary" :disabled="repairing || !symbol">{{ pendingAction === 'hydrate_symbol_history' ? t('ui.working') : t('dataHealth.hydrate') }}</button></form></section>
     <details class="app-panel"><summary class="px-5 py-4 text-sm font-semibold">{{ t('dataHealth.jobs') }}</summary><div class="flex flex-wrap gap-3 border-t p-5" style="border-color:var(--ui-border)"><button v-for="action in ['refresh_binance_snapshot', 'evaluate_research_alerts', 'evaluate_trade_signals'] as const" :key="action" type="button" class="app-button-secondary" :disabled="repairing" @click="repair(action)">{{ pendingAction === action ? t('ui.working') : actionLabel(action) }}</button></div></details>
     <AppLoadingState v-if="loading && !health" :label="t('dataHealth.loading')" />
     <template v-if="health">
-      <section id="health-attention" class="space-y-4"><h2 class="app-section-title">{{ t('ui.needsAttention') }}</h2><p v-if="!affectedSources.length" class="app-inline-note">{{ t('ui.sourcesReady') }}</p>
+      <section id="health-attention" class="space-y-4"><h2 class="app-section-title">{{ t('ui.needsAttention') }}</h2>
         <article v-for="source in affectedSources" :key="source.id" class="app-panel health-source">
           <div class="health-source-heading"><div><h3 class="font-semibold">{{ backendText(source.name) }}</h3><p v-if="source.detail" class="app-muted mt-2 text-sm">{{ backendText(source.detail) }}</p></div><span class="app-chip" :class="statusTone(source.status)">{{ statusLabel(source.status) }}</span></div>
           <dl class="health-source-values"><div v-for="field in sourceFields(source)" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl>
@@ -26,6 +26,7 @@
   </div></div>
 </template>
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { backendText } from '@/i18n/backendText'

@@ -22,8 +22,9 @@ const prepare = `
   window.theme=(await import('/src/composables/useTheme.ts')).useTheme().theme;theme.value='dark';
   await import('/src/style.css');document.body.style.margin='0';document.querySelector('#app').style.cssText='min-height:100dvh;container:app-content / inline-size';
   const SignalLab=(await import('/src/views/indicators/SignalLab.vue')).default;
+  const AppToastHost=(await import('/src/components/AppToastHost.vue')).default;
   window.shown=ref(true);window.errors=[];addEventListener('error',e=>errors.push(e.message));addEventListener('unhandledrejection',e=>errors.push(String(e.reason)));
-  window.app=createApp({setup:()=>()=>h(KeepAlive,null,()=>shown.value?h(SignalLab,{embedded:true}):h('div','Other section'))}).use(i18n);
+  window.app=createApp({setup:()=>()=>h('div',[h(KeepAlive,null,()=>shown.value?h(SignalLab,{embedded:true}):h('div','Other section')),h(AppToastHost)])}).use(i18n);
   app.config.errorHandler=e=>errors.push(String(e));app.mount('#app');
   window.wait=async check=>{const end=performance.now()+6000;while(!check()){if(performance.now()>end)throw Error('Indicator detail did not settle: '+check+' '+errors.join(';'));await new Promise(r=>setTimeout(r,20))}};
   window.settle=async()=>{await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))};
@@ -128,10 +129,10 @@ test('failed history reads can retry and closing a pending detail cannot reopen 
   })
   const page = await session.page(await session.context())
   try {
-    await page.evaluate(`${prepare}await open(0);await wait(()=>document.querySelector('.liquidity-detail-error'));return errors`)
+    await page.evaluate(`${prepare}await open(0);await wait(()=>document.querySelector('.app-toast-error'));return errors`)
     assert.equal(reads, 1)
     fail = false
-    await page.evaluate(`document.querySelector('.liquidity-detail-error button').click();await wait(()=>chart()?.getOption().series?.[0]?.data.length===365);await settle();document.querySelectorAll('.liquidity-detail-periods button')[2].click();await settle();`)
+    await page.evaluate(`document.querySelector('.app-toast-error .app-toast-action').click();await wait(()=>chart()?.getOption().series?.[0]?.data.length===365);await settle();document.querySelectorAll('.liquidity-detail-periods button')[2].click();await settle();`)
     for (let i = 0; !pending && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 10))
     assert.ok(pending, 'Long-range request reached the server fixture')
     await page.evaluate(`await wait(()=>document.querySelector('.liquidity-detail-content').getAttribute('aria-busy')==='true');await close();`)

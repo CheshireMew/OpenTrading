@@ -43,6 +43,29 @@ export interface ChartQuote {
   error?: string | null
 }
 
+export interface PatternSearchJob {
+  id: string
+  created_at: number
+  status?: "queued" | "running" | "completed" | "cancelled" | "failed"
+  request: PatternSearchRequest
+  progress?: PatternSearchProgress
+  result?: PatternSearchResult | null
+  error?: string | null
+}
+
+export interface PatternSearchRequest {
+  symbol: string
+  timeframe: string
+  end: number
+  bars?: number
+  start?: number | null
+  search_start?: number | null
+  search_end?: number | null
+  horizon?: number
+  top_k?: number
+  match_amplitude?: boolean
+}
+
 export interface PineCapabilities {
   engine?: string
   version?: string
@@ -99,6 +122,40 @@ export interface ChartBar {
   closeTime: number
   closed: boolean
   closeOnly?: boolean
+}
+
+export interface PatternMatch {
+  start: number
+  end: number
+  similarity: number
+  change_pct: number
+  future_change_pct: number
+  bars: Array<ChartBar>
+  future: Array<ChartBar>
+}
+
+export interface PatternSearchProgress {
+  phase?: "loading_query" | "loading_history" | "ranking"
+  completed?: number
+  total?: number | null
+  examined_bars?: number
+}
+
+export interface PatternSearchResult {
+  symbol: ChartSymbol
+  timeframe: string
+  query: Array<ChartBar>
+  matches: Array<PatternMatch>
+  search_start: number
+  search_end: number
+  available_start?: number | null
+  available_end?: number | null
+  examined_bars?: number
+  examined_windows?: number
+  skipped_gaps?: number
+  partial?: boolean
+  sources?: Array<string>
+  algorithm?: string
 }
 
 export interface PineProgress {

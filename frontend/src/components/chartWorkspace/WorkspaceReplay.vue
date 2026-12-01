@@ -12,15 +12,15 @@
         </form>
         <button @click="menu=undefined">{{ cw('close') }}</button>
       </div>
-      <svg class="cw-replay-connectors" aria-hidden="true"><path v-for="line in visibleLines.filter(row=>row.labelY!==row.y)" :key="line.target" :stroke="line.color" :d="`M ${Math.max(0,geometry.right-4)} ${line.y} V ${line.labelY}`" /></svg>
-      <div v-for="line in visibleLines" :key="line.target" class="cw-replay-order" :class="{'cw-replay-draggable':line.draggable || line.target==='entry' && t.account.position}" :style="{top:line.labelY+'px',right:Math.max(4,(overlayHost?.clientWidth??geometry.right)-geometry.right+4)+'px',maxWidth:Math.max(1,geometry.right-8)+'px',borderColor:line.color}" @pointerdown.stop="beginLineDrag($event,line)" @dblclick.stop="line.draggable && openEditor(line.target,line.price)">
-        <button class="cw-replay-handle" :style="{color:line.color}" :aria-label="line.label">{{ line.label }} {{ formatNumber(line.price,8) }}</button>
+      <svg class="cw-replay-connectors" aria-hidden="true"><path v-for="line in visibleLines.filter(row=>row.labelY!==row.y)" :key="line.target" :stroke="line.color" :d="`M ${geometry.labelLeft} ${line.y} V ${line.labelY}`" /></svg>
+      <div v-for="line in visibleLines" :key="line.target" class="cw-replay-order" :class="{'cw-replay-draggable':line.draggable || line.target==='entry' && t.account.position,'cw-replay-compact':compactLabels}" :style="{top:line.labelY+'px',left:geometry.labelLeft+'px',maxWidth:labelWidth+'px',borderColor:line.color}" :title="`${line.label} ${formatNumber(line.price,8)} · ${line.target==='entry'?(t.account.position?formatNumber(t.account.unrealized):cw('replayPending')):formatNumber(estimate(line.price,line.quantity))} ${symbolUnit(t.symbol.value)}`" @pointerdown.stop="beginLineDrag($event,line)" @dblclick.stop="line.draggable && openEditor(line.target,line.price)">
+        <button class="cw-replay-handle" :style="{color:line.color}" :aria-label="line.label">{{ line.target==='entry' && compactLabels?cw(order?.side===1?'replayBuy':'replaySell'):line.label }} {{ formatNumber(line.price,8) }}</button>
         <template v-if="line.target==='entry'">
-          <span>{{ t.account.position?formatNumber(t.account.unrealized):cw('replayPending') }} {{ symbolUnit(t.symbol.value) }}</span>
-          <button :aria-label="cw('replayAddExit')" @pointerdown.stop="beginDrag($event,'new')" @dblclick.stop>{{ cw('replayAddExit') }} ↕</button>
+          <span class="cw-replay-pnl">{{ t.account.position?formatNumber(t.account.unrealized):cw('replayPending') }} {{ symbolUnit(t.symbol.value) }}</span>
+          <button :aria-label="cw('replayAddExit')" :title="cw('replayAddExit')" @pointerdown.stop="beginDrag($event,'new')" @dblclick.stop><span>{{ cw('replayAddExit') }}</span> ↕</button>
         </template>
         <template v-else>
-          <span>{{ formatNumber(estimate(line.price,line.quantity)) }} {{ symbolUnit(t.symbol.value) }}</span>
+          <span class="cw-replay-pnl">{{ formatNumber(estimate(line.price,line.quantity)) }} {{ symbolUnit(t.symbol.value) }}</span>
         </template>
         <button class="cw-replay-close" :disabled="line.target==='exit:0'" :aria-label="cw(line.target==='entry' && t.account.position?'replayClose':'replayCancel')" @pointerdown.stop @dblclick.stop @click.stop="remove(line.target)">×</button>
       </div>
@@ -55,6 +55,8 @@ interaction=createWorkspaceTradingInteraction({workspace:()=>props.workspace,rep
 const navigation=useWorkspaceReplayNavigation({replay:r,workspace:()=>props.workspace,timeZone:interaction.timeZone,prepare:interaction.attach})
 const {pageActive,dateOpen,date,showDate,closeDate,chooseDate,chooseRandom,retryDate,togglePlayback}=navigation
 const {overlayHost,timeZone,geometry,visibleLines,beginLineDrag,beginDrag,cancelDrag}=interaction
+const labelWidth=computed(()=>Math.max(1,geometry.value.labelRight-geometry.value.labelLeft))
+const compactLabels=computed(()=>labelWidth.value<320)
 const {order,menu,menuError,editing,editPrice,editQuantity,editError,orderError,quantityStep,baseCurrency,estimate,editPartial,
   place,remove,submitExitAt,openEditor,applyPrice}=orders
 const menuPanel=ref<HTMLElement>(),editorPanel=ref<HTMLElement>()
@@ -82,7 +84,8 @@ onBeforeUnmount(()=>{interaction.dispose();orders.dispose()})
 
 /* Trading forms and alert labels share the chart's stacking context. */
 .cw-replay-connectors{z-index:12}
-.cw-replay-order{z-index:13;overflow-x:auto;scrollbar-width:thin;user-select:none}.cw-replay-draggable{cursor:ns-resize;touch-action:none}.cw-replay-order .cw-replay-close{cursor:pointer;flex-shrink:0}
+.cw-replay-order{z-index:13;box-sizing:border-box;overflow:hidden;user-select:none}.cw-replay-draggable{cursor:ns-resize;touch-action:none}.cw-replay-order .cw-replay-close{cursor:pointer;flex-shrink:0}
+.cw-replay-order .cw-replay-handle{min-width:0;overflow:hidden;text-overflow:ellipsis}.cw-replay-order>:not(.cw-replay-handle){flex-shrink:0}.cw-replay-compact .cw-replay-pnl,.cw-replay-compact button[title]>span{display:none}
 .cw-replay-menu,.cw-replay-price-editor{z-index:20}
 
 </style>

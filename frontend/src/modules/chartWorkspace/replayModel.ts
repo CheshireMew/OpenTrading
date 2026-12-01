@@ -39,6 +39,11 @@ export interface ReplayTrade {
   side: Side; quantity: number; entry: number; exit: number; enteredAt: number; exitedAt: number
   profit: number; reason: 'manual' | 'tp' | 'sl'
 }
+export type AccountChange = {
+  type: 'placed' | 'filled' | 'moved' | 'protection' | 'cancelled' | 'closed' | 'reset'
+  time: number
+  order?: ReplayOrder
+}
 
 export function periodStart(time: number, timeframe: string, offset = 0): number {
   if (timeframe === '1M') { const d = new Date(time); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) }
@@ -84,6 +89,7 @@ export class ReplayPacer {
 
 /** A single simulated order/position. No exchange account or server session. */
 export class ReplayAccount {
+  onChange?: (change: AccountChange) => void
   draft?: ReplayOrder
   pending?: ReplayOrder
   position?: ReplayPosition
@@ -93,7 +99,12 @@ export class ReplayAccount {
   private sequence = 0
   get order() { return this.position ?? this.pending ?? this.draft }
   get unrealized() { const p = this.position; return p ? (this.price - p.price) * p.side * p.quantity : 0 }
-  reset(price = 0) { this.draft = this.pending = this.position = undefined; this.trades = []; this.price = price; this.realized = 0 }
+  reset(price = 0) { this.onChange?.({ type: 'reset', time: 0 }); this.draft = this.pending = this.position = undefined; this.trades = []; this.price = price; this.realized = 0 }
+  restore(state: { pending?: ReplayOrder; position?: ReplayPosition; trades: ReplayTrade[]; price: number }) {
+    this.draft = undefined; this.pending = state.pending; this.position = state.position
+    this.trades = state.trades; this.price = state.price; this.realized = state.trades.reduce((sum, trade) => sum + trade.profit, 0)
+    this.sequence = Math.max(0, ...(this.order?.exits ?? []).map(exit => Number(exit.target.slice(5))))
+  }
   prepare(side: Side, kind: OrderKind, price: number, quantity: number, time: number) {
     if (this.pending || this.position || !Number.isFinite(price) || price <= 0 || !Number.isFinite(quantity) || quantity <= 0) return false
     this.draft = { side, kind, price: kind === 'market' ? this.price : price, quantity, createdAt: time, exits: [] }
@@ -117,9 +128,11 @@ export class ReplayAccount {
     if (order.exits.some(exit => !this.validExit(exit.kind, exit.price, order.price, order.side) ||
         !this.validQuantity(exit.quantity, order.quantity))) return false
     order.createdAt = time
+    const placed = { ...order, exits: order.exits.map(exit => ({ ...exit })) }
     if (order.kind === 'market' || (this.price - order.price) * order.side <= 0) this.enter(order, this.price, time)
     else this.pending = { ...order }
     this.draft = undefined
+    this.onChange?.({ type: 'placed', time, order: placed })
     return true
   }
   move(target: OrderTarget, price: number, time: number) {
@@ -131,6 +144,7 @@ export class ReplayAccount {
       if (order.exits.some(exit => !this.validExit(exit.kind, exit.price, price, order.side))) return false
       order.price = price; order.createdAt = time
       if (this.pending && (this.price - price) * order.side <= 0) this.enter(order, this.price, time)
+      this.onChange?.({ type: 'moved', time })
     } else {
       const exit = order.exits.find(exit => exit.target === target)
       return !!exit && this.updateExit(target, price, exit.quantity, time)
@@ -157,6 +171,7 @@ export class ReplayAccount {
     if (protection) { this.updateExit(protection.target, price, undefined, time); return protection.target }
     const target: ExitTarget = `exit:${++this.sequence}`
     order.exits.push({ target, kind, price, quantity, since: time })
+    this.onChange?.({ type: 'protection', time })
     return target
   }
   updateExit(target: ExitTarget, price: number, quantity: number | undefined, time: number) {
@@ -164,16 +179,17 @@ export class ReplayAccount {
     if (!order || !exit || !this.validExit(exit.kind, price, this.reference(), order.side) || !this.validQuantity(quantity, order.quantity)) return false
     if (exit.price !== price || exit.quantity !== quantity) exit.since = time
     exit.price = price; exit.quantity = quantity
+    this.onChange?.({ type: 'protection', time })
     return true
   }
-  cancel(target: OrderTarget) {
-    if (target === 'entry') { this.draft = this.pending = undefined; return }
+  cancel(target: OrderTarget, time = Date.now()) {
+    if (target === 'entry') { this.draft = this.pending = undefined; this.onChange?.({ type: 'cancelled', time }); return }
     const order = this.order
-    if (order) order.exits = order.exits.filter(exit => exit.target !== target)
+    if (order) { order.exits = order.exits.filter(exit => exit.target !== target); this.onChange?.({ type: 'protection', time }) }
   }
   close(time: number, reason: ReplayTrade['reason'] = 'manual', price = this.price, quantity = this.position?.quantity ?? 0) {
     const p = this.position
-    if (!p || !Number.isFinite(quantity) || quantity <= 0) return
+    if (!p || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(price) || price <= 0) return
     quantity = Math.min(quantity, p.quantity)
     const profit = (price - p.price) * quantity * p.side
     this.trades.push({ side: p.side, quantity, entry: p.price, exit: price,
@@ -185,6 +201,7 @@ export class ReplayAccount {
       p.quantity = remaining
       for (const exit of p.exits) if (exit.quantity !== undefined) exit.quantity = Math.min(exit.quantity, remaining)
     }
+    this.onChange?.({ type: 'closed', time })
   }
   /** A live update only reveals this quote, never the earlier wick of its candle. */
   quote(price: number, time: number) {
@@ -203,6 +220,7 @@ export class ReplayAccount {
       if (touched) {
         const price = full ? (pending.side === 1 ? Math.min(bar.open, pending.price) : Math.max(bar.open, pending.price)) : bar.close
         this.enter(pending, price, bar.closeTime)
+        this.onChange?.({ type: 'filled', time: bar.closeTime })
         enteredHere = true
         enteredWithFullMinute = full
       }

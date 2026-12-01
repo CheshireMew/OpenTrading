@@ -16,6 +16,7 @@ import { VelaWorkspace } from '@luxalgo/vela/workspace'
 import type { OHLCV, VisibleRange } from '@luxalgo/vela'
 import { useTheme } from '@/composables/useTheme'
 import { applyChartAppearance, chartTheme, WorkspaceRenderer } from '@/modules/chartWorkspace/chartPresentation'
+import { bindWorkspaceRenderer } from '@/modules/chartWorkspace/persistence'
 import { OpenTradingProvider, velaSymbol, velaTimeframe } from '@/modules/chartWorkspace/provider'
 import { registerWorkspaceIndicatorDefinitions } from '@/modules/chartWorkspace/workspaceIndicatorDefinitions'
 import { registerMovingAverageDefinitions } from '@/modules/chartWorkspace/movingAverages'
@@ -119,6 +120,7 @@ onMounted(async () => {
   })
   registerWorkspaceIndicatorDefinitions(); registerMovingAverageDefinitions(); registerWorkspaceDrawingDefaults()
   const cell = workspace.value.active, current = cell.chart
+  bindWorkspaceRenderer(current, cell.host)
   applyChartAppearance(current, theme.value)
   const drawingsByMarket = new Map<string, ReturnType<typeof current.drawings.toJSON>>()
   let drawingsMarket = current.market.symbol ?? ''

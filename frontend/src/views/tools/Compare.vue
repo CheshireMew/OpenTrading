@@ -43,10 +43,7 @@
       </button>
     </div>
 
-    <div v-if="errorMessage" role="alert" class="flex flex-wrap items-center justify-between gap-3 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
-      <span>{{ errorMessage }}</span>
-      <button v-if="initialized" type="button" class="app-button-secondary app-touch-target" :disabled="loading || initializing" @click="ready ? fetchComparisonData() : initialize()">{{ $t('common.retry') }}</button>
-    </div>
+    <AppFeedback :message="errorMessage" :action-label="initialized?$t('common.retry'):undefined" :action-disabled="loading||initializing" @action="ready?fetchComparisonData():initialize()" />
 
     <section v-if="statistics" class="app-metric-strip compare-metrics">
       <article v-for="card in [
@@ -126,6 +123,7 @@
 </template>
 
 <script setup>
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
 import { useI18n } from "vue-i18n"
 const formatStatistic = value => value == null ? '—' : typeof value === 'number' ? value.toLocaleString(undefined, { maximumFractionDigits: 3 }) : value

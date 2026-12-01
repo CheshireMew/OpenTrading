@@ -4,17 +4,21 @@
       <button class="cw-symbol" aria-haspopup="dialog" :aria-expanded="searchOpen && searchMode==='chart'" @click="searchOpen=true;searchMode='chart'">{{ activeSymbol ? symbolName(activeSymbol) : cw('selectSymbol') }} <small>{{ cw(marketLabelKey(activeSymbol?.market)) }}</small><MagnifyingGlassIcon class="cw-icon" aria-hidden="true" /></button>
       <WorkspaceComparisons :controller="chart.comparisons" :active-cell="activeCell" :disabled="!workspace" @add="searchMode='comparison';searchOpen=true" />
       <div class="cw-periods"><button v-for="tf in availablePeriods" :key="tf.value" :class="{active:activeTimeframe===tf.value}" :aria-pressed="activeTimeframe===tf.value" @pointerenter="chart.preloadPeriod(tf.value)" @focus="chart.preloadPeriod(tf.value)" @click="setPeriod(tf.value)">{{ tf.label }}</button></div>
-      <button ref="indicatorTrigger" :aria-expanded="indicatorsOpen" @click="indicatorsOpen=!indicatorsOpen"><AdjustmentsHorizontalIcon class="cw-icon" aria-hidden="true" /> {{ cw('indicators') }}</button>
-      <button type="button" :aria-expanded="alertsController.open.value" @click="alertsController.show()"><BellIcon class="cw-icon" aria-hidden="true" /> {{ cw('priceAlerts') }}</button>
-      <button type="button" :aria-pressed="chart.replay.open.value" @click="chart.replay.open.value?chart.replay.exit():chart.replay.open.value=true">{{ cw('replay') }}</button>
+      <button ref="indicatorTrigger" class="cw-toolbar-action" :aria-expanded="indicatorsOpen" @click="indicatorsOpen=!indicatorsOpen"><AdjustmentsHorizontalIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('indicators') }}</span></button>
+      <button type="button" class="cw-toolbar-action" :aria-expanded="alertsController.open.value" @click="alertsController.show()"><BellIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('priceAlerts') }}</span></button>
+      <button type="button" class="cw-toolbar-action" :aria-pressed="chart.replay.open.value" @click="chart.replay.open.value?chart.replay.exit():chart.replay.open.value=true"><BackwardIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('replay') }}</span></button>
+      <button v-if="patternsController.available.value" type="button" class="cw-toolbar-action" :aria-expanded="patternsController.open.value" :disabled="!workspace" @click="patternsController.show()"><IconChartLine class="cw-icon" :stroke-width="1.5" aria-hidden="true" /><span>{{ cw('patternSearch') }}</span></button>
       <WorkspaceLayoutMenu :layout="layout" :sync="sync" @layout="setLayout" @sync="setSync" />
       <div ref="nativeToolsHost" class="cw-native-tools vela-ui" />
+      <button v-if="snapshotRun" type="button" @click="returnLive">{{ cw('returnLive') }}</button>
       <span class="cw-spacer" /><button @click="saveNow(true)">{{ cw(saveStatus) }}</button><WorkspacePopover :label="cw('manageLayout')"><div class="cw-document-actions"><button type="button" @click="saveAsLayout">{{ cw('saveLayoutAs') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="layoutsController.renameLayout()">{{ cw('renameLayout') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="removeLayout">{{ cw('deleteLayout') }}</button></div></WorkspacePopover>
       <select v-if="layouts.length>1" :aria-label="cw('savedLayouts')" :value="layoutId" @change="switchLayout(($event.target as HTMLSelectElement).value)"><option v-for="item in layouts" :key="item.id" :value="item.id">{{ item.name }}</option></select>
-      <button @click="toggleWatchlist" :aria-expanded="watchlistVisible">{{ cw('sidebar') }}</button>
+      <button type="button" class="cw-sidebar-toggle" :class="{active:watchlistVisible}" :aria-label="cw('sidebar')" :title="cw('sidebar')" :aria-expanded="watchlistVisible" @click="toggleWatchlist"><IconLayoutSidebarRight class="cw-icon" :stroke-width="1.5" aria-hidden="true" /></button>
     </header>
-    <div v-if="error" class="cw-notice" role="alert"><span>{{ messageText(error) }}</span><button @click="clearError">{{ cw('close') }}</button><button v-if="!workspace" @click="initialize">{{ cw('reload') }}</button></div>
-    <div v-if="snapshotRun" class="cw-notice"><span>{{ cw('viewingSnapshot',{run:snapshotRun.slice(0,8)}) }}</span><button @click="returnLive">{{ cw('returnLive') }}</button></div>
+    <AppFeedback :message="messageText(error)" :action-label="!workspace?cw('reload'):undefined" @action="initialize" @dismiss="clearError" />
+    <AppFeedback :message="chart.journal.error.value?cw('paperSaveFailed')+' '+messageText(chart.journal.error.value):''" :action-label="cw('retryRequest')" :action-disabled="chart.journal.saving.value" @action="retryPaperStorage" />
+    <AppFeedback :message="scriptConflict?cw('scriptConflict'):''" kind="warning" :active="bottomTab==='editor'" />
+
     <div class="cw-body">
       <div class="cw-center">
         <div class="cw-chart-region">
@@ -27,21 +31,22 @@
         <WorkspaceIndicatorShortcuts :workspace="workspace" @error="fail" />
         <div class="cw-bottom" :style="{height:bottomTab?bottomHeight+'px':'34px'}">
           <div v-if="bottomTab" class="cw-horizontal-resizer" role="separator" aria-orientation="horizontal" tabindex="0" :aria-valuenow="bottomHeight" :aria-valuemin="180" :aria-valuemax="maxBottomHeight" :aria-label="cw('resizeBottom')" @keydown.up.prevent="bottomHeight=Math.min(maxBottomHeight,bottomHeight+20)" @keydown.down.prevent="bottomHeight=Math.max(180,bottomHeight-20)" @pointerdown="resizeBottom" />
-          <nav class="cw-bottom-tabs"><button :aria-expanded="bottomTab==='editor'" :class="{active:bottomTab==='editor'}" @click="toggleBottom('editor')">{{ cw('pineEditor') }}</button><button :aria-expanded="bottomTab==='tester'" :class="{active:bottomTab==='tester'}" @click="toggleBottom('tester')">{{ cw('strategyTester') }}</button><button :aria-expanded="bottomTab==='logs'" :class="{active:bottomTab==='logs'}" @click="toggleBottom('logs')">{{ cw('runLogs') }} <small>{{ logs.length||'' }}</small></button><span class="cw-spacer" /><span class="cw-feed" :title="messageText(feedError)">● {{ feedText }}</span><small>{{ cw('activeChart',{cell:activeCell}) }} · {{ symbolUnit(activeSymbol) }} · {{ historyText }}</small><button v-if="bottomTab" :aria-label="cw('close')" @click="bottomTab=''"><ChevronDownIcon class="cw-icon" aria-hidden="true" /></button></nav>
+          <nav class="cw-bottom-tabs"><button :aria-expanded="bottomTab==='editor'" :class="{active:bottomTab==='editor'}" @click="toggleBottom('editor')">{{ cw('pineEditor') }}</button><button :aria-expanded="bottomTab==='tester'" :class="{active:bottomTab==='tester'}" @click="toggleBottom('tester')">{{ cw('strategyTester') }}</button><button :aria-expanded="bottomTab==='paper'" :class="{active:bottomTab==='paper'}" @click="toggleBottom('paper')">{{ cw('paperJournal') }} <small>{{ chart.journal.records.value.length||'' }}</small></button><button :aria-expanded="bottomTab==='logs'" :class="{active:bottomTab==='logs'}" @click="toggleBottom('logs')">{{ cw('runLogs') }} <small>{{ logs.length||'' }}</small></button><span class="cw-spacer" /><span class="cw-feed" :title="messageText(feedError)">● {{ feedText }}</span><small>{{ cw('activeChart',{cell:activeCell}) }} · {{ symbolUnit(activeSymbol) }} · {{ historyText }}</small><button v-if="bottomTab" :aria-label="cw('close')" @click="bottomTab=''"><ChevronDownIcon class="cw-icon" aria-hidden="true" /></button></nav>
           <div v-show="bottomTab==='editor'" class="cw-editor-panel">
-            <div class="cw-editor-tools"><select v-model="scriptId" :aria-label="cw('myScript')" @change="openScript"><option v-for="item in scripts" :key="item.id" :value="item.id">{{ item.name }}{{ item.readonly?' · '+cw('original'):'' }}</option></select><button @click="newScript('indicator')">{{ cw('newIndicator') }}</button><button @click="newScript('strategy')">{{ cw('newStrategy') }}</button><button @click="saveScript(false)">{{ cw('save') }}</button><button @click="saveScript(true)">{{ cw('saveAs') }}</button><button @click="importFile?.click()">{{ cw('import') }}</button><button @click="exportScript">{{ cw('export') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="documents.renameScript()">{{ cw('renameScript') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="removeScript">{{ cw('deleteScript') }}</button><button @click="showCapabilities">{{ cw('compatibility') }}</button><input ref="importFile" type="file" accept=".pine,text/plain" hidden @change="importScript" /><span class="cw-spacer" /><span class="cw-version">{{ scriptDirty?cw('draft'):selectedScript?cw('version',{version:selectedScript.version}):'' }} {{ scriptRunning?'· '+messageText(scriptRunning):'' }}</span><button class="cw-primary" :disabled="executing" @click="addPine">{{ cw(executing?'calculating':'addToActive') }}</button><button v-if="executing" @click="cancelPine">{{ cw('stop') }}</button></div>
-            <div v-if="scriptConflict" role="alert" class="cw-editor-tools"><span>{{ cw('scriptConflict') }}</span><button @click="useSavedScript">{{ cw('useSavedScript') }}</button><button @click="saveScript(true)">{{ cw('saveAs') }}</button></div>
+            <div class="cw-editor-tools"><select v-model="scriptId" :aria-label="cw('myScript')" @change="openScript"><option v-for="item in scripts" :key="item.id" :value="item.id">{{ item.name }}{{ item.readonly?' · '+cw('original'):'' }}</option></select><button @click="newScript('indicator')">{{ cw('newIndicator') }}</button><button @click="newScript('strategy')">{{ cw('newStrategy') }}</button><button v-if="scriptConflict" @click="useSavedScript">{{ cw('useSavedScript') }}</button><button @click="saveScript(false)">{{ cw('save') }}</button><button @click="saveScript(true)">{{ cw('saveAs') }}</button><button @click="importFile?.click()">{{ cw('import') }}</button><button @click="exportScript">{{ cw('export') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="documents.renameScript()">{{ cw('renameScript') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="removeScript">{{ cw('deleteScript') }}</button><button @click="showCapabilities">{{ cw('compatibility') }}</button><input ref="importFile" type="file" accept=".pine,text/plain" hidden @change="importScript" /><span class="cw-spacer" /><span class="cw-version">{{ scriptDirty?cw('draft'):selectedScript?cw('version',{version:selectedScript.version}):'' }} {{ scriptRunning?'· '+messageText(scriptRunning):'' }}</span><button class="cw-primary" :disabled="executing" @click="addPine">{{ cw(executing?'calculating':'addToActive') }}</button><button v-if="executing" @click="cancelPine">{{ cw('stop') }}</button></div>
             <PineEditor v-if="editorMounted" v-model="source" :dark="theme==='dark'" :read-only="scriptLoading" :error="pineError" @run="addPine" @save="saveScript(false)" />
           </div>
           <StrategyTester v-if="testerMounted" v-show="bottomTab==='tester'" :symbol="activeSymbol" :timeframe="backendPeriod" :script="selectedScript" :dark="theme==='dark'" @locate="locateTrade" @log="addLog" />
+          <WorkspacePaperJournal v-show="bottomTab==='paper'" :journal="chart.journal" />
           <div v-if="bottomTab==='logs'" class="cw-log"><p v-if="!logs.length">{{ cw('noLogs') }}</p><p v-for="(item,index) in logs" :key="index">{{ formatDate(item.time,true) }}  {{ messageText(item.message) }}</p></div>
         </div>
       </div>
       <div v-if="rightOpen && !compactWorkspace" class="cw-vertical-resizer" role="separator" aria-orientation="vertical" tabindex="0" :aria-valuenow="rightWidth" :aria-valuemin="320" :aria-valuemax="520" :aria-label="cw('resizeWatchlist')" @keydown.left.prevent="rightWidth=Math.min(520,rightWidth+20)" @keydown.right.prevent="rightWidth=Math.max(320,rightWidth-20)" @pointerdown="resizeRight" />
-      <WorkspaceSidebar v-model:tab="rightTab" :workspace="workspace" :symbols="symbols" :theme="theme" :visible="watchlistVisible" :compact="compactWorkspace" :width="rightWidth" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">
-        <WorkspaceWatchlist :controller="listsController" :symbols="symbols" :active-symbol-id="activeSymbolId" embedded
+      <WorkspacePatternSearch :controller="patternsController" />
+      <WorkspaceSidebar :visible="watchlistVisible" :compact="compactWorkspace" :width="rightWidth" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">
+        <WorkspaceWatchlist :controller="listsController" :symbols="symbols" :active-symbol-id="activeSymbolId" embedded closable
           :visible="true" :compact="false" :width="rightWidth"
-          @select="selectSymbol" @preload="chart.preloadSymbol" @add="searchMode='watchlist';searchOpen=true" />
+          @select="selectSymbol" @preload="chart.preloadSymbol" @add="searchMode='watchlist';searchOpen=true" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false" />
       </WorkspaceSidebar>
     </div>
     <WorkspaceNamePrompt ref="namePrompt" />
@@ -54,10 +59,13 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import WorkspacePopover from '@/components/chartWorkspace/WorkspacePopover.vue'
 import { useRequestError } from '@/composables/useRequestError'
 import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { MagnifyingGlassIcon, AdjustmentsHorizontalIcon, ChevronDownIcon, BellIcon } from '@heroicons/vue/24/outline'
+import { MagnifyingGlassIcon, AdjustmentsHorizontalIcon, ChevronDownIcon, BellIcon, BackwardIcon } from '@heroicons/vue/24/outline'
+import IconChartLine from '@tabler/icons-vue/icons/IconChartLine'
+import IconLayoutSidebarRight from '@tabler/icons-vue/icons/IconLayoutSidebarRight'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useModalDialog } from '@/composables/useModalDialog'
@@ -87,6 +95,9 @@ import WorkspaceIndicatorShortcuts from '@/components/chartWorkspace/WorkspaceIn
 import { createWorkspaceAlerts } from '@/modules/chartWorkspace/workspaceAlerts'
 import WorkspacePriceAlerts from '@/components/chartWorkspace/WorkspacePriceAlerts.vue'
 import WorkspaceReplay from '@/components/chartWorkspace/WorkspaceReplay.vue'
+import WorkspacePaperJournal from '@/components/chartWorkspace/WorkspacePaperJournal.vue'
+import WorkspacePatternSearch from '@/components/chartWorkspace/WorkspacePatternSearch.vue'
+import { createWorkspacePatterns } from '@/modules/chartWorkspace/workspacePatterns'
 import WorkspaceCursorMenu from '@/components/chartWorkspace/WorkspaceCursorMenu.vue'
 
 const PineEditor = defineAsyncComponent(() => import('@/components/chartWorkspace/PineEditor.vue'))
@@ -103,10 +114,12 @@ async function removeLayout(){const item=layouts.value.find(item=>item.id===layo
 async function removeScript(){const item=selectedScript.value;if(item&&await confirmation.value?.confirm(item.name))await documents.deleteScript()}
 const requestName = (title: string, value: string) => namePrompt.value?.requestName(title, value) ?? Promise.resolve(null)
 const chart = createWorkspaceChart({ host: chartHost, controlsHost: nativeToolsHost, theme, dirty: () => layoutsController.dirty(), refreshQuotes: () => void listsController.refreshQuotes(), onQuote: (id, quote) => listsController.receiveQuote(id, quote), log: addLog, onError: fail })
+async function retryPaperStorage() { try { await chart.journal.retry(); await chart.paper.initialize() } catch { /* The journal keeps the save error visible. */ } }
 const { workspace, symbols, activeCell, activeSymbolId, activeTimeframe, activeSymbol, backendPeriod, layout, historyText, feedText, feedError, sync, snapshotRun, selectSymbol, setPeriod, setLayout, setSync, returnLive, locateTrade } = chart
 const alertsController = createWorkspaceAlerts({ workspace, symbols, activeCell, replay: chart.replay })
+const patternsController = createWorkspacePatterns({ workspace, symbols, activeCell, replay: chart.replay })
 const panels = useWorkspacePanels({ dirty: () => layoutsController.dirty(), resizeChart: () => workspace.value?.resize() })
-const { rightOpen, rightWidth, rightTab, bottomHeight, bottomTab, editorMounted, testerMounted, compactWorkspace, watchlistDrawerOpen, maxBottomHeight, watchlistVisible, toggleWatchlist, toggleBottom, resizeRight, resizeBottom } = panels
+const { rightOpen, rightWidth, bottomHeight, bottomTab, editorMounted, testerMounted, compactWorkspace, watchlistDrawerOpen, maxBottomHeight, watchlistVisible, toggleWatchlist, toggleBottom, resizeRight, resizeBottom } = panels
 const listsController = createSharedWorkspaceWatchlists({ activeSymbolId, requestName, onError: fail })
 const { watchlists, watchlistId, watchSymbols, persistWatch } = listsController
 const favoriteIndicators = ref<string[]>([])
@@ -159,9 +172,9 @@ async function applyRouteSelection() {
 watch(() => [route.name, route.query.symbol, route.query.timeframe, loading.value], () => { void applyRouteSelection().catch(fail) })
 function syncActivity() {
   if (routeActive && document.visibilityState !== 'hidden') {
-    chart.resume(); listsController.resume(); alertsController.resume()
+    chart.resume(); listsController.resume(); alertsController.resume(); patternsController.setPaused(false)
   } else {
-    chart.pause(); chart.replay.pause(); listsController.pause(); alertsController.pause()
+    chart.pause(); chart.replay.pause(); listsController.pause(); alertsController.pause(); patternsController.setPaused(true)
   }
 }
 async function initialize() {
@@ -197,7 +210,7 @@ onDeactivated(() => {
 onBeforeUnmount(() => {
   disposed = true
   document.removeEventListener('visibilitychange', syncActivity)
-  alertsController.dispose(); execution.dispose(); documents.dispose(); listsController.dispose()
+  patternsController.dispose(); alertsController.dispose(); execution.dispose(); documents.dispose(); listsController.dispose()
   layoutsController.dispose(); chart.dispose()
 })
 </script>
@@ -210,6 +223,8 @@ onBeforeUnmount(() => {
 .chart-workspace{--cw-bg:var(--ui-panel);--cw-panel:var(--ui-toolbar);--cw-border:var(--ui-border);--cw-text:var(--ui-text);--cw-muted:var(--ui-muted);--cw-hover:var(--ui-hover);--cw-accent:var(--ui-accent);display:flex;flex-direction:column;height:100%;min-height:400px;background:var(--cw-bg);color:var(--cw-text);font-family:inherit;font-size:13px;overflow:hidden}.chart-workspace.cw-dark{--cw-bg:var(--ui-panel);--cw-panel:var(--ui-toolbar);--cw-border:var(--ui-border);--cw-text:var(--ui-text);--cw-muted:var(--ui-muted);--cw-hover:var(--ui-hover);--cw-accent:var(--ui-accent)}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(button,select,input){font:inherit;color:inherit;background:transparent;border:1px solid transparent;border-radius:4px;min-height:28px}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) button{padding:3px 7px;font-weight:600;cursor:pointer;white-space:nowrap}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) button:hover{background:var(--cw-hover)}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) button:disabled{opacity:.45;cursor:default}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(input,select){border-color:var(--cw-border);padding:4px 7px;background:var(--cw-panel);max-width:100%}.chart-workspace input[type=checkbox]{min-height:0}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) button.active{color:var(--cw-accent);background:var(--cw-hover)}.chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(button,select,input):focus-visible{outline:2px solid var(--cw-accent);outline-offset:1px}.cw-header{height:48px;min-height:48px;display:flex;align-items:center;gap:5px;padding:0 10px;border-bottom:1px solid var(--cw-border);background:var(--cw-panel);z-index:4}.cw-symbol{font-weight:600!important;font-size:14px!important}.cw-symbol small{font-weight:500;color:var(--cw-muted);font-size:11px}.cw-periods{display:flex;border-left:1px solid var(--cw-border);border-right:1px solid var(--cw-border);padding:0 5px}.cw-spacer{flex:1}.cw-body{display:flex;flex:1;min-height:0;position:relative}.cw-center{flex:1;min-width:0;display:flex;flex-direction:column;position:relative}.cw-chart-region{position:relative;display:flex;flex:1;min-height:100px;min-width:0;overflow:hidden}.cw-chart{min-height:100px;flex:1;position:relative;overflow:hidden}.cw-search>header,.cw-indicator-picker>header{display:flex;gap:3px;padding:10px;border-bottom:1px solid var(--cw-border);align-items:center;justify-content:space-between}.cw-vertical-resizer{width:4px;background:var(--cw-border);cursor:col-resize;flex-shrink:0}.cw-horizontal-resizer{height:4px;background:var(--cw-border);cursor:row-resize;position:absolute;top:-2px;width:100%;z-index:5}.cw-bottom{flex-shrink:0;display:flex;flex-direction:column;position:relative;border-top:1px solid var(--cw-border);min-height:34px}.cw-bottom-tabs{display:flex;align-items:center;gap:12px;min-height:33px;padding:0 10px;background:var(--cw-panel);border-bottom:1px solid var(--cw-border)}.cw-bottom-tabs small,.cw-version{color:var(--cw-muted)}.cw-feed{font-size:11px;color:var(--cw-muted)}.cw-editor-panel{display:flex;flex:1;min-height:0;flex-direction:column}.cw-editor-panel[style*="display: none"]{display:none}.cw-editor-tools{display:flex;align-items:center;gap:5px;padding:5px 10px;min-height:38px;border-bottom:1px solid var(--cw-border)}.cw-editor-tools select{max-width:260px}.cw-primary{background:var(--cw-accent)!important;color:var(--ui-onAccent)!important;padding:5px 12px!important}.cw-notice{display:flex;gap:10px;align-items:center;background:#703d1a22;color:#c78131;padding:6px 14px;z-index:5}.cw-notice span{flex:1}.cw-loading{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;background:var(--cw-bg);z-index:3;color:var(--cw-muted)}.cw-log{overflow:auto;padding:10px 16px;color:var(--cw-muted);line-height:1.8}.cw-error{color:#e35b6a;padding:5px 12px}.cw-modal-backdrop{position:fixed;inset:0;background:#0008;z-index:90;display:grid;place-items:center}.cw-search{width:560px;max-width:90vw;height:560px;max-height:85vh;background:var(--cw-bg);border:1px solid var(--cw-border);border-radius:8px;box-shadow:0 20px 80px #0006;display:flex;flex-direction:column}.cw-search>input{margin:12px;min-height:36px}.cw-indicator-picker{position:absolute;left:25%;top:12px;width:310px;z-index:15;background:var(--cw-panel);border:1px solid var(--cw-border);box-shadow:0 10px 35px #0005;padding-bottom:8px}.cw-indicator-picker>input{margin:10px;width:calc(100% - 20px)}.cw-indicator-picker>label{display:flex;align-items:center;gap:6px;margin:0 12px 10px}.cw-indicator-row{display:flex;align-items:center;padding:1px 8px}.cw-indicator-row>button:last-child{flex:1;text-align:left}.cw-chart .vela-workspace{height:100%!important}.cw-chart .vela-topbar{min-height:32px!important}.cw-chart .vela-topbar:empty{display:none}@container app-content (max-width:1250px){.cw-periods button{padding:3px 5px}.cw-version{display:none}.cw-header{gap:2px}}@media(max-width:950px){.cw-vertical-resizer{display:none}.cw-header{overflow-x:auto}.cw-bottom-tabs{gap:3px}}
 
 .cw-icon{display:inline-block;width:18px;height:18px;flex-shrink:0;vertical-align:middle}
+.cw-header>.cw-toolbar-action{display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.chart-workspace .cw-header>.cw-sidebar-toggle{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0}
 .cw-starred{fill:currentColor}
 .chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(button,select,input):focus-visible,.chart-workspace summary:focus-visible{outline:2px solid var(--cw-accent);outline-offset:1px}
 .cw-symbol{display:inline-flex;align-items:center;gap:5px}
@@ -242,6 +257,8 @@ onBeforeUnmount(() => {
 .cw-chart .vela-widget-bottombar{min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-inline:contain}
 .cw-chart .vela-widget-bottombar>*{flex-shrink:0}
 .cw-chart .vela-ot-row[data-selected]{box-shadow:none}
+.cw-chart .vela-statusline .vela-sl-meta{display:none!important}
+.cw-chart .vela-ws-grid[data-multi='1'] .vela-cell[data-active='1']::after{border:1px solid var(--ui-borderStrong)}
 .cw-chart .vela-sl-identity>select.cw-cell-timeframe{flex:none;width:auto;max-width:none;min-height:24px;padding:0 2px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--vela-fg-muted);font:inherit;cursor:pointer}
 .cw-chart .vela-sl-identity>select.cw-cell-timeframe:hover{background:var(--vela-hover);color:var(--vela-fg)}
 .cw-chart .vela-sl-identity>select.cw-cell-timeframe:focus-visible{outline:2px solid var(--vela-focus);outline-offset:1px}

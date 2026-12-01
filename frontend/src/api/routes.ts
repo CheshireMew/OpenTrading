@@ -33,6 +33,9 @@ const routeTemplates = {
   chart_document: "/chart-workspace/{kind}/{key}",
   chart_documents: "/chart-workspace/{kind}",
   chart_get_pine_run: "/chart-workspace/pine-runs/{key}",
+  chart_pattern_search: "/chart-workspace/pattern-searches",
+  chart_pattern_search_cancel: "/chart-workspace/pattern-searches/{key}/cancel",
+  chart_pattern_search_status: "/chart-workspace/pattern-searches/{key}",
   chart_pine_records: "/chart-workspace/pine-runs/{key}/records",
   chart_pine_runs: "/chart-workspace/pine-runs",
   chart_quotes: "/chart-workspace/quotes",
@@ -164,6 +167,9 @@ const endpointQueryContracts = {
   chart_document: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_documents: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_get_pine_run: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_pattern_search: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_pattern_search_cancel: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_pattern_search_status: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pine_records: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pine_runs: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_quotes: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -263,6 +269,9 @@ export type ApiRouteResponseMap = {
   chart_document: ChartWorkspaceTypes.WorkspaceDocument
   chart_documents: Array<ChartWorkspaceTypes.WorkspaceDocument>
   chart_get_pine_run: ChartWorkspaceTypes.PineRun
+  chart_pattern_search: ChartWorkspaceTypes.PatternSearchJob
+  chart_pattern_search_cancel: ChartWorkspaceTypes.PatternSearchJob
+  chart_pattern_search_status: ChartWorkspaceTypes.PatternSearchJob
   chart_pine_records: ChartWorkspaceTypes.PineRecords
   chart_pine_runs: Array<ChartWorkspaceTypes.PineRun>
   chart_quotes: Array<ChartWorkspaceTypes.ChartQuote>
@@ -362,6 +371,9 @@ export type ApiRouteBodyMap = {
   chart_document: never
   chart_documents: never
   chart_get_pine_run: never
+  chart_pattern_search: ChartWorkspaceTypes.PatternSearchRequest
+  chart_pattern_search_cancel: never
+  chart_pattern_search_status: never
   chart_pine_records: never
   chart_pine_runs: never
   chart_quotes: never
@@ -461,6 +473,9 @@ export type ApiRoutePathMap = {
   chart_document: { kind: string | number; key: string | number }
   chart_documents: { kind: string | number }
   chart_get_pine_run: { key: string | number }
+  chart_pattern_search: never
+  chart_pattern_search_cancel: { key: string | number }
+  chart_pattern_search_status: { key: string | number }
   chart_pine_records: { key: string | number }
   chart_pine_runs: never
   chart_quotes: never
@@ -560,6 +575,9 @@ export type ApiRouteQueryMap = {
   chart_document: ChartWorkspaceTypes.ChartDocumentQueryParams
   chart_documents: never
   chart_get_pine_run: never
+  chart_pattern_search: never
+  chart_pattern_search_cancel: never
+  chart_pattern_search_status: never
   chart_pine_records: ChartWorkspaceTypes.ChartPineRecordsQueryParams
   chart_pine_runs: never
   chart_quotes: ChartWorkspaceTypes.ChartQuotesQueryParams

@@ -251,6 +251,42 @@ const pickingBridge = `${pickingMarker}
             return { id: drawing.id, price: drawing.priceLabel(), period: drawing.timeLabel(proj) };
           }
         };
+      case "opentrading.visibleCandleRange": {
+        const range = this.coords.visibleLogicalRange();
+        const first = this.bars[Math.max(0, Math.floor(range.from))];
+        const last = this.bars[Math.min(this.bars.length - 1, Math.ceil(range.to))];
+        return first && last ? { from: first.time, to: last.time } : null;
+      }
+      case "opentrading.viewport":
+        return this.coords.barCount > 0 && this.coords.width > 0 ? {
+          range: this.coords.visibleTimeRange(),
+          rightOffset: this.coords.getViewport().rightOffset,
+          setRightMargin: (bars) => this.applyViewport({ ...this.coords.getViewport(), rightOffset: bars })
+        } : null;
+      case "opentrading.priceScale": {
+        const pane = this.scene.panes.get(PRICE_PANE_ID);
+        return {
+          range: pane?.manualScale ? { min: pane.manualScale.min, max: pane.manualScale.max } : null,
+          onlyPrice: this.openTradingScalePriceOnly !== false,
+          restore: (range) => {
+            if (!pane) return;
+            if (range) this.setManualScale(pane, { ...range, log: paneLogScale(this.scene, pane) });
+            else {
+              pane.manualScale = null;
+              pane.initialized = false;
+              this.scheduler?.invalidate(4 /* Full */);
+            }
+            this.axisScaleButtons?.reposition();
+          }
+        };
+      }
+      case "scalePriceOnly":
+        return this.openTradingScalePriceOnly !== false;
+      case "opentrading.paneScaleAtClient":
+        return (clientY) => {
+          const y = clientY - this.plot.getBoundingClientRect().top;
+          return this.paneScaleInfos().find((p) => y >= p.top && y < p.top + p.height) ?? null;
+        };
 `
 
 // All application entry points must use the same correction. Validate every
@@ -261,6 +297,14 @@ for (const name of files) {
   const file = new URL('dist/' + name, root)
   const original = fs.readFileSync(file, 'utf8')
   let source = original
+  // Comparison symbols switch between the shared percent scale and their own
+  // price scale in place. Preserve the SDK's defaults for all other moves.
+  const moveBefore = '      return { paneId: "price", ownScale: !model.overlay };'
+  const moveAfter = '      return { paneId: "price", ownScale: typeof target === "object" && typeof target.ownScale === "boolean" ? target.ownScale : !model.overlay };'
+  if (!source.includes(moveAfter)) {
+    if (!source.includes(moveBefore)) throw new Error(`Unexpected Vela pane scale routing: ${name}`)
+    source = source.replace(moveBefore, moveAfter)
+  }
   const candleStart = source.indexOf(candleSignature), candleEnd = source.indexOf('\nfunction aggregateCandleColumns', candleStart)
   if (candleStart < 0 || candleEnd < 0) throw new Error(`Unexpected Vela candle geometry: ${name}`)
   const geometry = source.slice(candleStart, candleEnd)
@@ -281,6 +325,12 @@ for (const name of files) {
   if (!source.includes(classicsAfter)) {
     if (!source.includes(classicsBefore)) throw new Error(`Unexpected Vela classic indicator registration: ${name}`)
     source = source.replace(classicsBefore, classicsAfter)
+  }
+  const profileBefore = '  registerNativeIndicator(vpvrDescriptor);'
+  const profileAfter = '  if (!getNativeIndicator("vpvr")) registerNativeIndicator(vpvrDescriptor);'
+  if (!source.includes(profileAfter)) {
+    if (!source.includes(profileBefore)) throw new Error(`Unexpected Vela volume-profile registration: ${name}`)
+    source = source.replace(profileBefore, profileAfter)
   }
   // A frozen price window keeps its bounds, but must use the selected mapping.
   // Boolean feature writes (axis menu / shortcuts) and applyConfig otherwise leave
@@ -308,7 +358,7 @@ for (const name of files) {
         pane.initialized = true;
         continue;
       }`
-  for (const [before, after] of [
+  if (!source.includes('      const priceOnly = pane === pricePane')) for (const [before, after] of [
     [scaleLoopBefore, scaleLoopAfter],
     ['      pane.scaleTarget = computePaneScale(masterModels, this.bars, includeCandles, i0, i1, dr, paneLogScale(this.scene, pane), (id) => this.scene.offsetOf(id));\n      pane.percentBaseline = pane.kind === "price" ? this.bars[i0]?.close ?? 0 : this.firstVisibleValue(masterModels, i0);',
       '      pane.scaleTarget = computePaneScale(masterModels, this.bars, includeCandles, i0, i1, dr, log, (id) => this.scene.offsetOf(id));'],
@@ -317,6 +367,56 @@ for (const name of files) {
   ]) {
     if (source.includes(after)) continue
     if (!source.includes(before)) throw new Error(`Unexpected Vela price-scale mapping: ${name}`)
+    source = source.replace(before, after)
+  }
+  // Fit the visible price series by default. Distant study levels/drawings must
+  // not flatten candles; comparison symbols remain price series on their shared
+  // scale, and independent indicator scales keep their own autoscale pass.
+  for (const [before, after] of [
+    ['"paneScales", "autoScale", "timezone"', '"paneScales", "autoScale", "scalePriceOnly", "timezone"'],
+    ['      case "autoScale":\n        for (const pane of this.scene.panes.values()) {\n          pane.manualScale = value ? null : { ...pane.scale };\n        }\n        break;',
+      `      case "scalePriceOnly":
+        this.openTradingScalePriceOnly = Boolean(value);
+        break;
+      case "autoScale": {
+        const scoped = value && typeof value === "object";
+        const automatic = scoped ? Boolean(value.value) : Boolean(value);
+        const panes = scoped ? [this.scene.panes.get(value.pane)] : this.scene.panes.values();
+        for (const pane of panes) {
+          if (!pane) continue;
+          pane.manualScale = automatic ? null : { ...pane.scale };
+          if (automatic) pane.initialized = false;
+        }
+        this.axisScaleButtons?.reposition();
+        break;
+      }`],
+    ['      let dr = this.chrome.paneDrawingsRange(masterModels, this.scene, pane === pricePane, vr);',
+      `      const priceOnly = pane === pricePane && this.openTradingScalePriceOnly !== false && !this.scene.candlesHidden;
+      const scaleModels = priceOnly ? masterModels.filter((m) => m.native?.type === "opentrading-comparison") : masterModels;
+      let dr = priceOnly ? null : this.chrome.paneDrawingsRange(masterModels, this.scene, pane === pricePane, vr);`],
+    ['        const or = overlaySeriesRange(this.scene.indicators.values(), i0, i1, (id) => this.scene.offsetOf(id));',
+      '        const overlays = priceOnly ? [...this.scene.indicators.values()].filter((m) => m.native?.type === "opentrading-comparison") : this.scene.indicators.values();\n        const or = overlaySeriesRange(overlays, i0, i1, (id) => this.scene.offsetOf(id));'],
+    ['      pane.scaleTarget = computePaneScale(masterModels, this.bars, includeCandles, i0, i1, dr, log, (id) => this.scene.offsetOf(id));',
+      '      pane.scaleTarget = computePaneScale(scaleModels, this.bars, includeCandles, i0, i1, dr, log, (id) => this.scene.offsetOf(id));'],
+    ['      if (pane === pricePane && this.scene.tradeMarkers.visible && pane.bounds.height > 0) {',
+      '      if (pane === pricePane && !priceOnly && this.scene.tradeMarkers.visible && pane.bounds.height > 0) {'],
+    ['        pane.initialized = true;\n        continue;\n      }\n      const priceOnly =',
+      '        pane.initialized = true;\n      } else {\n      const priceOnly ='],
+    ['        pane.initialized = true;\n      }\n      for (const model of this.scene.ownScaleIndicatorsForPane(pane.id)) {',
+      '        pane.initialized = true;\n      }\n      }\n      for (const model of this.scene.ownScaleIndicatorsForPane(pane.id)) {'],
+    ['      invert: paneInvert(this.scene, p)\n    }));',
+      '      invert: paneInvert(this.scene, p),\n      auto: p.manualScale == null\n    }));'],
+    ['    pane.manualScale = pane.manualScale == null ? { ...pane.scale } : null;\n    this.scheduler?.invalidate(4 /* Full */);',
+      '    pane.manualScale = pane.manualScale == null ? { ...pane.scale } : null;\n    if (!pane.manualScale) pane.initialized = false;\n    this.scheduler?.invalidate(4 /* Full */);'],
+    ['  setHoverPane(paneId) {\n    if (this.hoverPaneId === paneId) return;',
+      '  setHoverPane(paneId) {\n    paneId ??= PRICE_PANE_ID;\n    if (this.hoverPaneId === paneId) return;'],
+    ['    this.plot.addEventListener("pointerleave", this.onPlotLeave);\n  }\n  button(label, title, onClick) {',
+      '    this.plot.addEventListener("pointerleave", this.onPlotLeave);\n    this.setHoverPane(PRICE_PANE_ID);\n  }\n  button(label, title, onClick) {'],
+    ['    this.autoBtn.classList.toggle("vela-axis-on", pane.auto);\n    this.logBtn.classList.toggle("vela-axis-on", pane.log);',
+      '    this.autoBtn.classList.toggle("vela-axis-on", pane.auto);\n    this.autoBtn.setAttribute("aria-pressed", String(pane.auto));\n    this.logBtn.classList.toggle("vela-axis-on", pane.log);\n    this.logBtn.setAttribute("aria-pressed", String(pane.log));'],
+  ]) {
+    if (source.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela autoscale path: ${name}`)
     source = source.replace(before, after)
   }
   // OpenTrading owns its live market previews. The SDK's cache is closed-only,
@@ -430,6 +530,70 @@ for (const name of files) {
     source = source.slice(0, start) + corrected + source.slice(end)
   }
   if (source !== original) updates.push({ file, source, name })
+}
+// Place price alerts in the menu model, so pointer and keyboard order agree.
+for (const name of ['chunk-EMB53WNQ.js', 'widget.cjs', 'workspace.cjs']) {
+  const file = new URL('dist/' + name, root)
+  const queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  const before = `    const chart = this.chart;
+    return [
+      ...bodyItems({
+        drawings: chart?.drawings.supported ? chart.drawings.all().length : 0,
+        indicators: chart?.indicators().length ?? 0
+      }),
+      ...this.contributed("body")
+    ];`
+  const after = `    const chart = this.chart;
+    const contributed = this.contributed("body");
+    const alerts = contributed.filter(item => item.id.startsWith("action:opentrading-price-alert-"));
+    const remaining = contributed.filter(item => !alerts.includes(item));
+    if (remaining.length) remaining[0].separatorBefore = true;
+    const items = bodyItems({
+      drawings: chart?.drawings.supported ? chart.drawings.all().length : 0,
+      indicators: chart?.indicators().length ?? 0
+    });
+    items.splice(1, 0, ...alerts.map(item => ({ ...item, separatorBefore: false })));
+    return [...items, ...remaining];`
+  if (original.includes(after)) continue
+  if (!original.includes(before)) throw new Error(`Unexpected Vela chart context menu: ${name}`)
+  const source = original.replace(before, after)
+  if (queued) queued.source = source
+  else updates.push({ file, source, name })
+}
+// Price-axis actions address the pane under the pointer, never every pane or
+// the active chart by proxy. Resetting the price scale leaves the time zoom put.
+for (const name of ['chunk-EMB53WNQ.js', 'widget.cjs', 'workspace.cjs']) {
+  const file = new URL('dist/' + name, root)
+  const queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  let source = original
+  for (const [before, after] of [
+    ['function priceAxisItems(s) {\n  return [\n    { id: "auto", label: "Auto (fits data to screen)", checked: s.auto },',
+      'function priceAxisItems(s) {\n  return [\n    { id: "reset-price-scale", label: "Reset price scale" },\n    { id: "auto", label: "Auto (fits data to screen)", checked: s.auto },\n    ...(s.priceOnly === void 0 ? [] : [{ id: "toggle:scalePriceOnly", label: "Scale price chart only", checked: s.priceOnly }]),'],
+    ['  paneAt(e) {\n    const panes = this.chart?.renderer.get("paneScales");',
+      '  paneAt(e) {\n    const atClient = this.chart?.renderer.get("opentrading.paneScaleAtClient");\n    if (typeof atClient === "function") return atClient(e.clientY);\n    const panes = this.chart?.renderer.get("paneScales");'],
+    ['          auto: this.chart?.renderer.get("autoScale") !== false,',
+      '          auto: pane?.auto ?? this.chart?.renderer.get("autoScale") !== false,\n          priceOnly: mainScale(pane) ? this.chart?.renderer.get("scalePriceOnly") : void 0,'],
+    ['    } else if (id === "auto") {\n      chart.renderer.set("autoScale", chart.renderer.get("autoScale") === false);',
+      '    } else if (id === "auto" || id === "reset-price-scale") {\n      const pane = this.lastPane;\n      chart.renderer.set("autoScale", { pane: pane?.id ?? "price", value: id === "reset-price-scale" || !(pane?.auto ?? chart.renderer.get("autoScale") !== false) });'],
+  ]) {
+    if (source.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela price-axis menu: ${name}`)
+    source = source.replace(before, after)
+  }
+  if (source !== original) {
+    if (queued) queued.source = source
+    else updates.push({ file, source, name })
+  }
+}
+const moveTypesFile = new URL('dist/options-D1AJKsn_.d.ts', root)
+const moveTypes = fs.readFileSync(moveTypesFile, 'utf8')
+const moveTypeBefore = "type MoveTarget = 'price' | {\n    pane: string;\n}"
+const moveTypeAfter = "type MoveTarget = 'price' | {\n    pane: string;\n    /** Override the target pane's default scale attachment. */\n    ownScale?: boolean;\n}"
+if (!moveTypes.includes(moveTypeAfter)) {
+  if (!moveTypes.includes(moveTypeBefore)) throw new Error('Unexpected Vela MoveTarget declaration')
+  updates.push({ file: moveTypesFile, source: moveTypes.replace(moveTypeBefore, moveTypeAfter), name: 'MoveTarget types' })
 }
 for (const { file, source, name } of updates) {
   fs.writeFileSync(file, source)

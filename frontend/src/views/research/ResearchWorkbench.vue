@@ -18,12 +18,8 @@
         </div>
       </section>
 
-      <div v-if="error" role="alert" class="border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
-        {{ error }}
-      </div>
-      <div v-if="feedback" role="status" class="border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
-        {{ feedback }}
-      </div>
+      <AppFeedback :message="error" />
+      <AppFeedback :message="feedback" kind="success" />
 
       <section v-if="showNewList" class="app-panel p-5">
         <h2 class="app-section-title">{{ t('research.createWatchlist') }}</h2>
@@ -38,7 +34,7 @@
       </section>
 
       <AppLoadingState v-if="initialLoading && !activeWatchlists.length" :label="t('research.loading')" />
-      <AppEmptyState v-else-if="!activeWatchlists.length && !archivedWatchlists.length && !showNewList" :title="t('ui.researchEmptyTitle')" :description="t('ui.researchEmptyHint')" :icon="BookmarkSquareIcon"><button type="button" class="app-button-primary" @click="showNewList = true">{{ t('research.newWatchlist') }}</button></AppEmptyState>
+      <AppEmptyState v-else-if="!activeWatchlists.length && !archivedWatchlists.length && !showNewList" :title="t('ui.researchEmptyTitle')"  :icon="BookmarkSquareIcon"><button type="button" class="app-button-primary" @click="showNewList = true">{{ t('research.newWatchlist') }}</button></AppEmptyState>
       <div v-if="activeWatchlists.length || archivedWatchlists.length" class="research-workspace" :class="{ 'has-detail': activeItem }">
         <aside class="research-list-pane min-w-0">
           <div class="app-panel-header flex items-center justify-between">
@@ -127,7 +123,7 @@
                   <span>{{ t('research.invalidationShort') }} {{ item.invalidationPrice ?? '--' }}</span>
                 </div>
               </button>
-              <AppEmptyState v-if="!activeItems.length" :title="t('research.noAssets')" :description="t('ui.researchAssetHint')"><button type="button" class="app-button-secondary" @click="showNewItem = true">{{ t('research.addAsset') }}</button></AppEmptyState>
+              <AppEmptyState v-if="!activeItems.length" :title="t('research.noAssets')" ><button type="button" class="app-button-secondary" @click="showNewItem = true">{{ t('research.addAsset') }}</button></AppEmptyState>
             </div>
 
             <details v-if="archivedItems.length" class="border-t px-4 py-3 dark:border-slate-700" style="border-color:var(--app-border)">
@@ -215,7 +211,7 @@
 
             <div v-else-if="activeTab === 'alerts'" class="space-y-5 p-5">
               <div class="flex items-center justify-between gap-3">
-                <p class="text-sm app-muted">{{ t('research.alertRuntimeHint') }}</p>
+
                 <button type="button" class="app-button-secondary shrink-0" :disabled="saving" @click="evaluateNow">{{ t('research.evaluateNow') }}</button>
               </div>
               <form class="space-y-3 border p-4 dark:border-slate-700" style="border-color:var(--app-border)" @submit.prevent="submitAlert">
@@ -277,6 +273,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import AppConfirmDialog from '@/components/AppConfirmDialog.vue'
 import type { ResearchWatchlistResponse, ResearchWatchItemResponse, ResearchNoteResponse } from '@/modules/research/contracts'
 import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'

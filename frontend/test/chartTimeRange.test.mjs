@@ -51,7 +51,7 @@ test('halving timeline resizes and pans the actual chart, preserves scale change
       const start=Date.UTC(2010,6,1),end=Date.UTC(2026,10,29),week=7*86400000;
       const items=Array.from({length:Math.floor((end-start)/week)+1},(_,i)=>{const close=100*Math.exp(i*.007)*(1.2+.35*Math.sin(i/33));return {timestamp:start+i*week,open:close,high:close*1.02,low:close*.98,close,volume:10}});
       marketHistoryApi.getPriceHistory=async()=>({symbol:'BTCUSDT',timeframe:'1d',items});
-      marketHistoryApi.getCurrentPrice=async()=>({current_price:59436,timestamp:'2026-11-29T00:00:00Z'});
+      marketHistoryApi.getCurrentPrice=async()=>({current_price:59436,status:'fresh',timestamp:'2026-11-29T00:00:00Z'});
       marketHistoryApi.getBitcoinHalving=async()=>({block_height:974000,block_timestamp:end,next_halving_height:1050000,estimated_at:Date.UTC(2028,3,12),confirmed_halvings_after_2024:[]});
       const component=(await import('/src/views/tools/Halving.vue')).default;
       window.errors=[];window.addEventListener('error',e=>errors.push(e.message));

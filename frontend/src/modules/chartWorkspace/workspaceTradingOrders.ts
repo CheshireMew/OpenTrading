@@ -8,7 +8,7 @@ export type WorkspaceTradingTarget = Pick<WorkspaceReplay | WorkspacePaper,
   'account' | 'active' | 'loading' | 'symbol' | 'timeframe' | 'chart' | 'roundedPrice'>
 export function createWorkspaceTradingOrders(deps: {
   target: Readonly<Ref<WorkspaceTradingTarget>>; replay: Pick<WorkspaceReplay, 'active' | 'now' | 'place'>
-  paper: () => Pick<WorkspacePaper, 'place' | 'error'>; beforeChange: () => void
+  paper: () => Pick<WorkspacePaper, 'place' | 'error'> & Partial<Pick<WorkspacePaper, 'close'>>; beforeChange: () => void
 }) {
 const t = deps.target, r = deps.replay
 const menu = ref<{price:number;y:number;quantity:number}>(), menuError = ref('')
@@ -24,7 +24,15 @@ async function place(side:Side,kind:OrderKind,price=t.value.account.price) {
   if(r.active.value){if(!r.place(side,kind,price))orderError.value=cw('replayInvalidOrder')}
   else if(!await deps.paper().place(side,kind,price))orderError.value=deps.paper().error.value||cw('replayInvalidOrder')
 }
-function remove(target:OrderTarget) { deps.beforeChange();orderError.value='';if (target==='entry' && t.value.account.position) t.value.account.close(stamp()); else t.value.account.cancel(target) }
+async function remove(target:OrderTarget) {
+  if(t.value.loading.value)return
+  deps.beforeChange();orderError.value=''
+  if (target==='entry' && t.value.account.position) {
+    const paper=deps.paper()
+    if(!r.active.value&&paper.close){if(!await paper.close())orderError.value=paper.error.value||cw('replayInvalidOrder')}
+    else t.value.account.close(stamp())
+  } else t.value.account.cancel(target,stamp())
+}
 function addExit(price:number) {
   menu.value=undefined
   const target=t.value.account.addExit(price,stamp())

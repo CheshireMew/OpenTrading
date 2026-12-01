@@ -6,22 +6,88 @@ import { ReplayAccount, type Side, type OrderKind } from './replayModel'
 import { quantityForAmount } from './replayQuantity'
 import { cw } from './locale'
 import { freshObservation } from './quoteFreshness'
+import type { PaperJournal } from './paperJournal'
+import type { PaperContext, PaperRecord } from './paperJournalModel'
 
 /** Real-time paper positions are independent of the historical replay account. */
 export function createWorkspacePaper(deps: {
   workspace: Ref<VelaWorkspace | undefined>; symbols: Ref<ChartSymbol[]>
   symbolId: Ref<string>; timeframe: Readonly<Ref<string>>
   subscribe: (id: string, timeframe: string, onQuote: (quote: LiveQuote) => void) => () => void
+  latestQuote?: (id: string) => LiveQuote | undefined
+  journal?: PaperJournal
 }) {
   const accounts = reactive(new Map<string, ReplayAccount>()), idle = reactive(new ReplayAccount())
   const symbol = computed(() => deps.symbols.value.find(info => info.id === deps.symbolId.value))
   const active = computed(() => accounts.has(deps.symbolId.value))
-  const amount = ref(1000), loading = ref(false), error = ref('')
+  const amount = ref(1000), loading = ref(!!deps.journal), error = ref(''), restored = ref(false)
   const subscriptions = new Map<string, () => void>()
-  const observed = new Map<string, number>()
+  const observed = new Map<string, LiveQuote>()
+  const contexts = new Map<string, PaperContext>(), trackers: ReturnType<PaperJournal['track']>[] = []
   const account = () => accounts.get(deps.symbolId.value) ?? idle
   const hasOrder = computed(() => !!account().order)
   let disposed = false
+  let initialization: Promise<void> | undefined
+  function ensure(info: ChartSymbol, saved?: PaperRecord) {
+    if (!accounts.has(info.id)) {
+      const target = reactive(new ReplayAccount())
+      accounts.set(info.id, target)
+      contexts.set(info.id, { mode: 'paper', sessionId: 'paper:' + info.id, symbol: info, timeframe: saved?.timeframe ?? deps.timeframe.value })
+      if (saved) {
+        const rows = deps.journal!.records.value.filter(row => row.mode === 'paper' && row.symbol.id === info.id).sort((a, b) => a.createdAt - b.createdAt)
+        target.restore({ pending: saved.state === 'pending' ? JSON.parse(JSON.stringify(saved.pending)) : undefined, position: saved.state === 'open' ? JSON.parse(JSON.stringify(saved.position)) : undefined,
+          trades: rows.flatMap(row => JSON.parse(JSON.stringify(row.fills))), price: saved.lastPrice })
+      }
+      if (deps.journal) trackers.push(deps.journal.track(target, () => contexts.get(info.id), saved))
+    }
+    return accounts.get(info.id)!
+  }
+  function receive(info: ChartSymbol, price: number, time: number) {
+    if (!disposed && Number.isFinite(price) && price > 0 && freshObservation(time) && time >= (observed.get(info.id)?.observedAt ?? -Infinity)) {
+      observed.set(info.id, { price, observedAt: time }); accounts.get(info.id)?.quote(price, time)
+    }
+  }
+  function latestQuote(info: ChartSymbol, fallback: LiveQuote) {
+    let latest = fallback
+    for (const quote of [observed.get(info.id), deps.latestQuote?.(info.id)]) {
+      if (quote && Number.isFinite(quote.price) && quote.price > 0 && freshObservation(quote.observedAt) && quote.observedAt > latest.observedAt) latest = quote
+    }
+    return latest
+  }
+  function subscribe(info: ChartSymbol) {
+    if (!subscriptions.has(info.id)) subscriptions.set(info.id, deps.subscribe(info.id, info.timeframes.includes('1m') ? '1m' : '1d',
+      update => receive(info, update.price, update.observedAt)))
+  }
+  async function initialize() {
+    if (!deps.journal) return
+    return initialization ??= (async () => {
+      loading.value = true
+      try {
+        await deps.journal!.ready
+        if (disposed || !deps.journal!.available.value) return
+        const rows = deps.journal!.records.value.filter(row => row.mode === 'paper')
+        const ids = [...new Set(rows.map(row => row.symbol.id))]
+        for (const id of ids) {
+          const history = rows.filter(row => row.symbol.id === id).sort((a, b) => a.createdAt - b.createdAt)
+          const saved = history.find(row => row.state === 'pending' || row.state === 'open') ?? history[history.length - 1]!
+          const info = deps.symbols.value.find(info => info.id === id) ?? saved.symbol
+          ensure(info, saved)
+          if (saved.state === 'pending' || saved.state === 'open') { restored.value = true; subscribe(info) }
+        }
+        const active = ids.filter(id => !!accounts.get(id)?.order)
+        if (active.length) {
+          for (const quote of await chartApi.quotes(active)) {
+            const info = contexts.get(quote.id)?.symbol
+            if (info && !quote.error && typeof quote.price === 'number') {
+              const current = latestQuote(info, { price: quote.price, observedAt: quote.updated_at })
+              receive(info, current.price, current.observedAt)
+            }
+          }
+        }
+      } catch (cause) { if (!disposed) error.value = cause instanceof Error ? cause.message : String(cause) }
+      finally { loading.value = false; if (!deps.journal!.available.value) initialization = undefined }
+    })()
+  }
   function roundedPrice(price: number) {
     const tick = Number(symbol.value?.metadata?.mintick) || 0.00000001
     return Number((Math.round(price / tick) * tick).toPrecision(12))
@@ -32,30 +98,43 @@ export function createWorkspacePaper(deps: {
     if (!Number.isFinite(budget) || budget <= 0) { error.value = cw('replayInvalidOrder');return false }
     loading.value = true; error.value = ''
     try {
+      if (deps.journal && (!deps.journal.available.value || deps.journal.error.value)) throw new Error(deps.journal.error.value || cw('browserStorageUnavailable'))
       const quote = (await chartApi.quotes([info.id]))[0]
       if (!quote?.price || quote.error || quote.id !== info.id || !freshObservation(quote.updated_at)) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
       if (disposed || deps.symbolId.value !== info.id || deps.workspace.value?.active !== cell) return false
-      const entryPrice = kind === 'market' ? quote.price : roundedPrice(price)
+      const current = latestQuote(info, { price: quote.price, observedAt: quote.updated_at })
+      const entryPrice = kind === 'market' ? current.price : roundedPrice(price)
       const quantity = quantityForAmount(budget, entryPrice, Number(info.metadata?.mincontract))
       if (!(quantity > 0)) { error.value = cw('replayInvalidOrder'); return false }
-      if (!accounts.has(info.id)) accounts.set(info.id, new ReplayAccount())
-      const target = accounts.get(info.id)!
+      const target = ensure(info)
+      contexts.set(info.id, { mode: 'paper', sessionId: 'paper:' + info.id, symbol: info, timeframe: deps.timeframe.value })
       const createdAt = Date.now()
-      observed.set(info.id, quote.updated_at)
-      target.quote(quote.price, quote.updated_at)
+      receive(info, current.price, current.observedAt)
       if (!target.place(side, kind, entryPrice, quantity, createdAt)) return false
-      if (!subscriptions.has(info.id)) subscriptions.set(info.id, deps.subscribe(info.id, info.timeframes.includes('1m') ? '1m' : '1d', update => {
-        if (!disposed && freshObservation(update.observedAt) && update.observedAt >= (observed.get(info.id) ?? Infinity)) {
-          observed.set(info.id, update.observedAt)
-          target.quote(update.price, update.observedAt)
-        }
-      }))
+      subscribe(info)
+      await deps.journal?.flush()
       return true
     } catch (cause) { if (!disposed) error.value = cause instanceof Error ? cause.message : String(cause); return false }
     finally { loading.value = false }
   }
-  function dispose() { disposed = true; for (const off of subscriptions.values()) off(); subscriptions.clear() }
-  return { active, symbol, timeframe: deps.timeframe, amount, loading, error, hasOrder, roundedPrice, place, dispose,
+  async function close() {
+    const info = symbol.value, target = account(), position = target.position
+    if (disposed || loading.value || !info || !position) return false
+    loading.value = true; error.value = ''
+    try {
+      const quote = (await chartApi.quotes([info.id]))[0]
+      if (!quote || quote.error || quote.id !== info.id || !freshObservation(quote.updated_at) || typeof quote.price !== 'number' || !(quote.price > 0)) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
+      if (disposed || deps.symbolId.value !== info.id) return false
+      const current = latestQuote(info, { price: quote.price, observedAt: quote.updated_at })
+      receive(info, current.price, current.observedAt)
+      if (target.position === position) target.close(Date.now())
+      await deps.journal?.flush()
+      return true
+    } catch (cause) { if (!disposed) error.value = cause instanceof Error ? cause.message : String(cause); return false }
+    finally { loading.value = false }
+  }
+  function dispose() { disposed = true; for (const off of subscriptions.values()) off(); subscriptions.clear(); trackers.forEach(tracker => tracker.dispose()) }
+  return { active, symbol, timeframe: deps.timeframe, amount, loading, error, restored, hasOrder, roundedPrice, place, close, initialize, dispose,
     get account() { return account() }, get chart() { return deps.workspace.value?.active.chart } }
 }
 export type WorkspacePaper = ReturnType<typeof createWorkspacePaper>

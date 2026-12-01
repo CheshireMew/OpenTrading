@@ -330,3 +330,69 @@ test('address rankings use an explicit chain and format the API win-rate ratio',
   assert.ok(mounted.state.addressChainOptions.every(option => option.value !== 'all'))
   mounted.unmount()
 })
+
+for (const invalidStatus of ['stale', 'unavailable']) test(`halving prices reject ${invalidStatus} quotes and recover without replacing a good observation`, async () => {
+  const previousWindow = globalThis.window
+  globalThis.window = { setInterval: () => 1, clearInterval() {} }
+  let response = { current_price: 999, timestamp: '2026-01-01T00:00:00Z', status: invalidStatus }
+  const history = { items: [], coverage: { complete: true, missing_ranges: [] } }
+  const { useHalvingMarketData } = load('modules/market/useHalvingMarketData.ts', {
+    './api': { marketHistoryApi: {
+      getCurrentPrice: async () => response,
+      getBitcoinHalving: async () => ({}),
+    } },
+    './priceHistoryStore': { usePriceHistoryStore: () => ({
+      readPriceHistory: () => history, getPriceHistoryError: () => '', isPriceHistoryLoading: () => false,
+      getPriceHistory: async () => history,
+    }) },
+  })
+  const mounted = mount(() => useHalvingMarketData(key => key))
+  try {
+    await settle()
+    assert.equal(mounted.state.currentPrice.value, null)
+    assert.ok(mounted.state.error.value)
+    response = { current_price: 100, timestamp: '2026-01-02T00:00:00Z', status: 'fresh' }
+    await mounted.state.retry()
+    assert.equal(mounted.state.currentPrice.value, 100)
+    assert.equal(mounted.state.currentPriceUpdatedAt.value, response.timestamp)
+    assert.equal(mounted.state.error.value, '')
+    response = { current_price: 999, timestamp: '2026-01-03T00:00:00Z', status: invalidStatus }
+    await mounted.state.retry()
+    assert.equal(mounted.state.currentPrice.value, 100)
+    assert.equal(mounted.state.currentPriceUpdatedAt.value, '2026-01-02T00:00:00Z')
+    assert.ok(mounted.state.error.value)
+  } finally {
+    mounted.unmount()
+    globalThis.window = previousWindow
+  }
+})
+
+test('halving history reports partial coverage while retaining available chart observations', async () => {
+  const previousWindow = globalThis.window
+  globalThis.window = { setInterval: () => 1, clearInterval() {} }
+  const history = vue.reactive({ items: [{ timestamp: 1767225600000, close: 100 }],
+    coverage: { complete: false, missing_ranges: [{ start_ts: 1767312000000, end_ts: 1767398400000 }] } })
+  const { useHalvingMarketData } = load('modules/market/useHalvingMarketData.ts', {
+    './api': { marketHistoryApi: {
+      getCurrentPrice: async () => ({ current_price: 101, status: 'fresh', timestamp: '2026-01-03T00:00:00Z' }),
+      getBitcoinHalving: async () => ({}),
+    } },
+    './priceHistoryStore': { usePriceHistoryStore: () => ({
+      readPriceHistory: () => history, getPriceHistoryError: () => '', isPriceHistoryLoading: () => false,
+      getPriceHistory: async () => history,
+    }) },
+  })
+  const mounted = mount(() => useHalvingMarketData(key => key))
+  try {
+    await settle()
+    assert.equal(mounted.state.historyData.value.length, 1)
+    assert.ok(mounted.state.error.value)
+    history.coverage.complete = true
+    await mounted.state.retry()
+    assert.equal(mounted.state.currentPrice.value, 101)
+    assert.equal(mounted.state.error.value, '')
+  } finally {
+    mounted.unmount()
+    globalThis.window = previousWindow
+  }
+})

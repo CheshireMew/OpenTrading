@@ -67,7 +67,7 @@ test('blocked autoplay cannot hold system or in-page notifications', async t => 
   const alerts = delivery(t), notifications = []
   global.Notification = class {
     static permission = 'granted'
-    constructor(title) { notifications.push(title) }
+    constructor(title, options) { notifications.push({ title, ...options }) }
   }
   window.Notification = Notification
   global.AudioContext = class {
@@ -77,7 +77,25 @@ test('blocked autoplay cannot hold system or in-page notifications', async t => 
   await alerts.deliverAlertEvent({ id: 'blocked', title: 'Blocked audio', payload: { notificationChannels: ['in_app', 'sound', 'windows'] } })
   assert.equal(alerts.alertNotices.value.length, 1)
   assert.equal(notifications.length, 1)
+  assert.equal(notifications[0].silent, false)
   assert.equal(alerts.alertDeliveryStatus.value, 'alertSoundBlocked')
+})
+
+test('an audio device failure still delivers the system notification and trigger event', async t => {
+  const alerts = delivery(t), notifications = []
+  global.Notification = class {
+    static permission = 'granted'
+    constructor(title, options) { notifications.push({ title, ...options }) }
+  }
+  window.Notification = Notification
+  global.AudioContext = class {
+    state = 'running'
+    createOscillator() { throw new DOMException('Audio device unavailable') }
+  }
+  await alerts.deliverAlertEvent(event(['in_app', 'sound', 'windows']))
+  assert.equal(alerts.alertNotices.value.length, 1)
+  assert.equal(notifications[0].silent, false)
+  assert.ok(alerts.events.includes('opentrading:alert-triggered'))
 })
 
 test('each in-page alert disappears eight seconds after its own arrival', async t => {

@@ -23,6 +23,270 @@ async function run(body) {
   try { return await page.evaluate(prepare+body) } finally {await page.close()}
 }
 
+const liveMonitor = `
+  const sockets=[],NativeSocket=window.WebSocket;
+  class Socket {
+    static OPEN=1;readyState=0;sent=[];
+    constructor(url,...args){if(!String(url).includes('/chart-workspace/stream'))return new NativeSocket(url,...args);sockets.push(this);queueMicrotask(()=>{this.readyState=1;this.onopen?.()})}
+    send(value){this.sent.push(JSON.parse(value))}close(){this.readyState=3}
+  }
+  window.WebSocket=Socket;
+  const {createApp,h}=await import('/test/helpers/vuePage.ts');
+  const {useDesktopAlertNotifications}=await import('/src/modules/research/useDesktopAlertNotifications.ts');
+  const delivered=[],notifications=[],tones=[];let resumes=0,requests=0;
+  window.addEventListener('opentrading:alert-triggered',event=>delivered.push(event.detail));
+  window.Notification=class {static permission='granted';constructor(title,options){notifications.push({title,...options})}};
+  window.AudioContext=class {
+    state='suspended';currentTime=0;destination={};
+    async resume(){resumes++;this.state='running'}
+    createOscillator(){return {frequency:{value:0},connect(){},start(){tones.push(1)},stop(){},disconnect(){}}}
+    createGain(){return {gain:{setValueAtTime(){},linearRampToValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){},disconnect(){}}}
+  };
+  // No periodic callback is allowed to rescue these live-delivery tests.
+  const interval=window.setInterval;
+  window.setInterval=(callback,delay,...args)=>delay===3000?0:interval(callback,delay,...args);
+  window.fetch=()=>{requests++;return new Promise(()=>{})};
+  const app=createApp({setup(){useDesktopAlertNotifications();return()=>h('div')}});app.mount('#app');
+  const activeSubscription=(symbol='binance:spot:BTCUSDT')=>sockets.at(-1)?.sent.findLast(row=>row.symbol===symbol&&row.type==='subscribe');
+  const emit=(close,extra={})=>{
+    const symbol=extra.symbol??'binance:spot:BTCUSDT',subscription=activeSubscription(symbol),socket=sockets.at(-1);
+    if(!subscription)throw Error('Missing alert subscription');
+    socket.sequence=(socket.sequence??0)+1;
+    socket.onmessage({data:JSON.stringify({type:'bar',symbol,timeframe:subscription.timeframe,generation:subscription.generation,
+      sequence:socket.sequence,live:true,observed_at:Date.now(),...extra,
+      bar:{time:Math.floor(Date.now()/60000)*60000,open:90,high:Math.max(90,close),low:Math.min(90,close),close,volume:1,...extra.bar}})});
+  };
+  const events=async()=> (await api.listEvents()).items;
+  const waitAsync=async check=>{const deadline=performance.now()+4000;while(!await check()){if(performance.now()>deadline)throw Error('Live alert did not settle');await new Promise(resolve=>setTimeout(resolve,5))}};
+  const ready=async()=>{await waitFor(()=>activeSubscription())};
+  const stop=()=>{app.unmount();window.setInterval=interval};
+`
+
+test('a hidden page rings once for a fast round trip while its quote request is hung', options, async () => {
+  const result=await run(`
+    await api.createAlert({...rule(),notificationChannels:['in_app','sound','windows']});
+    ${liveMonitor}
+    try {
+      await ready();await waitFor(()=>requests>0);window.dispatchEvent(new Event('pointerdown'));
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
+      document.dispatchEvent(new Event('visibilitychange'));
+      const time=Date.now()+20;
+      emit(105,{observed_at:time});emit(95,{observed_at:time+1});
+      await waitAsync(()=>delivered.length===1);
+      return {delivered:delivered.length,tones:tones.length,notifications:notifications.length,resumes,
+        stored:await count('alerts'),events:(await events()).length,hidden:document.hidden||document.visibilityState==='hidden',requests};
+    } finally {stop()}
+  `)
+  assert.deepEqual(result,{delivered:1,tones:3,notifications:1,resumes:1,stored:0,events:1,hidden:true,requests:1})
+})
+
+test('a rule placed at the current price triggers when the next price leaves the line', options, async () => {
+  const result=await run(`
+    await api.createAlert(rule({initialPrice:100}));
+    ${liveMonitor}
+    try {await ready();emit(101,{observed_at:Date.now()+20});await waitAsync(()=>delivered.length===1);
+      return {events:(await events()).length,value:delivered[0].payload.value};
+    } finally {stop()}
+  `)
+  assert.deepEqual(result,{events:1,value:101})
+})
+
+test('only a newly formed wick can trigger an out-and-back move after a rule is armed', options, async () => {
+  const result=await run(`
+    await api.createAlert(rule());
+    ${liveMonitor}
+    try {
+      await ready();const time=Date.now()+20;
+      emit(95,{observed_at:time,bar:{high:99,low:89}});
+      await waitAsync(async()=> (await api.getWorkbench()).alerts[0]?.lastValue===95);
+      // This next high formed after the baseline; its close already came back.
+      emit(95,{observed_at:time+1,bar:{high:105,low:89}});
+      await waitAsync(()=>delivered.length===1);return {events:(await events()).length,value:delivered[0].payload.value};
+    } finally {stop()}
+  `)
+  assert.deepEqual(result,{events:1,value:105})
+  assert.deepEqual(await run(`
+    await api.createAlert(rule());
+    ${liveMonitor}
+    try {
+      await ready();const time=Date.now()+20;
+      emit(95,{observed_at:time,bar:{time:time-60000,high:130,low:89}});
+      emit(95,{observed_at:time+1,bar:{time:time-60000,high:130,low:89}});
+      await waitAsync(async()=> (await api.getWorkbench()).alerts[0]?.lastObservedAt===time+1);
+      return {events:(await events()).length,active:await count('alerts')};
+    } finally {stop()}
+  `),{events:0,active:1})
+})
+
+test('repeated live crossings advance the baseline during cooldown and reject out-of-order prices', options, async () => {
+  const result=await run(`
+    const alert=await api.createAlert(rule({once:false}));
+    ${liveMonitor}
+    try {
+      await ready();let clock=Date.now()+20;Date.now=()=>clock;
+      emit(105);clock+=1000;emit(95);clock+=1000;emit(105);
+      clock+=59000;emit(95);clock+=1000;emit(105);emit(90,{observed_at:clock-61000});
+      await waitAsync(async()=> (await api.getWorkbench()).alerts[0]?.lastObservedAt===clock);
+      const row=(await api.getWorkbench()).alerts[0];
+      return {events:(await events()).length,enabled:row.enabled,lastValue:row.lastValue};
+    } finally {stop()}
+  `)
+  assert.deepEqual(result,{events:2,enabled:true,lastValue:105})
+})
+
+test('paused, edited, deleted and other-venue alerts cannot be triggered by a stale live subscription', options, async () => {
+  const result=await run(`
+    let alert=await api.createAlert(rule());
+    ${liveMonitor}
+    try {
+      await ready();let time=Date.now()+20;
+      alert=await api.updateAlert(alert.id,{...rule(),threshold:200,expectedVersion:alert.version});
+      emit(110,{observed_at:time++});
+      alert=await api.updateAlert(alert.id,{...rule(),enabled:false,expectedVersion:alert.version});
+      emit(105,{observed_at:time++});
+      await api.deleteAlert(alert.id,alert.version);
+      emit(105,{observed_at:time++});
+      const other=await api.createAlert(rule({chartSymbolId:'binance:usdm:BTCUSDT'}));
+      await waitFor(()=>activeSubscription('binance:usdm:BTCUSDT'));
+      emit(105,{observed_at:time++});
+      await navigator.locks.request('opentrading:alert-delivery',()=>{});
+      return {events:(await events()).length,remaining:(await api.getWorkbench()).alerts.map(row=>row.id),other:other.id};
+    } finally {stop()}
+  `)
+  assert.equal(result.events,0)
+  assert.deepEqual(result.remaining,[result.other])
+})
+
+test('live alerts reconnect and ignore historical and stale observations before the next crossing', options, async () => {
+  assert.deepEqual(await run(`
+    await api.createAlert(rule());
+    ${liveMonitor}
+    try {
+      await ready();let time=Date.now()+20;
+      emit(105,{live:false,observed_at:time++});
+      emit(105,{observed_at:time-3600000});
+      emit(95,{observed_at:time++});
+      await waitAsync(async()=> (await api.getWorkbench()).alerts[0]?.lastValue===95);
+      sockets[0].readyState=3;sockets[0].onclose();
+      await waitFor(()=>sockets.length===2&&sockets[1].sent.some(row=>row.type==='subscribe'));
+      time=Date.now()+20;
+      emit(105,{live:false,observed_at:time++});emit(105,{observed_at:time++});
+      await waitAsync(()=>delivered.length===1);return {events:(await events()).length,sockets:sockets.length};
+    } finally {stop()}
+  `),{events:1,sockets:2})
+})
+
+test('the actual chart keeps receiving candles while hidden and on another cached page', options, async () => {
+  const result=await run(`
+    await api.createAlert({...rule(),threshold:99999});
+    ${liveMonitor}
+    const {createRouter,createMemoryHistory,KeepAlive}=await import('/test/helpers/vuePage.ts');
+    const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+    const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const View=(await import('/src/views/ChartWorkspace.vue')).default;
+    const i18n=(await import('/src/i18n/index.ts')).default;
+    const info={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',name:'BTC/USDT',exchange:'binance',market:'spot',currency:'USDT',
+      timezone:'Etc/UTC',session:'24x7',timeframes:['1m','1h'],metadata:{mintick:.01}};
+    chartApi.symbols=async()=>[info];chartApi.documents=async()=>[];chartApi.quotes=async()=>[{id:info.id,price:95,updated_at:Date.now()}];
+    chartApi.bars=async query=>{
+      const step=query.timeframe==='1m'?60000:3600000,end=Math.floor((query.end??Date.now())/step)*step;
+      const start=query.start??end-(Number(query.limit??200)-1)*step;
+      return {symbol:info,bars:Array.from({length:Math.max(0,Math.min(Number(query.limit??200),Math.floor((end-start)/step)+1))},(_,i)=>{
+        const time=start+i*step;return {time,closeTime:time+step,open:90,high:99,low:89,close:95,volume:1,closed:time+step<=Date.now()};
+      })};
+    };
+    const Other={render:()=>h('p','Other page')},router=createRouter({history:createMemoryHistory(),routes:[
+      {path:'/',name:'Dashboard',component:View},{path:'/other',name:'Other',component:Other}]});
+    await router.push('/');await router.isReady();await import('/src/style.css');
+    const host=document.createElement('div');host.style.cssText='height:800px;width:1200px';document.body.append(host);
+    let view;const errors=[];
+    const chartApp=createApp({setup(){return()=>h(KeepAlive,null,{default:()=>router.currentRoute.value.path==='/'?h(View,{ref:vm=>{if(vm)view=vm}}):h(Other)})}}).use(i18n).use(router);
+    chartApp.config.errorHandler=error=>errors.push(String(error));chartApp.mount(host);
+    try {
+      await ready();await waitAsync(()=>view?.$.setupState.workspace);
+      const workspace=view.$.setupState.workspace,cell=workspace.active;await cell.chart.ready();await cell.chart.historyComplete();
+      const renderer=WorkspaceRenderer.forHost(cell.host);
+      await waitAsync(()=>sockets[0].sent.some(row=>row.type==='subscribe'&&row.timeframe==='1h'));
+      const publish=price=>{
+        const socket=sockets[0],sub=socket.sent.findLast(row=>row.type==='subscribe'&&row.timeframe==='1h');
+        socket.sequence=(socket.sequence??0)+1;const time=Math.floor(Date.now()/3600000)*3600000;
+        socket.onmessage({data:JSON.stringify({type:'bar',symbol:info.id,timeframe:'1h',generation:sub.generation,sequence:socket.sequence,
+          live:true,observed_at:Date.now()+20,bar:{time,closeTime:time+3600000,open:90,high:price,low:89,close:price,volume:1,closed:false}})});
+      };
+      Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'hidden'});
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});
+      document.dispatchEvent(new Event('visibilitychange'));publish(106);await waitAsync(()=>renderer.latestPrice===106);
+      const hidden=renderer.latestPrice;
+      await router.push('/other');publish(107);await waitAsync(()=>renderer.latestPrice===107);
+      const elsewhere=renderer.latestPrice;
+      await router.push('/');Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'visible'});
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'));
+      await waitAsync(()=>view.$.setupState.workspace===workspace&&renderer.latestPrice===107);
+      return {hidden,elsewhere,returned:renderer.latestPrice,unsubscribed:sockets[0].sent.some(row=>row.type==='unsubscribe'&&row.timeframe==='1h'),errors};
+    } finally {chartApp.unmount();stop()}
+  `)
+  assert.deepEqual(result,{hidden:106,elsewhere:107,returned:107,unsubscribed:false,errors:[]})
+})
+
+test('two open tabs commit and ring a shared crossing only once', options, async () => {
+  session ??= await browserSession()
+  const context=await session.context(),first=await session.page(context),second=await session.page(context)
+  try {
+    for (const [index,page] of [first,second].entries()) await page.evaluate(prepare+`
+      ${index===0?'await api.createAlert(rule());':''}
+      ${liveMonitor}
+      await ready();window.dispatchEvent(new Event('pointerdown'));
+      window.monitor={emit,delivered,tones,events,stop};
+    `)
+    const time=await first.evaluate('return Date.now()+20')
+    await Promise.all([first,second].map(page=>page.evaluate('monitor.emit(105,{observed_at:input})',time)))
+    let delivered=0,tones=0
+    const deadline=Date.now()+4000
+    do {
+      const states=await Promise.all([first,second].map(page=>page.evaluate('return {delivered:monitor.delivered.length,tones:monitor.tones.length}')))
+      delivered=states.reduce((sum,state)=>sum+state.delivered,0);tones=states.reduce((sum,state)=>sum+state.tones,0)
+      if (delivered) break
+      await new Promise(resolve=>setTimeout(resolve,20))
+    } while (Date.now()<deadline)
+    assert.equal(delivered,1);assert.equal(tones,3)
+    assert.equal(await first.evaluate('return (await monitor.events()).length'),1)
+  } finally {
+    for (const page of [first,second]) {await page.evaluate('window.monitor?.stop()').catch(()=>{});await page.close()}
+  }
+})
+
+test('a late HTTP quote cannot overwrite a newer live crossing baseline', options, async () => {
+  assert.deepEqual(await run(`
+    const alert=await api.createAlert({...rule({once:false}),cooldownMinutes:0});
+    const {evaluateBrowserPriceAlerts}=await import('/src/modules/research/browserResearch.ts');
+    let respond;window.fetch=()=>new Promise(resolve=>{respond=resolve});
+    const polling=evaluateBrowserAlerts();await waitFor(()=>respond);
+    const time=Date.now()+20,snapshots=[alert];
+    const live=(price,observed_at)=>({type:'bar',symbol:'binance:spot:BTCUSDT',timeframe:'1m',live:true,observed_at,
+      bar:{time:time-60000,open:price,high:price,low:price,close:price,volume:1}});
+    await evaluateBrowserPriceAlerts(live(105,time+1),snapshots);
+    respond(new Response(JSON.stringify([{id:'binance:spot:BTCUSDT',price:95,updated_at:time}])));await polling;
+    const afterPoll=(await api.getWorkbench()).alerts[0].lastValue;
+    await evaluateBrowserPriceAlerts(live(95,time+2),snapshots);
+    return {afterPoll,events:(await api.listEvents()).items.length,lastValue:(await api.getWorkbench()).alerts[0].lastValue};
+  `),{afterPoll:105,events:2,lastValue:95})
+})
+
+test('delayed index source time stays separate from notification time and legacy evaluation timestamps', options, async () => {
+  assert.deepEqual(await run(`
+    const baseline=Date.now()-15*60000,id='index:index:SPX';
+    const alert=await api.createAlert(rule({chartSymbolId:id,initialObservedAt:baseline}));
+    const {researchTransaction,researchPut}=await import('/src/modules/personal/browserResearchStore.ts');
+    // Older saved rules used wall time for evaluations; it is not a source cursor.
+    alert.lastEvaluatedAt=new Date().toISOString();await researchTransaction('readwrite',tx=>researchPut(tx,'alerts',alert));
+    const {evaluateBrowserPriceAlerts}=await import('/src/modules/research/browserResearch.ts');
+    const bar={time:baseline,open:90,high:105,low:89,close:105,volume:0};
+    const history=await evaluateBrowserPriceAlerts({type:'bar',symbol:id,timeframe:'1m',live:false,observed_at:baseline-60000,bar},[alert]);
+    const triggered=await evaluateBrowserPriceAlerts({type:'bar',symbol:id,timeframe:'1m',live:false,observed_at:baseline+60000,bar},[alert]);
+    return {history,triggered,events:(await api.listEvents()).items.length,stored:await count('alerts')};
+  `),{history:0,triggered:1,events:1,stored:0})
+})
+
 test('chart alerts add directly and reuse settings saved through the alert dialog', options, async () => {
   session ??= await browserSession()
   const context = await session.context(), page = await session.page(context)
@@ -58,7 +322,10 @@ test('chart alerts add directly and reuse settings saved through the alert dialo
         const canvas=renderer.cursorSurface.canvas,rect=canvas.getBoundingClientRect();
         canvas.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:rect.left+rect.width*.4,clientY:rect.top+rect.height*(.35+.12*addedCount++)}));
         const action=()=>document.querySelector('.vela-menu[data-state="open"] [data-vei-id*="opentrading-price-alert-"]');
-        await wait(action);action().click();await wait(()=>!controller.saving.value&&controller.alerts.value.length===expected);await settle();
+        await wait(action);
+        const rows=[...action().parentElement.querySelectorAll(':scope > .vela-menu-item')];
+        if(rows[0]?.dataset.veiId!=='reset-view'||rows[1]!==action())throw Error('Add alert must directly follow reset view');
+        action().click();await wait(()=>!controller.saving.value&&controller.alerts.value.length===expected);await settle();
       };
       const errors=[];window.addEventListener('error',e=>errors.push(e.message));
       await quickAdd();

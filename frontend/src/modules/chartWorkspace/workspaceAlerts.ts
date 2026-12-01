@@ -42,6 +42,11 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
     const tick = Number(deps.symbols.value.find(symbol => symbol.id === symbolId)?.metadata?.mintick) || 0.00000001
     return Number((Math.round(price / tick) * tick).toPrecision(12))
   }
+  function quoteBaseline(symbolId: string, quote: { price?: number | null; updated_at: number }, configuration: ResearchAlertResponse['configuration'] = {}) {
+    const { initialPrice: _price, initialObservedAt: _time, ...rest } = configuration ?? {}
+    return { ...rest, ...(freshAlertQuote({ id: symbolId, updated_at: quote.updated_at })
+      ? { initialPrice: quote.price!, initialObservedAt: quote.updated_at } : {}) }
+  }
 
   async function add(request?: { symbolId: string; price: number }) {
     if (saving.value || paused || disposed) return
@@ -78,7 +83,7 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
       const quote = baseline ? { price: baseline.price, error: undefined, updated_at: 0 } : (await chartApi.quotes([symbol.id]))[0]
       if (!quote?.price || quote.error) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
       const configuration = { chartSymbolId: symbol.id, once: draft.once,
-        ...(baseline || freshAlertQuote({ id: symbol.id, updated_at: quote.updated_at }) ? { initialPrice: quote.price } : {}) }
+        ...(baseline ? { initialPrice: quote.price } : quoteBaseline(symbol.id, quote)) }
       const payload: ResearchAlertCreateCommand = { symbol: symbol.name, name: `${symbol.name} · ${workspaceMarketLabel(symbol.id)} · ${formatNumber(price, 10)}`,
         metric: 'price', operator: draft.operator, threshold: price, enabled: true, cooldownMinutes: 1,
         notificationChannels: ['in_app', ...(draft.sound ? ['sound' as const] : []), ...(draft.windows ? ['windows' as const] : [])], configuration }
@@ -120,7 +125,7 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
         await enableAlertDelivery(alert.notificationChannels?.includes('sound') ?? false, alert.notificationChannels?.includes('windows') ?? false)
         const quote = (await chartApi.quotes([String(alert.configuration?.chartSymbolId)]))[0]
         if (!quote?.price || quote.error) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
-        payload.configuration = { ...alert.configuration, initialPrice: quote.price }
+        payload.configuration = quoteBaseline(String(alert.configuration?.chartSymbolId), quote, alert.configuration)
       }
       const saved = await live.save(alert.id, alert.version, { ...payload, enabled: !alert.enabled })
       if (!disposed) { live.upsert(saved); project() }
@@ -161,7 +166,7 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
       if (!quote?.price || quote.error) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
       const name = symbol ? `${symbol.name} · ${workspaceMarketLabel(symbol.id)} · ${formatNumber(price, 10)}` : alert.name
       const saved = await live.save(alert.id, alert.version, { ...alertCommand(alert), name, threshold: price,
-        configuration: { ...alert.configuration, initialPrice: quote.price } })
+        configuration: quoteBaseline(id, quote, alert.configuration) })
       if (!disposed) live.upsert(saved)
     } catch (cause) {
       if (missing(cause)) removeLocal(alert.id)

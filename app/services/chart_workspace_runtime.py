@@ -7,6 +7,7 @@ from app.services.chart_workspace_market import ChartWorkspaceMarket
 from app.services.chart_onchain_market import ChartOnchainMarket
 from app.services.chart_daily_history import ChartDailyHistory
 from app.services.chart_workspace_runs import ChartPineRuns
+from app.services.chart_pattern_search import ChartPatternSearch
 
 
 class ChartWorkspaceRuntime:
@@ -25,6 +26,7 @@ class ChartWorkspaceRuntime:
                 daily_history=ChartDailyHistory(market_data) if market_data is not None else None,
                 onchain=ChartOnchainMarket(cache_service=getattr(client, "cache_service", None)))
             self.runs.market = self.market
+            self.patterns = ChartPatternSearch(self.market)
             self.closed = False
         except BaseException:
             self._ownership.__exit__(None, None, None)
@@ -35,6 +37,7 @@ class ChartWorkspaceRuntime:
             return
         self.closed = True
         try:
+            await self.patterns.close()
             await self.runs.close()
         finally:
             try:

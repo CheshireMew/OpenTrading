@@ -24,6 +24,7 @@ export class OpenTradingProvider implements DataProvider {
   private paused = false
   private callbacks = new Map<string,Set<(bar:OHLCV)=>void>>()
   private quoteCallbacks = new Map<string,Set<(quote:LiveQuote)=>void>>()
+  private latestQuotes = new Map<string, LiveQuote>()
   private requests = new Set<AbortController>()
   private inFlight = new Map<string,Promise<OHLCV[]>>()
   private catalogRequests = new Map<string, Promise<void>>()
@@ -208,6 +209,10 @@ export class OpenTradingProvider implements DataProvider {
     this.syncSubscription(key)
     return ()=>{listeners!.delete(onQuote);if(!listeners!.size)this.quoteCallbacks.delete(key);this.syncSubscription(key)}
   }
+  latestQuote(ticker: string): LiveQuote | undefined {
+    const quote = this.latestQuotes.get(fromVela(ticker))
+    return quote && freshObservation(quote.observedAt) ? { ...quote } : undefined
+  }
   private syncSubscription(key: string) {
     const wanted = this.quoteCallbacks.has(key) || !this.paused && this.callbacks.has(key)
     const [symbol, tf] = JSON.parse(key)
@@ -317,10 +322,18 @@ export class OpenTradingProvider implements DataProvider {
       } else this.publish(key, data.bar)
     }
     // Historical repair bars must update charts, never execute live orders.
-    if(data.live===true && freshObservation(data.observed_at)) {
+    if(data.live===true && data.bar.close > 0 && freshObservation(data.observed_at)) {
       const quote = { price: data.bar.close, observedAt: data.observed_at! }
-      this.onQuote?.(data.symbol, quote)
-      for(const cb of this.quoteCallbacks.get(key)??[]) cb(quote)
+      const previous = this.latestQuotes.get(data.symbol)
+      if (!previous || quote.observedAt >= previous.observedAt) {
+        this.latestQuotes.set(data.symbol, quote)
+        this.onQuote?.(data.symbol, quote)
+        // Candle channels have separate periods; the current tradable price belongs
+        // to the symbol. A 5m chart tick must also reach orders watching its 1m feed.
+        for (const [channel, listeners] of this.quoteCallbacks) {
+          if (JSON.parse(channel)[0] === data.symbol) for (const cb of listeners) cb(quote)
+        }
+      }
     }
   }
   private receiveStatus(key: string, data: MarketStatusMessage) {
@@ -337,6 +350,7 @@ export class OpenTradingProvider implements DataProvider {
     for(const request of this.requests) request.abort()
     this.callbacks.clear();this.subscriptions.clear()
     this.quoteCallbacks.clear()
+    this.latestQuotes.clear()
     this.lastBars.clear()
     this.lastCloses.clear()
     this.historyErrors.clear()

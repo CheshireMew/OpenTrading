@@ -216,6 +216,21 @@ def test_session_markets_are_not_synthesized():
     assert aggregate_complete(candles(3)[1:], "5m", "15m") == []
 
 
+@pytest.mark.parametrize("symbol", ["BTC/USDT", "okx:BTC/USDT", "binance:usdm:BTCUSDT"])
+def test_missing_higher_period_uses_only_complete_same_market_candles(installed_database_runtime, symbol):
+    store = KlineStore(database_runtime=installed_database_runtime)
+    rows = candles(12)
+    other = "binance:usdm:BTCUSDT" if symbol != "binance:usdm:BTCUSDT" else "BTC/USDT"
+    store.save(symbol, "5m", rows[:-1])
+    store.save(other, "5m", [rows[-1]])
+    assert store.get_range(symbol, "1h", START, START + 3_600_000 - 1) == []
+    store.save(symbol, "5m", [rows[-1]])
+    expected = aggregate_complete(rows, "5m", "1h")
+    assert store.get_range(symbol, "1h", START, START + 3_600_000 - 1) == expected
+    assert store.get_before(symbol, "1h", START + 3_600_000, 1) == expected
+    assert count_hot(installed_database_runtime, "1h") == 0
+
+
 def test_crypto_week_and_leap_month_follow_calendar_boundaries(installed_database_runtime):
     store = KlineStore(database_runtime=installed_database_runtime)
     february = int(datetime(2024, 2, 1, tzinfo=timezone.utc).timestamp() * 1000)

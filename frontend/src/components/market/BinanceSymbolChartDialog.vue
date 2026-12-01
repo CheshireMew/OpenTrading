@@ -58,6 +58,7 @@
         </div>
       </header>
 
+      <AppFeedback :message="contractDetailError" :active="open" />
       <div class="binance-chart-body grid min-h-0 flex-1 overflow-y-auto bg-[var(--ui-panel)] lg:overflow-hidden" :class="hasSidePanel ? 'lg:grid-cols-[minmax(0,1fr)_460px]' : ''">
         <div class="binance-chart-plot relative min-h-[320px] sm:min-h-[420px]">
           <MarketChart :symbol="`binance:${market || 'spot'}:${symbol}`" :timeframe="timeframe" :title="title" />
@@ -132,9 +133,6 @@
           <div v-if="contractDetailLoading" class="mt-5 border border-[var(--ui-border)] bg-[var(--ui-panel)] px-4 py-3 text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-400">
             {{ t('binanceMarket.contractDetail.loading') }}
           </div>
-          <div v-else-if="contractDetailError" class="mt-5 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-600 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
-            {{ contractDetailError }}
-          </div>
 
           <section v-if="contractDetail" class="mt-5 space-y-4">
             <div>
@@ -193,6 +191,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { XMarkIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
 import { RouterLink } from 'vue-router'
 import AddToResearchButton from '@/components/research/AddToResearchButton.vue'
@@ -250,7 +249,7 @@ const renderVerdict = (value: string | null | undefined) => props.formatVerdict?
 const renderFollowStatus = (value: string | null | undefined) => props.formatFollowStatus?.(value) ?? value ?? '--'
 const renderReason = (value: string | null | undefined) => props.formatReason?.(value) ?? value ?? '--'
 
-const hasSidePanel = computed(() => Boolean(props.monitorItem || props.contractDetail || props.contractDetailLoading || props.contractDetailError))
+const hasSidePanel = computed(() => Boolean(props.monitorItem || props.contractDetail || props.contractDetailLoading))
 const openInterestRows = computed(() => props.contractDetail?.open_interest.items?.slice(-6).reverse() || [])
 const takerVolumeRows = computed(() => props.contractDetail?.taker_volume.items?.slice(-6).reverse() || [])
 const basisRows = computed(() => props.contractDetail?.basis.items?.slice(-6).reverse() || [])

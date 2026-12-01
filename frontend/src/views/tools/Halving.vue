@@ -14,9 +14,7 @@
             {{ daysToHalving }} {{ $t('halving.daysLeft') }}
           </span>
         </div>
-        <p v-if="halvingEstimateFailed" class="mt-1 text-xs text-stone-500 dark:text-slate-400" role="status">
-          {{ $t(nextHalvingDate ? 'halving.estimateStale' : 'halving.estimateUnavailable') }}
-        </p>
+        <AppFeedback :message="halvingEstimateFailed?$t(nextHalvingDate?'halving.estimateStale':'halving.estimateUnavailable'):''" kind="warning" />
       </div>
 
       <!-- Card 2: Price -->
@@ -46,10 +44,7 @@
       </div>
     </div>
 
-    <div v-if="error" role="alert" class="flex flex-col gap-3 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200 sm:flex-row sm:items-center sm:justify-between">
-      <span>{{ error }}</span>
-      <button type="button" class="app-button-secondary app-touch-target flex-shrink-0" @click="retry">{{ $t('halving.retry') }}</button>
-    </div>
+    <AppFeedback :message="error" :action-label="$t('halving.retry')" @action="retry" />
 
     <!-- Main Chart -->
     <div class="app-panel halving-chart-panel">
@@ -113,6 +108,7 @@
 </template>
 
 <script setup>
+import AppFeedback from '@/components/AppFeedback.vue'
 import { ClockIcon, ChartBarIcon } from '@heroicons/vue/24/outline'
 import ChartTimeRange from '@/components/ChartTimeRange.vue'
 import { useHalvingPage } from '@/modules/market'

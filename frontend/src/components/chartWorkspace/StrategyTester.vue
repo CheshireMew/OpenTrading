@@ -22,8 +22,8 @@
       <select v-else-if="field.options" v-model="inputs[field.title]"><option v-for="option in field.options" :key="String(option)" :value="option">{{ option }}</option></select>
       <input v-else v-model="inputs[field.title]" :type="['int','float','price','time'].includes(field.type)?'number':'text'" :step="field.step??'any'" />
     </label></div>
-    <p v-if="error" role="alert" class="cw-error">{{ messageText(error) }}</p>
-    <div v-if="requestError" role="alert" class="cw-error tester-recovery"><span>{{ messageText(requestError) }}</span><button type="button" :disabled="retrying" @click="retrySelected">{{ cw('retryRequest') }}</button></div>
+    <AppFeedback :message="messageText(error)" />
+    <AppFeedback :message="messageText(requestError)" :action-label="cw('retryRequest')" :action-disabled="retrying" @action="retrySelected" />
     <div v-if="selected" class="run-status" role="status">{{ phaseText }} <progress v-if="running" :key="selected.progress?.phase??selected.status" :value="percentage" max="100" :aria-label="phaseText" /> <span v-if="running&&percentage!==undefined">{{ Math.round(percentage) }}%</span> <span v-if="running&&selected.progress?.completed!=null&&selected.progress.unit==='candles'">{{ cw('processedCandles',{count:selected.progress.completed}) }}</span> <span v-if="selected.error" class="cw-error">{{ messageText(selected.error) }}</span></div>
     <div v-if="selected?.status==='completed'" class="tester-result">
       <p class="result-context">{{ selected.request.symbol }} · {{ selected.request.timeframe }} · {{ stamp(selected.request.start) }} – {{ stamp(selected.request.end) }}</p>
@@ -37,6 +37,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { DARK_PALETTE } from '@/theme/palette.mjs'
 import { computed,nextTick,onActivated,onBeforeUnmount,onDeactivated,onMounted,ref,watch } from 'vue'
 import { apiErrorMessage } from '@/api/request'

@@ -123,6 +123,8 @@ class ResearchAlertRuntime:
         value = metrics.get(metric)
         if value is None and metric == "price":
             response = await self._market_query.get_current_price(symbol=rule["symbol"], timeframe="1h")
+            if response.status != "fresh":
+                return None
             return self._float(response.current_price)
         return value
 

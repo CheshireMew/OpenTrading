@@ -6,6 +6,7 @@ import { localizeCanvasDates } from './canvasLocale'
 import { REPLAY_ORDER_LAYER, type ReplayLayerSource } from './replayOrderLayer'
 import { INDICATOR_SELECTION_LAYER, installIndicatorInteraction, type IndicatorPicking } from './indicatorInteraction'
 import { installMeasurementHover, type MeasurementPicking } from './measurementHover'
+import { VOLUME_PROFILE_LAYER } from './volumeProfileLayer'
 import './closeOnlyHistory'
 import './priceDeviationLayer'
 
@@ -60,6 +61,9 @@ export function readableCandleRange(bars: readonly OHLCV[], width: number) {
 }
 
 type GridSource = () => { config: ChartConfig; visible: boolean; onViewport: (range: VisibleRange) => void }
+type WorkspaceViewport = { range: VisibleRange; rightOffset: number; setRightMargin: (bars: number) => void }
+export type ManualPriceRange = { min: number; max: number }
+export type WorkspacePriceScale = { range: ManualPriceRange | null; onlyPrice: boolean; restore: (range: ManualPriceRange | null) => void }
 
 // Add coordinate-bound minor lines through Vela's public layer API. The native
 // major grid, axis labels and every indicator keep their existing rendering path.
@@ -145,6 +149,12 @@ registerRendererLayer({
 })
 
 export class WorkspaceRenderer extends NativeRenderer {
+  override setNativeData(type: string, data: unknown) {
+    if (type === 'vpvr') {
+      super.setNativeData('vpvr', null)
+      super.setNativeData(VOLUME_PROFILE_LAYER, data)
+    } else super.setNativeData(type, data)
+  }
   private static mounted = new Set<WorkspaceRenderer>()
   static forHost(host: HTMLElement) {
     return [...this.mounted].find(renderer => renderer.chartHost && host.contains(renderer.chartHost))
@@ -168,8 +178,31 @@ export class WorkspaceRenderer extends NativeRenderer {
   private disposeIndicatorInteraction?: () => void
   private disposeMeasurementHover?: () => void
   private historyViewport?: (range: VisibleRange) => void
+  private beforeSetBars?: () => void
+  private priceScaleChanged?: () => void
+  private priceScaleKey = 'true:auto'
   cursorSurface?: { plot: HTMLElement; canvas: HTMLCanvasElement }
   get hasReadableViewport() { return this.framed }
+  visibleCandleRange() { return this.readFeature('opentrading.visibleCandleRange') as VisibleRange | null }
+  viewportRange() { return (this.readFeature('opentrading.viewport') as WorkspaceViewport | null)?.range ?? null }
+  priceScaleRange() { return (this.readFeature('opentrading.priceScale') as WorkspacePriceScale | undefined)?.range ?? null }
+  onBeforeSetBars(listener: () => void) { this.beforeSetBars = listener }
+  restorePriceScale(range: ManualPriceRange | null) {
+    (this.readFeature('opentrading.priceScale') as WorkspacePriceScale | undefined)?.restore(range)
+  }
+
+  onPriceScaleChange(listener: () => void) {
+    this.priceScaleChanged = listener
+    return () => { if (this.priceScaleChanged === listener) this.priceScaleChanged = undefined }
+  }
+
+  restoreViewport(range: VisibleRange) {
+    this.setVisibleRange(range)
+    const viewport = this.readFeature('opentrading.viewport') as WorkspaceViewport | null
+    // Older snapshots clipped the right edge to the last candle's center.
+    // Restore its breathing room without changing zoom or a historical view.
+    if (viewport && viewport.rightOffset >= 0 && viewport.rightOffset < 0.5) viewport.setRightMargin(RIGHT_MARGIN_BARS)
+  }
 
   onHistoryViewport(listener: (range: VisibleRange) => void) {
     this.historyViewport = listener
@@ -204,13 +237,25 @@ export class WorkspaceRenderer extends NativeRenderer {
     this.setNativeData(REPLAY_ORDER_LAYER, this.replayOrders)
     this.setNativeData(PRICE_ALERT_LAYER, this.priceAlerts)
     this.setNativeData(GRID_LAYER, () => ({ config: this.getConfig(), visible: this.readFeature('gridlines') !== false,
-      onViewport: (range: VisibleRange) => this.historyViewport?.(range) }))
+      onViewport: (range: VisibleRange) => {
+        this.historyViewport?.(range)
+        // Vela emits viewport changes for time-pan/zoom only. Observe the
+        // painted manual price window too so an axis-only edit is autosaved.
+        const state = this.readFeature('opentrading.priceScale') as WorkspacePriceScale | undefined
+        const price = state?.range, key = `${state?.onlyPrice !== false}:${price ? `${price.min}:${price.max}` : 'auto'}`
+        if (key !== this.priceScaleKey) { this.priceScaleKey = key; this.priceScaleChanged?.() }
+      } }))
   }
 
   override setBars(bars: OHLCV[], options?: { preserveView?: boolean }) {
+    this.beforeSetBars?.()
+    const priceScale = this.beforeSetBars ? this.priceScaleRange() : null
     super.setBars(bars, options)
     this.priceBars = bars.slice()
     if (!this.framed) this.frameRecentCandles()
+    // Replacing period data reframes the time axis and clears manual scales
+    // inside Vela. Restore the user's price window before the next paint.
+    if (priceScale) this.restorePriceScale(priceScale)
   }
 
   override updateBar(bar: OHLCV) {
@@ -222,6 +267,8 @@ export class WorkspaceRenderer extends NativeRenderer {
 
   override destroy() {
     this.historyViewport = undefined
+    this.beforeSetBars = undefined
+    this.priceScaleChanged = undefined
     this.disposeIndicatorInteraction?.()
     this.disposeLocale?.()
     this.disposeMeasurementHover?.()

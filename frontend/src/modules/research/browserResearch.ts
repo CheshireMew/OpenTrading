@@ -2,6 +2,7 @@ import { ApiRequestError } from '@/api/request'
 import { freshAlertQuote } from '@/modules/chartWorkspace/quoteFreshness'
 import type { serverResearchApi } from './api'
 import type { ResearchAlertResponse } from './contracts'
+import type { MarketBarMessage } from '@/modules/chartWorkspace/marketStream'
 import { idbValue } from '@/modules/personal/browserDatabase'
 import { browserJson } from '@/modules/personal/browserRequest'
 import { researchTransaction, researchGet, researchPut, researchAll, researchPage, researchObjectStore, researchCreate, researchUpdate, researchSetArchived, researchRemove, researchEvent, prefixRange } from '@/modules/personal/browserResearchStore'
@@ -16,12 +17,63 @@ const archive = (kind: ResearchKind, id: string, expectedVersion: number, archiv
 
 export function alertTriggers(rule: ResearchAlertResponse, price: number, time: number) {
   const threshold = rule.threshold, previous = rule.lastValue, second = rule.secondaryThreshold
-  const above = previous != null && previous < threshold && price >= threshold
-  const below = previous != null && previous > threshold && price <= threshold
+  const above = previous != null && (previous < threshold && price >= threshold || previous === threshold && price > threshold)
+  const below = previous != null && (previous > threshold && price <= threshold || previous === threshold && price < threshold)
   const matches = { gt: price > threshold, gte: price >= threshold, lt: price < threshold, lte: price <= threshold,
     crosses: above || below, crosses_above: above, crosses_below: below,
     between: second != null && threshold <= price && price <= second, outside: second != null && (price < threshold || price > second) }
   return matches[rule.operator] && (!rule.lastTriggeredAt || time - Date.parse(rule.lastTriggeredAt) >= rule.cooldownMinutes * 60000)
+}
+const alertsChanged = () => window.dispatchEvent(new Event('opentrading:alerts-changed'))
+
+async function recordObservation(tx: IDBTransaction, rule: ResearchAlertResponse, price: number, observedAt: number, candidates = [price], checkedAt = observedAt) {
+  // Source time orders quotes/ticks; receipt time controls cooldown and the UI.
+  // Keep browser-only metadata separate so existing saved rules need no migration.
+  const stored = rule as ResearchAlertResponse & { lastObservedAt?: number; lastObservedVersion?: number }
+  if (rule.configuration?.chartSymbolId) {
+    if (stored.lastObservedVersion === rule.version && stored.lastObservedAt! >= observedAt) return false
+    stored.lastObservedAt = observedAt; stored.lastObservedVersion = rule.version
+  } else if (rule.lastEvaluatedAt && Date.parse(rule.lastEvaluatedAt) >= observedAt) return false
+  const matched = candidates.find(value => alertTriggers(rule, value, checkedAt))
+  const evaluatedAt = new Date(checkedAt).toISOString()
+  rule.lastValue = price; rule.lastEvaluatedAt = evaluatedAt
+  if (matched !== undefined) {
+    rule.lastTriggeredAt = evaluatedAt
+    if (rule.configuration?.once ?? !!rule.configuration?.chartSymbolId) rule.enabled = false
+    await researchEvent(tx, 'alert', rule, 'alert_triggered', { value: matched, threshold: rule.threshold,
+      notificationChannels: rule.notificationChannels, configuration: rule.configuration })
+  }
+  if (finishedAlert(rule)) researchObjectStore(tx, 'alerts').delete(rule.id)
+  else await researchPut(tx, 'alerts', rule)
+  return matched !== undefined
+}
+
+/** Commit every live observation in arrival order, independently of quote polling. */
+export async function evaluateBrowserPriceAlerts(message: MarketBarMessage, snapshots: ResearchAlertResponse[], previous?: MarketBarMessage, receivedAt = Date.now()) {
+  const observedAt = message.observed_at!
+  if (!freshAlertQuote({ id: message.symbol, updated_at: observedAt }) || message.bar.close <= 0 ||
+      !Number.isFinite(message.bar.close) || !message.live && !message.symbol.startsWith('index:')) return 0
+  return researchTransaction('readwrite', async tx => {
+    let triggered = 0
+    for (const snapshot of snapshots) {
+      const rule = await researchGet(tx, 'alerts', snapshot.id)
+      if (!rule?.enabled || rule.archivedAt || rule.version !== snapshot.version || rule.configuration?.chartSymbolId !== message.symbol) continue
+      const baselineAt = Number(rule.configuration.initialObservedAt)
+      if (baselineAt && observedAt <= baselineAt) continue
+      const delayed = message.symbol.startsWith('index:')
+      if (!baselineAt && !delayed && observedAt < Date.parse(rule.updatedAt)) continue
+      const candidates = [message.bar.close], armedAt = delayed && baselineAt ? baselineAt : Date.parse(rule.updatedAt)
+      // A new extreme proves a short excursion even if the close already came
+      // back. Never reuse a wick that formed before this rule was armed/edited.
+      const newBar = !previous || previous.bar.time !== message.bar.time
+      if (message.bar.time >= armedAt || !newBar && previous!.observed_at! >= armedAt) {
+        if (newBar || message.bar.high > previous!.bar.high) candidates.push(message.bar.high)
+        if (newBar || message.bar.low < previous!.bar.low) candidates.push(message.bar.low)
+      }
+      if (await recordObservation(tx, rule, message.bar.close, observedAt, candidates, receivedAt)) triggered++
+    }
+    return triggered
+  })
 }
 async function evaluateAlerts(signal?: AbortSignal) {
   const started = Date.now()
@@ -49,21 +101,17 @@ async function evaluateAlerts(signal?: AbortSignal) {
     for (const snapshot of rules) {
       const rule = await researchGet(tx, 'alerts', snapshot.id)
       if (!rule || !rule.enabled || rule.archivedAt || rule.version !== snapshot.version) continue
-      if (rule.lastEvaluatedAt && Date.parse(rule.lastEvaluatedAt) >= started) continue
       const quote = prices.get(String(rule.configuration?.chartSymbolId ?? observationSymbol(rule.symbol)))
       const metric = rule.metric === 'breakout_score' && ['natural', 'momentum'].includes(String(rule.configuration?.scoreKind)) ? String(rule.configuration!.scoreKind) : rule.metric
       const price = rule.configuration?.chartSymbolId ? quote?.price : quote?.[metric]
       if (!Number.isFinite(price)) { unavailableCount++; continue }
       evaluatedCount++
-      const triggered = alertTriggers(rule, price, started)
-      rule.lastValue = price; rule.lastEvaluatedAt = evaluatedAt
-      if (triggered) {
-        triggeredCount++; rule.lastTriggeredAt = evaluatedAt
-        if (rule.configuration?.once ?? !!rule.configuration?.chartSymbolId) rule.enabled = false
-        await researchEvent(tx, 'alert', rule, 'alert_triggered', { value: price, threshold: rule.threshold, notificationChannels: rule.notificationChannels, configuration: rule.configuration })
+      const observedAt = rule.configuration?.chartSymbolId ? quote!.updated_at : started
+      if (rule.configuration?.chartSymbolId) {
+        const baselineAt = Number(rule.configuration.initialObservedAt)
+        if (baselineAt ? observedAt <= baselineAt : !String(rule.configuration.chartSymbolId).startsWith('index:') && observedAt < Date.parse(rule.updatedAt)) continue
       }
-      if (finishedAlert(rule)) researchObjectStore(tx, 'alerts').delete(rule.id)
-      else await researchPut(tx, 'alerts', rule)
+      if (await recordObservation(tx, rule, price, observedAt, [price], rule.configuration?.chartSymbolId ? Date.now() : started)) triggeredCount++
     }
     return { evaluatedAt, ruleCount: rules.length, evaluatedCount, triggeredCount, unavailableCount }
   })
@@ -91,7 +139,7 @@ export function createBrowserResearchApi(server: typeof serverResearchApi): type
     deleteItem: (id, version) => researchRemove('items', id, version),
     deleteNote: (id, version) => researchRemove('notes', id, version),
     deleteScreener: (id, version) => researchRemove('screeners', id, version),
-    deleteAlert: (id, version) => researchRemove('alerts', id, version),
+    deleteAlert: async (id, version) => { const result = await researchRemove('alerts', id, version); alertsChanged(); return result },
     listNotes,
     async getWorkbench(eventLimit = 100, noteLimit = 200) {
       return researchTransaction('readonly', async tx => ({
@@ -130,8 +178,8 @@ export function createBrowserResearchApi(server: typeof serverResearchApi): type
     createNote: body => researchCreate('notes', body),
     updateNote: (id, body) => researchUpdate('notes', id, body),
     setNoteArchived: (id, body, archived) => archive('notes', id, body.expectedVersion, archived) as ReturnType<typeof server.setNoteArchived>,
-    createAlert: body => researchCreate('alerts', body),
-    updateAlert: (id, body) => researchUpdate('alerts', id, body),
+    createAlert: async body => { const result = await researchCreate('alerts', body); alertsChanged(); return result },
+    updateAlert: async (id, body) => { const result = await researchUpdate('alerts', id, body); alertsChanged(); return result },
     evaluateAlerts: evaluateBrowserAlerts,
     async getAsset(symbol, timeframe = '1h', historyDays = 365, context = {}) {
       const market = await server.getAsset(symbol, timeframe, historyDays, context)

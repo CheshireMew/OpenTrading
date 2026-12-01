@@ -10,6 +10,9 @@ const FOCUSABLE_SELECTOR = [
 ].join(',')
 
 const modalStack: symbol[] = []
+const modalHosts = new Map<symbol, HTMLElement>()
+export const activeModalHost = ref<HTMLElement | null>(null)
+const syncModalHost = () => { activeModalHost.value = modalHosts.get(modalStack[modalStack.length - 1]!) ?? null }
 let unlockedBodyOverflow = ''
 const isolatedElements = new Map<HTMLElement, { owners: number; inert: boolean }>()
 const inactiveDialogRoots = new WeakMap<HTMLElement, number>()
@@ -127,6 +130,8 @@ export const useModalDialog = (
     window.removeEventListener('keydown', handleKeydown, true)
     const index = modalStack.indexOf(modalId)
     if (index >= 0) modalStack.splice(index, 1)
+    modalHosts.delete(modalId)
+    syncModalHost()
     if (!modalStack.length) document.body.style.overflow = unlockedBodyOverflow
     const returnTarget = previouslyFocused
     const remainingTop = modalStack[modalStack.length - 1]
@@ -148,12 +153,14 @@ export const useModalDialog = (
       return
     }
     restoreDialogRoot()
+    if (dialogRef.value) { modalHosts.set(modalId, dialogRef.value); syncModalHost() }
     if (active) return
     active = true
     window.dispatchEvent(new Event('opentrading:modal-open'))
     previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!modalStack.length) unlockedBodyOverflow = document.body.style.overflow
     modalStack.push(modalId)
+    syncModalHost()
     document.body.style.overflow = 'hidden'
     window.addEventListener('keydown', handleKeydown, true)
     await nextTick()

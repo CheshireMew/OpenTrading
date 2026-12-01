@@ -25,6 +25,7 @@ function loadSource(url, modules = {}, sfc = false) {
 
 function mountTester(api, overrides = {}) {
   const component = loadSource(new URL('../src/components/chartWorkspace/StrategyTester.vue', import.meta.url), {
+    '@/components/AppFeedback.vue': { default: {} },
     '@/theme/palette.mjs': { DARK_PALETTE: {} },
     '@/api/request': { apiErrorMessage: (cause, fallback) => cause?.message || fallback },
     '@/modules/chartWorkspace/api': { chartApi: api },

@@ -6,8 +6,8 @@ from typing import Any
 def should_trigger(rule: dict[str, Any], value: float, evaluated_at: datetime) -> bool:
     operator, threshold = rule["operator"], float(rule["threshold"])
     secondary, prior = rule.get("secondary_threshold"), rule.get("last_value")
-    above = prior is not None and float(prior) < threshold <= value
-    below = prior is not None and float(prior) > threshold >= value
+    above = prior is not None and (float(prior) < threshold <= value or float(prior) == threshold < value)
+    below = prior is not None and (float(prior) > threshold >= value or float(prior) == threshold > value)
     conditions = {
         "gt": value > threshold, "gte": value >= threshold,
         "lt": value < threshold, "lte": value <= threshold,

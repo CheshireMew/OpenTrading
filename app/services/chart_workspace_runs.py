@@ -166,8 +166,8 @@ class ChartPineRuns:
                     await self._update(key,progress={"phase":"loading","mode":"indeterminate","completed":len(bars),"unit":"candles"})
                 if len(bars)<2:
                     raise ValueError("运行区间不足两根已收盘 K 线")
-                if bars[0].time > close_boundary(request.start,request.timeframe):
-                    raise ValueError("请求的开始时间早于可用行情，请调整区间")
+                if bars[0].time >= close_boundary(request.start,request.timeframe):
+                    raise ValueError("开始区间数据不完整，请补齐行情或调整区间")
                 if bars[-1].closeTime < request.end and close_boundary(bars[-1].closeTime,request.timeframe) <= request.end:
                     raise ValueError("结束区间数据不完整，未生成收益结果")
                 payload = {"source":script.data["source"],"request":request.model_dump(),"symbol":info.model_dump(),

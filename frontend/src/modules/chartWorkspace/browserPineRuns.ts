@@ -119,7 +119,7 @@ async function compute(id: string, request: PineRunRequest, control: RunControl)
       if (!match) throw new Error('Unsupported timeframe')
       return time + Number(match[1]) * ({ m: 60000, h: 3600000, d: 86400000, w: 604800000 }[match[2]!]!)
     }
-    if (bars[0]!.time > nextBoundary(request.start) || nextBoundary(bars[bars.length - 1]!.closeTime) <= request.end) throw new Error('The requested history is incomplete')
+    if (bars[0]!.time >= nextBoundary(request.start) || nextBoundary(bars[bars.length - 1]!.closeTime) <= request.end) throw new Error('The requested history is incomplete')
     await patch(id, { status: 'running', progress: { phase: 'computing', mode: 'indeterminate', completed: null, total: null, unit: null } })
     const worker = control.worker = new Worker(new URL('./backtest.worker.ts', import.meta.url), { type: 'module' })
     await new Promise<void>((resolve, reject) => {

@@ -4,7 +4,7 @@
       <header class="app-workspace-header"><h1 class="app-title">{{ $t('settings.title') }}</h1></header>
       <nav class="settings-section-nav" :aria-label="$t('settings.title')"><a href="#settings-preferences">{{ $t('workspaceViews.preferences') }}</a><a href="#settings-browser-data">{{ $t('chartWorkspace.browserDataTitle') }}</a><a v-if="!PUBLIC_SITE" href="#settings-model">{{ $t('workspaceViews.model') }}</a><a href="#settings-runtime">{{ $t('ui.runtime') }}</a></nav>
 
-      <section id="settings-preferences" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('ui.preferences') }}</h2><p class="app-settings-description">{{ $t('ui.preferencesHint') }}</p></div><div>
+      <section id="settings-preferences" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('ui.preferences') }}</h2></div><div>
         <div class="grid gap-4 md:grid-cols-3">
           <label class="block">
             <span class="label">{{ $t('settings.language') }}</span>
@@ -26,9 +26,9 @@
 
       <BrowserDataSettings />
 
-      <section v-if="!PUBLIC_SITE" id="settings-model" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('settings.llmProvider') }}</h2><p class="app-settings-description">{{ $t('ui.modelSettingsHint') }}</p></div><div>
+      <section v-if="!PUBLIC_SITE" id="settings-model" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('settings.llmProvider') }}</h2></div><div>
         <span v-if="llmLoading" role="status" aria-live="polite" class="sr-only">{{ $t('settings.loading') }}</span>
-        <div v-if="llmLoadError" role="alert" class="flex flex-wrap items-center justify-between gap-3 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"><span>{{ llmLoadError }}</span><button type="button" class="app-button-secondary app-touch-target" @click="loadLlmConfig">{{ $t('common.retry') }}</button></div>
+        <AppFeedback :message="llmLoadError" :action-label="$t('common.retry')" @action="loadLlmConfig" />
         <div :inert="llmLoading" :aria-busy="llmLoading">
         <div class="mb-5 flex items-center justify-end gap-4">
           <span
@@ -103,15 +103,15 @@
           <button v-if="form.apiKeySet" type="button" class="app-button-secondary app-touch-target px-4 py-2 text-rose-600 dark:text-rose-300" :disabled="saving" @click="clearLlmApiKey">
             {{ $t('settings.clearKey') }}
           </button>
-          <span v-if="message" role="status" aria-live="polite" class="text-sm text-[var(--ui-positiveInk)]">{{ message }}</span>
-          <span v-if="error" role="alert" class="text-sm text-rose-600 dark:text-rose-300">{{ error }}</span>
+          <AppFeedback :message="message" kind="success" />
+          <AppFeedback :message="error" />
         </div>
         </div>
       </div></section>
 
       <section id="settings-runtime" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('ui.runtime') }}</h2></div><div>
         <span v-if="systemLoading" role="status" aria-live="polite" class="sr-only">{{ $t('settings.loading') }}</span>
-        <div v-if="systemLoadError" role="alert" class="flex flex-wrap items-center justify-between gap-3 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200"><span>{{ systemLoadError }}</span><button type="button" class="app-button-secondary app-touch-target" @click="loadSystemConfig">{{ $t('common.retry') }}</button></div>
+        <AppFeedback :message="systemLoadError" :action-label="$t('common.retry')" @action="loadSystemConfig" />
         <div class="grid gap-3 text-sm text-stone-600 dark:text-gray-400 md:grid-cols-2" :aria-busy="systemLoading">
           <div>{{ $t('settings.version') }}: {{ systemConfig?.version || '-' }} (Vue + FastAPI)</div>
           <div>{{ $t('settings.db') }}: {{ systemConfig?.runtime?.database_engine || '-' }}</div>
@@ -123,6 +123,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 defineOptions({ name: 'Settings' })
 
 import AppCurrencySelect from '@/components/AppCurrencySelect.vue'

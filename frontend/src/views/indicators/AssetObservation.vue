@@ -13,10 +13,7 @@
       </div>
     </header>
 
-    <div v-if="error || watchlistError" class="observation-notice observation-error" role="alert">
-      <span>{{ error || watchlistError }} {{ error && data ? t('observation.retained') : '' }}</span>
-      <button class="app-button-secondary" :disabled="loading" @click="error ? refresh() : refreshWatchlist()">{{ t('common.retry') }}</button>
-    </div>
+    <AppFeedback :message="error||watchlistError" :action-label="t('common.retry')" :action-disabled="loading" @action="error?refresh():refreshWatchlist()" />
     <div v-if="loading && !data" class="observation-loading" role="status">{{ t('observation.loading') }}</div>
 
     <template v-if="data && stats">
@@ -44,19 +41,18 @@
         </div>
       </section>
 
-      <div v-if="stale || data.incomplete" class="observation-notice" role="status">{{ stale ? t('observation.stale') : t('observation.incomplete') }}</div>
+      <AppFeedback :message="stale?t('observation.stale'):data.incomplete?t('observation.incomplete'):''" kind="warning" />
 
       <section class="observation-chart-panel">
         <div class="observation-chart-toolbar">
           <h2>{{ t('observation.priceAndDrawdown') }}</h2>
           <div class="observation-chart-controls">
-            <select v-model="basis" :disabled="data.closeOnly" :aria-label="t('observation.priceBasis')"><option value="high">{{ t('observation.intradayExtremes') }}</option><option value="close">{{ t('observation.closingPrices') }}</option></select>
+            <select v-model="basis" :disabled="data.closeOnly" :title="data.closeOnly?t('observation.closeOnly'):undefined" :aria-label="t('observation.priceBasis')"><option value="high">{{ t('observation.intradayExtremes') }}</option><option value="close">{{ t('observation.closingPrices') }}</option></select>
             <div class="observation-range" :aria-label="t('observation.chartRange')"><button v-for="item in ranges" :key="item" :aria-pressed="range === item" @click="range = item">{{ t(`observation.ranges.${item}`) }}</button></div>
           </div>
         </div>
         <AssetObservationChart :key="symbol" :bars="data.bars" :drawdowns="stats.drawdowns" :peak="stats.peakPrice" :range="range" />
-        <dl class="observation-facts"><div><dt>{{ t('observation.maxDrawdown') }}</dt><dd class="observation-negative">{{ percent(stats.maxDrawdown) }}</dd></div></dl>
-        <p class="observation-chart-note">{{ t('observation.chartNote') }} {{ data.closeOnly ? t('observation.closeOnly') : '' }}</p>
+        <dl class="observation-facts"><div><dt :title="t('observation.chartNote')">{{ t('observation.maxDrawdown') }}</dt><dd class="observation-negative">{{ percent(stats.maxDrawdown) }}</dd></div></dl>
       </section>
 
       <div class="observation-details">
@@ -97,6 +93,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowPathIcon, MagnifyingGlassIcon, StarIcon } from '@heroicons/vue/24/outline'
@@ -219,7 +216,6 @@ onDeactivated(listsController.pause)
 .observation-range { display: flex; gap: 3px; }
 .observation-range button { padding: 6px 10px; border-radius: 4px; font-size: 12px; color: var(--ui-muted); }
 .observation-range button[aria-pressed=true] { background: var(--ui-elevated); color: var(--ui-title); }
-.observation-chart-note { color: var(--ui-muted); font-size: 12px; line-height: 1.8; padding: 12px 4px 0; }
 .observation-details { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; margin-top: 18px; }
 .observation-detail-panel { background: var(--ui-panel); border: 1px solid var(--ui-border); border-radius: 8px; padding: 20px; }
 .observation-detail-panel h2 { margin-bottom: 20px; }

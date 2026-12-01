@@ -72,10 +72,12 @@ test('native market previews share live feeds, keep interactive tools and releas
     assert.equal(live.updated,111);assert.deepEqual(live.widths,[0.5,4]);assert.equal(live.compact,true);assert.equal(live.parentOpen,true);assert.equal(live.keyboard,true);assert.ok(live.lineCount>=1);assert.equal(live.extra,0);assert.equal(live.same,true);assert.deepEqual(live.errors,[])
     if(process.env.OPENTRADING_PREVIEW_SCREENSHOT) await writeFile(process.env.OPENTRADING_PREVIEW_SCREENSHOT,await page.screenshot())
     const periods=await page.evaluate(`
+      chart.renderer.set('autoScale',false);await settle();const frozen=renderer.priceScaleRange();
       previewProps.timeframe='1h';await settle();await wait(()=>preview().isReady()&&chart.market.timeframe==='60');
       const count=requests.length;await new Promise(r=>setTimeout(r,5200));
-      return {same:preview().chart===chart,feed:stream.inspect(),polls:requests.length-count,identity:chart.market.symbol,requests:requests.map(q=>[q.symbol,q.timeframe]),span:chart.getVisibleRange().to-chart.getVisibleRange().from,errors};
+      return {same:preview().chart===chart,frozen,restoredScale:renderer.priceScaleRange(),feed:stream.inspect(),polls:requests.length-count,identity:chart.market.symbol,requests:requests.map(q=>[q.symbol,q.timeframe]),span:chart.getVisibleRange().to-chart.getVisibleRange().from,errors};
     `)
+    assert.ok(periods.frozen);assert.deepEqual(periods.restoredScale,periods.frozen)
     assert.equal(periods.same,true);assert.ok(periods.span<100*3600000);assert.equal(periods.polls,0);assert.equal(periods.feed.channels,1);assert.ok(periods.requests.some(row=>row[1]==='1h'));assert.deepEqual(periods.errors,[])
     const hidden=await page.evaluate(`
       state.active=false;await settle();const paused=stream.inspect(),count=requests.length;
@@ -119,7 +121,8 @@ test('Web3 previews preserve chain identity and address case, recover chart erro
       const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',name:'Dashboard',component:{render:()=>null}}]});await router.push('/');await router.isReady();
       window.errors=[];window.addEventListener('error',event=>errors.push(event.message));
       const Dialog=(await import('/src/components/market/BinanceWeb3TokenDialog.vue')).default;
-      window.app=createApp({setup:()=>()=>h(Dialog,props)}).use(i18n).use(router);app.config.errorHandler=error=>errors.push(String(error));app.mount('#app');
+      const ToastHost=(await import('/src/components/AppToastHost.vue')).default;
+      window.app=createApp({setup:()=>()=>[h(Dialog,props),h(ToastHost)]}).use(i18n).use(router);app.config.errorHandler=error=>errors.push(String(error));app.mount('#app');
       window.wait=async check=>{const end=performance.now()+6000;while(!check()){if(performance.now()>end)throw Error('Web3 chart did not settle: '+check+' '+errors.join(';'));await new Promise(r=>setTimeout(r,20))}};
       window.settle=async()=>{await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))};
       window.preview=()=>{const raw=document.querySelector('.market-chart').__vueParentComponent.exposed;return {...raw,chart:raw.chart.value,workspace:raw.workspace.value}};
@@ -129,13 +132,15 @@ test('Web3 previews preserve chain identity and address case, recover chart erro
     `)
     assert.equal(initial.engine,'native');assert.match(initial.id,/web3:bsc:0x(?:ab){20}$/);assert.equal(initial.price,1.2e-9);assert.match(initial.audit,/audit fixture unavailable/);assert.deepEqual(initial.errors,[])
     const switched=await page.evaluate(`
+      chart.renderer.set('autoScale',false);await settle();
       props.token={...props.token,platform:'ethereum',chain_id:'1'};await settle();await wait(()=>preview().isReady()&&chart.market.symbol.includes('ethereum'));
-      const ethereum=chart.market.symbol,foreignDrawings=chart.drawings.toJSON().drawings.length;
+      const ethereum=chart.market.symbol,foreignDrawings=chart.drawings.toJSON().drawings.length,scaleCleared=chart.renderer.get('autoScale');
       props.token={...props.token,platform:'bsc',chain_id:'56'};await settle();await wait(()=>preview().isReady()&&chart.market.symbol.includes(':bsc:'));
       const restoredDrawings=chart.drawings.toJSON().drawings.length;props.token={...props.token,platform:'solana',chain_id:'CT_501',contract_address:solana};await settle();
       await wait(()=>preview().isReady()&&chart.market.symbol.endsWith(solana));
-      return {ethereum,foreignDrawings,restoredDrawings,solana:chart.market.symbol,same:preview().chart===chart,ids:[...new Set(requests.map(row=>row.symbol))],errors};
+      return {ethereum,foreignDrawings,restoredDrawings,scaleCleared,solana:chart.market.symbol,same:preview().chart===chart,ids:[...new Set(requests.map(row=>row.symbol))],errors};
     `)
+    assert.equal(switched.scaleCleared,true)
     assert.equal(switched.foreignDrawings,0);assert.equal(switched.restoredDrawings,1);assert.match(switched.ethereum,/web3:ethereum:0x(?:ab){20}$/);assert.match(switched.solana,/web3:solana:EPjFWdd/);assert.equal(switched.same,true);assert.equal(switched.ids.length,3);assert.deepEqual(switched.errors,[])
     const recovery=await page.evaluate(`
       fail=true;props.interval='1h';await settle();await wait(()=>document.querySelector('.market-chart-error'));

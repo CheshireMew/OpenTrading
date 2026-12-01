@@ -7,12 +7,13 @@ import { ReplayAccount, ReplayPacer, aggregateMinute as aggregateSource, periodS
 import { quantityForAmount } from './replayQuantity'
 import { cw } from './locale'
 import { catalogSymbolIcon } from './symbolIcons'
+import type { PaperJournal } from './paperJournal'
 
 class ReplayHistoryUnavailable extends Error {}
 
 export type ReplaySourceBar = { sessionId: string; symbolId: string; bar: ChartBar }
 
-export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | undefined>; symbols: Ref<ChartSymbol[]>; settled?:()=>Promise<void> }) {
+export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | undefined>; symbols: Ref<ChartSymbol[]>; settled?:()=>Promise<void>; journal?: PaperJournal }) {
   const open = ref(false), active = ref(false), loading = ref(false), playing = ref(false), picking = ref(false)
   const processing = ref(false)
   const error = ref(''), now = ref(0), speed = ref(1), amount = ref(1000), ended = ref(false)
@@ -20,6 +21,7 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
   const listeners = new Set<(bar: OHLCV) => void>(), pulses = new Set<(now: number) => void>()
   const sourceListeners = new Set<(event: ReplaySourceBar) => void>(), sessionId = ref('')
   const sourceStep = ref('1m'), symbol = ref<ChartSymbol>(), timeframe = ref('5m'), cellId = ref('')
+  const journalTracker = deps.journal?.track(account, () => symbol.value ? { mode: 'replay', sessionId: sessionId.value, symbol: symbol.value, timeframe: timeframe.value } : undefined)
   const candleOffset = (tf: string): number => Number((symbol.value?.metadata?.candle_offset_ms as Record<string, number> | undefined)?.[tf]) || 0
   const periodStart = (at: number, tf: string) => candleStart(at, tf, candleOffset(tf))
   const periodEnd = (at: number, tf: string) => candleEnd(at, tf, candleOffset(tf))
@@ -41,6 +43,7 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
   const hasOrder = computed(() => !!(account.draft || account.pending || account.position))
   function place(side: Side, kind: OrderKind, price = account.price) {
     if (!active.value || loading.value) return false
+    if (deps.journal && (!deps.journal.available.value || deps.journal.error.value)) { error.value = deps.journal.error.value || cw('browserStorageUnavailable'); return false }
     const entryPrice = kind === 'market' ? account.price : roundedPrice(price)
     const quantity = quantityForAmount(amount.value, entryPrice, Number(symbol.value?.metadata?.mincontract))
     return account.place(side, kind, entryPrice, quantity, now.value)
@@ -224,6 +227,7 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
       target = cell.chart; symbol.value = info; timeframe.value = tf; sourceStep.value = base; cellId.value = cell.id
       history = past; buffer = future; offset = 0; nextSource = future[future.length - 1]!.closeTime
       for (const bar of future) sourceHistory.set(bar.time, bar)
+      journalTracker?.finish(now.value)
       account.reset(history[history.length - 1]!.close)
       now.value = startAt; clock.reset(performance.now()); active.value = open.value = true; ended.value = false; picking.value = false
       const oldProvider = providerName
@@ -351,6 +355,7 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
     listeners.clear(); pulses.clear(); providerName = ''
   }
   async function exit() {
+    journalTracker?.finish(now.value)
     viewEpoch++;viewAbort?.abort();switchingView=false;failedTimeframe=undefined
     pause(); generation++; abort.abort(); fetchAhead = undefined; loading.value = false
     active.value = picking.value = open.value = false
@@ -410,7 +415,7 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
   }, 50)
   const visibility = () => { if (document.hidden) pause() }
   document.addEventListener('visibilitychange', visibility)
-  function dispose() { disposed = true; pause(); generation++; viewEpoch++;viewAbort?.abort();abort.abort();clearInterval(timer); document.removeEventListener('visibilitychange', visibility); listeners.clear(); pulses.clear(); sourceListeners.clear() }
+  function dispose() { journalTracker?.finish(now.value); journalTracker?.dispose(); disposed = true; pause(); generation++; viewEpoch++;viewAbort?.abort();abort.abort();clearInterval(timer); document.removeEventListener('visibilitychange', visibility); listeners.clear(); pulses.clear(); sourceListeners.clear() }
   return { open, active, loading, processing, playing, picking, error, now, speed, amount, ended, account, hasOrder, sourceStep, symbol, timeframe, cellId,
     actualTime, roundedPrice, place, start, startRandom, setTimeframe, preloadTimeframe, exit, pause, play, setSpeed, step, retry, dispose,
     get chart() { return target }, get visibleBars() { return history },

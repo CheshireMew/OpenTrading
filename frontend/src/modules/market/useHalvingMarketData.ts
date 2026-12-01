@@ -39,7 +39,8 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
       HALVING_PRICE_TIMEFRAME,
       HALVING_HISTORY_START_DATE,
     )
-    return key ? translate(key) : ''
+    if (key) return translate(key)
+    return historyResponse.value?.coverage?.complete === false ? translate('halving.historyIncomplete') : ''
   })
   const error = computed(() => historyError.value || (currentPriceError.value ? translate(currentPriceError.value) : ''))
   const loading = computed(() => (
@@ -56,7 +57,7 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
         timeframe: HALVING_PRICE_TIMEFRAME,
       })
       const price = Number(response?.current_price)
-      if (Number.isFinite(price) && price > 0) {
+      if (response?.status === 'fresh' && Number.isFinite(price) && price > 0) {
         currentPrice.value = price
         currentPriceError.value = ''
         currentPriceUpdatedAt.value = response.timestamp || new Date().toISOString()

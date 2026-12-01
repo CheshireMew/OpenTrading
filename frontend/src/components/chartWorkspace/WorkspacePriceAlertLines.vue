@@ -12,9 +12,10 @@
       </div>
     </div>
   </Teleport>
-  <div v-if="error && !open" class="cw-price-alert-error" role="alert">{{ error }}<button type="button" :aria-label="cw('close')" @click="error=''">×</button></div>
+  <AppFeedback :message="!open?error:''" @dismiss="error=''" />
 </template>
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed } from 'vue'
 import { BellIcon, PencilSquareIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import type { createWorkspaceAlerts } from '@/modules/chartWorkspace/workspaceAlerts'

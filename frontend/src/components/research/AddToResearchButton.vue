@@ -37,7 +37,7 @@
               <span class="label">{{ t('research.tags') }}</span>
               <input v-model.trim="tags" class="app-control w-full" :placeholder="t('research.tagsPlaceholder')" />
             </label>
-            <div v-if="error" role="alert" class="border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">{{ error }}</div>
+            <AppFeedback :message="error" />
             <div class="flex justify-end gap-2">
               <button type="button" class="app-button-secondary" @click="closeDialog">{{ t('research.cancel') }}</button>
               <button type="submit" class="app-button-primary" :disabled="saving || (!watchlistId && !newListName)">{{ saving ? t('research.saving') : t('research.add') }}</button>
@@ -50,6 +50,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { BookmarkSquareIcon, XMarkIcon } from '@heroicons/vue/24/outline'

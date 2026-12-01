@@ -30,14 +30,15 @@
         </div>
       </div>
       <div v-if="tradesOpen && t.account.trades.length" class="cw-replay-trades"><table><thead><tr><th>{{ cw('replaySide') }}</th><th>{{ cw('replayQuantity') }}</th><th>{{ cw('replayEntry') }}</th><th>{{ cw('replayClose') }}</th><th>{{ cw('replayRealized') }}</th><th>{{ cw('replayTime') }}</th></tr></thead><tbody><tr v-for="(trade,i) in t.account.trades" :key="i"><td>{{ cw(trade.side===1?'replayLong':'replayShort') }}</td><td>{{ formatQuantity(trade.quantity) }}</td><td>{{ formatNumber(trade.entry,8) }}</td><td>{{ formatNumber(trade.exit,8) }} · {{ cw(trade.reason==='tp'?'replayTP':trade.reason==='sl'?'replaySL':'replayClose') }}</td><td>{{ formatNumber(trade.profit) }}</td><td>{{ formatDate(trade.exitedAt,false,timeZone) }}</td></tr></tbody></table></div>
-      <div v-if="orderError" class="cw-replay-order-error" role="alert"><span>{{ orderError }}</span><button type="button" :aria-label="cw('close')" @click="emit('clearOrderError')"><IconX aria-hidden="true" /></button></div>
-      <div v-if="r.open.value && !dateOpen && r.error.value" class="cw-replay-error" role="alert"><span>{{ r.error.value }}</span><button type="button" :disabled="r.loading.value" @click="r.retry()">{{ cw('replayRetry') }}</button></div>
-      <div v-if="r.open.value && r.picking.value" class="cw-replay-hint" role="status">{{ cw('replayPickHint') }}</div>
+      <AppFeedback :message="orderError" :active="visible" @dismiss="emit('clearOrderError')" />
+      <AppFeedback :message="r.open.value&&!dateOpen?r.error.value:''" :active="visible" :action-label="cw('replayRetry')" :action-disabled="r.loading.value" @action="r.retry()" />
+
     </section>
   </Teleport>
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
 import IconCalendar from '@tabler/icons-vue/icons/IconCalendar'
 import IconCrosshair from '@tabler/icons-vue/icons/IconCrosshair'

@@ -110,6 +110,100 @@ let session
 after(async () => { await session?.close() })
 const browserOptions = { timeout: 45_000, skip: process.env.OPENTRADING_TEST_COLLECT === '1' || !process.env.OPENTRADING_TEST_BROWSER }
 
+test('multi-chart EMA settings read their own cell and cancel never replaces another chart’s lines', browserOptions, async () => {
+  session ??= await browserSession()
+  const page = await session.page(await session.context())
+  try {
+    const result = await page.evaluate(`
+      const {VelaWorkspace}=await import('/test/helpers/nativeIndicatorsPage.ts');
+      const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+      const {registerMovingAverageDefinitions}=await import('/src/modules/chartWorkspace/movingAverages.ts');
+      const {installIndicatorHelp}=await import('/src/modules/chartWorkspace/indicatorHelp.ts');
+      const host=document.createElement('div');host.style.cssText='width:1100px;height:740px';document.body.append(host);
+      const bars=Array.from({length:150},(_,i)=>({time:Date.UTC(2026,0,1)+i*3600000,open:90+i,high:104+i,low:85+i,close:100+i,volume:10}));
+      const workspace=new VelaWorkspace(host,{layout:'2h',symbol:'TEST',timeframe:'60',data:bars,live:false,volume:false,persist:false,renderer:WorkspaceRenderer});
+      registerMovingAverageDefinitions();
+      const off=installIndicatorHelp(host,()=>workspace), settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const [first,second]=workspace.cells();await Promise.all(workspace.cells().map(c=>c.chart.ready()));
+      const a=first.chart.addNativeIndicator('ema'),b=second.chart.addNativeIndicator('ema');
+      a.setInputs({length:10,color:'#00ff00'});b.setInputs({length:20,color:'#3786ff'});
+      const open=async cell=>{const handle=cell.chart.indicators().find(h=>h.nativeType==='ema'),end=performance.now()+5000;while(true){WorkspaceRenderer.forHost(cell.host).openIndicatorSettings(handle.id);await settle();if(host.querySelector('.cw-ma-settings'))return;if(performance.now()>end)throw Error('EMA settings did not open');await new Promise(resolve=>setTimeout(resolve,20))}};
+      const lengths=()=>[...host.querySelectorAll('.cw-ma-row:not(.cw-ma-head) input[data-field=length]')].map(input=>Number(input.value));
+      const close=index=>host.querySelectorAll('.vela-ind-dialog .vela-dialog-footer button')[index].click();
+      try{
+        await open(second);document.querySelector('.cw-ma-add').click();await settle();close(2);await settle();
+        const saved={...b.inputValues()},firstBefore={...a.inputValues()};
+        await open(second);const reopened=lengths();close(1);await settle();
+        const cancelled={...b.inputValues()};
+        await open(first);const ownFirst=lengths();close(1);await settle();
+        return {ids:[a.id,b.id],reopened,saved,cancelled,ownFirst,firstBefore,firstAfter:a.inputValues()};
+      }finally{off();workspace.destroy();host.remove()}
+    `)
+    assert.equal(result.ids[0], result.ids[1], 'native indicator IDs are local to each chart')
+    assert.deepEqual(result.reopened, [20,60])
+    assert.deepEqual(result.cancelled, result.saved)
+    assert.deepEqual(result.ownFirst, [10])
+    assert.deepEqual(result.firstAfter, result.firstBefore)
+  } finally { await page.close() }
+})
+
+test('EMA 60 survives pooled charts, market/view changes, visibility and JSON layout restoration', browserOptions, async () => {
+  session ??= await browserSession()
+  const page = await session.page(await session.context())
+  try {
+    const result = await page.evaluate(`
+      const {VelaWorkspace}=await import('/test/helpers/nativeIndicatorsPage.ts');
+      const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+      const {registerMovingAverageDefinitions}=await import('/src/modules/chartWorkspace/movingAverages.ts');
+      const host=document.createElement('div');host.style.cssText='width:1100px;height:740px';document.body.append(host);
+      const bars=(step=3600000)=>Array.from({length:300},(_,i)=>({time:Date.UTC(2026,0,1)+i*step,open:90+i*.2,high:104+i*.2,low:85+i*.2,close:100+i*.2,volume:10}));
+      const provider={listSymbols:async()=>[],getSymbolInfo:async ticker=>({ticker,tickerid:'test:'+ticker,timezone:'UTC',session:'24x7'}),getBars:async(_symbol,tf)=>bars(Number(tf)*60000),subscribe:()=>()=>{}};
+      const options={symbol:'test:TEST',timeframe:'60',live:false,volume:false,persist:false,renderer:WorkspaceRenderer,providers:{test:()=>provider}};
+      const workspace=new VelaWorkspace(host,{...options,layout:'2h'});
+      registerMovingAverageDefinitions();
+      const expected=new Map(),checked=[],settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const bounded=(promise,label)=>{let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('EMA lifecycle timed out: '+label+' after '+JSON.stringify(checked))),2000)})]).finally(()=>clearTimeout(timer))};
+      for(const [i,cell] of workspace.cells().entries()){
+        await cell.chart.ready();const handle=cell.chart.addNativeIndicator('ema');
+        handle.setInputs({length:i?30:20,source:i?'Open':'Close',width:1,opacity:80,additionalLines:JSON.stringify([{id:'slow',length:i?90:60,offset:0,color:'#f5a623',width:2,visible:true}])});
+        expected.set(cell.id,handle.inputValues());
+      }
+      const verify=async label=>{
+        await bounded(Promise.all(workspace.cells().map(c=>c.chart.ready())),label);await settle();
+        for(const cell of workspace.cells()){
+          if(!expected.has(cell.id))continue;
+          const h=cell.chart.indicators().find(h=>h.nativeType==='ema');
+          checked.push({label,id:cell.id,inputs:JSON.stringify(h?.inputValues())===JSON.stringify(expected.get(cell.id)),painted:WorkspaceRenderer.forHost(cell.host).readFeature('opentrading.indicatorPicking').geometry(h?.id).length});
+        }
+      };
+      try{
+        for(const layout of ['4','1','2v','2h']){workspace.setLayout(layout);await verify('grid '+layout)}
+        workspace.setActiveCell('c2');workspace.setLayout('1');await verify('active chart to single');
+        workspace.setLayout('2h');await verify('active chart returns to dual');
+        const active=workspace.active;
+        await bounded(active.chart.setMarket({symbol:'test:OTHER',timeframe:'15'}),'setMarket');await verify('symbol and timeframe');
+        for(const style of ['line','candles']){active.setPriceStyle(style);await verify('price style '+style)}
+        active.chart.setVisibleRange({from:bars(900000)[230].time,to:bars(900000)[290].time});await verify('viewport');
+        const indicator=active.chart.indicators().find(h=>h.nativeType==='ema');indicator.setVisible(false);await settle();indicator.setVisible(true);await verify('hide and show');
+        const snapshot=JSON.parse(JSON.stringify(workspace.getState()));
+        indicator.setInputs({additionalLines:'[]'});workspace.applyState(snapshot);await verify('restore in place');
+        workspace.setLayout('4');workspace.applyState(snapshot);await verify('restore rebuilt grid');
+        const saved=JSON.parse(JSON.stringify(workspace.getState()));workspace.destroy();
+        const recreated=new VelaWorkspace(host,options);
+        try{recreated.applyState(saved);await bounded(Promise.all(recreated.cells().map(c=>c.chart.ready())),'recreated');await settle();
+          for(const cell of recreated.cells()){const h=cell.chart.indicators().find(h=>h.nativeType==='ema');checked.push({label:'new workspace from saved JSON',id:cell.id,inputs:JSON.stringify(h?.inputValues())===JSON.stringify(expected.get(cell.id)),painted:WorkspaceRenderer.forHost(cell.host).readFeature('opentrading.indicatorPicking').geometry(h?.id).length})}
+        }finally{recreated.destroy()}
+        return checked;
+      }finally{workspace.destroy();host.remove()}
+    `)
+    assert.ok(result.length >= 20)
+    for (const check of result) {
+      assert.equal(check.inputs, true, JSON.stringify(check))
+      assert.equal(check.painted, 2, JSON.stringify(check))
+    }
+  } finally { await page.close() }
+})
+
 test('MA and EMA edit compact rows in a fixed dialog, cancel/reset, and restore their saved layout', browserOptions, async () => {
   session ??= await browserSession()
   const page = await session.page(await session.context())

@@ -13,6 +13,8 @@ from app.infra.market_data.chart import MarketHttpError
 from app.infra.market_data.exchange import MarketDataError
 from app.infra.persistence.chart_workspace_repository import WorkspaceConflict
 from app.services.chart_workspace_runs import PineCapacityError
+from app.contracts.chart_patterns import PatternSearchRequest, PatternSearchJob
+from app.services.chart_pattern_search import PatternSearchCapacityError
 
 router = FrontendContractRouter(frontend_contract_target="chartWorkspace",prefix="/chart-workspace",tags=["图表工作台"])
 Kind = Literal["layouts","watchlists","scripts"]
@@ -94,6 +96,32 @@ async def chart_bars(symbol:str,timeframe:str,limit:int=Query(1000,ge=1,le=1000)
 @router.get("/quotes",response_model=list[ChartQuote])
 async def chart_quotes(symbols:str,service=Depends(services)):
     return await service.market.quotes(list(dict.fromkeys(symbols.split(',')))[:100])
+
+
+@router.post("/pattern-searches", response_model=PatternSearchJob)
+async def chart_pattern_search(body: PatternSearchRequest, service=Depends(services)):
+    try:
+        return await service.patterns.create(body)
+    except PatternSearchCapacityError as exc:
+        raise HTTPException(429, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.get("/pattern-searches/{key}", response_model=PatternSearchJob)
+async def chart_pattern_search_status(key: str, service=Depends(services)):
+    try:
+        return service.patterns.get(key)
+    except KeyError as exc:
+        raise HTTPException(404, "走势搜索已过期，请重新搜索") from exc
+
+
+@router.post("/pattern-searches/{key}/cancel", response_model=PatternSearchJob)
+async def chart_pattern_search_cancel(key: str, service=Depends(services)):
+    try:
+        return service.patterns.cancel(key)
+    except KeyError as exc:
+        raise HTTPException(404, "走势搜索已过期，请重新搜索") from exc
 
 
 @router.get("/replay/bars", response_model=ChartBars)

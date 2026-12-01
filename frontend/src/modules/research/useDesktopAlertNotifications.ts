@@ -6,17 +6,20 @@ import {
   loadDeliveredNotificationIds,
   WINDOWS_NOTIFICATION_DELIVERED_KEY,
 } from './notificationEvents'
-import { deliverAlertEvent } from './alertDelivery'
+import { deliverAlertEvent, prepareAlertAudio, alertDeliveryStatus } from './alertDelivery'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import { evaluateBrowserAlerts } from './browserResearch'
 import { browserNotificationStore } from '@/modules/personal/browserStore'
+import { createBrowserPriceAlerts } from './browserPriceAlerts'
 
 const POLL_INTERVAL_MS = 3_000
 
 export const useDesktopAlertNotifications = () => {
   let timer: number | undefined
   let running = false
+  let deliveryRequested = false
   let disposed = false
+  let prices: ReturnType<typeof createBrowserPriceAlerts> | undefined
   const controller = new AbortController()
   const memoryDelivered = new Set<string>(), pendingReceipts = new Set<string>()
   let memoryCursor: string | null = null, migrated = false, pendingState = false
@@ -64,24 +67,19 @@ export const useDesktopAlertNotifications = () => {
       }
   }
 
-  const checkAndDeliver = async () => {
-    // Stored events do not depend on the next market request succeeding. Deliver
-    // them immediately, then pick up any new events produced by this check.
-    const evaluation = PUBLIC_SITE ? evaluateBrowserAlerts(controller.signal).catch(() => null) : null
-    await deliverPending()
-    const result = await evaluation
-    if (!disposed && result?.triggeredCount) await deliverPending()
-  }
-
   const poll = async () => {
-    if (running || disposed) return
+    if (disposed) return
+    if (running) { deliveryRequested = true; return }
     running = true
     try {
-      if (navigator.locks) {
-        await navigator.locks.request('opentrading:alert-delivery', { ifAvailable: true }, async lock => {
-          if (lock) await checkAndDeliver()
-        })
-      } else await checkAndDeliver()
+      do {
+        deliveryRequested = false
+        if (navigator.locks) {
+          await navigator.locks.request('opentrading:alert-delivery', { ifAvailable: true }, async lock => {
+            if (lock) await deliverPending()
+          })
+        } else await deliverPending()
+      } while (deliveryRequested && !disposed)
     } catch {
       // 后台轮询不应打断当前页面，下一轮会自动重试。
     } finally {
@@ -89,13 +87,32 @@ export const useDesktopAlertNotifications = () => {
     }
   }
 
+  const check = () => {
+    void poll()
+    prices?.refresh()
+    // Network polling is a fallback. It must never hold the delivery lock while
+    // a live crossing is waiting to ring, even when a quote request hangs.
+    if (PUBLIC_SITE) void evaluateBrowserAlerts(controller.signal).then(result => {
+      if (result.triggeredCount) void poll()
+    }).catch(() => {})
+  }
+
+  const unlockAudio = () => {
+    if (prices?.soundEnabled() || alertDeliveryStatus.value === 'alertSoundBlocked') void prepareAlertAudio().then(ready => {
+      if (ready && alertDeliveryStatus.value === 'alertSoundBlocked') alertDeliveryStatus.value = ''
+    })
+  }
+
   const pollWhenVisible = () => {
-    if (document.visibilityState === 'visible') void poll()
+    if (document.visibilityState === 'visible') check()
   }
 
   onMounted(() => {
-    void poll()
-    timer = window.setInterval(() => void poll(), POLL_INTERVAL_MS)
+    if (PUBLIC_SITE) prices = createBrowserPriceAlerts(() => void poll())
+    check()
+    timer = window.setInterval(check, POLL_INTERVAL_MS)
+    window.addEventListener('pointerdown', unlockAudio, true)
+    window.addEventListener('keydown', unlockAudio, true)
     window.addEventListener('focus', pollWhenVisible)
     document.addEventListener('visibilitychange', pollWhenVisible)
     window.addEventListener('opentrading:notification-permission', pollWhenVisible)
@@ -103,10 +120,13 @@ export const useDesktopAlertNotifications = () => {
 
   onBeforeUnmount(() => {
     disposed = true
+    prices?.dispose()
     controller.abort()
     if (timer !== undefined) window.clearInterval(timer)
     window.removeEventListener('focus', pollWhenVisible)
     document.removeEventListener('visibilitychange', pollWhenVisible)
     window.removeEventListener('opentrading:notification-permission', pollWhenVisible)
+    window.removeEventListener('pointerdown', unlockAudio, true)
+    window.removeEventListener('keydown', unlockAudio, true)
   })
 }

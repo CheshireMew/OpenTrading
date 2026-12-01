@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
+import * as vue from 'vue'
 
 const sharedModules = new Map()
 function load(name, modules = {}) {
@@ -112,6 +113,47 @@ test('providers pause and release their own chart listeners without stopping ano
   offQuote(); offA(); offB(); a.destroy()
   t.mock.timers.tick(250)
   assert.equal(wires[0].readyState, 3)
+})
+
+test('paper sell limits fill from the current chart quote even when the order watches another period', async t => {
+  const wires=sockets(t), sharedMarketStream=createMarketStream(), now=Date.now()
+  const {OpenTradingProvider}=load('provider',{'./marketStream':{sharedMarketStream},'./api':{},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{}})
+  const provider=new OpenTradingProvider(()=>{}),id='binance:spot:BTCUSDT'
+  const model=load('replayModel'),sizing=load('replayQuantity')
+  const {createWorkspacePaper}=load('workspacePaper',{'vue':vue,'./replayModel':model,'./replayQuantity':sizing,'./locale':{cw:key=>key},
+    './api':{chartApi:{quotes:async()=>[{id,price:60750,updated_at:now-1000}]}}})
+  const paper=createWorkspacePaper({workspace:vue.shallowRef({active:{}}),symbols:vue.ref([{id,timeframes:['1m','5m'],metadata:{mintick:.01}}]),symbolId:vue.ref(id),timeframe:vue.ref('5m'),
+    subscribe:(symbol,tf,callback)=>provider.subscribeQuotes(symbol,tf,callback),latestQuote:symbol=>provider.latestQuote(symbol)})
+  try {
+    provider.subscribe(id,'5',()=>{});wires[0].open()
+    assert.equal(await paper.place(-1,'limit',60756.7),true)
+    assert.ok(paper.account.pending)
+    const current=wires[0].sent.find(message=>message.type==='subscribe'&&message.timeframe==='5m')
+    const emit=(sequence,live,observed_at,close)=>wires[0].emit({...current,type:'bar',sequence,live,observed_at,bar:{...bar(now),close}})
+    emit(1,false,now,60800);emit(2,true,now-3600000,60800)
+    assert.ok(paper.account.pending,'historical and stale bars cannot fill a live order')
+    emit(3,true,now,60772.66)
+    assert.equal(paper.account.pending,undefined)
+    assert.equal(paper.account.position.price,60772.66)
+    const older=wires[0].sent.find(message=>message.type==='subscribe'&&message.timeframe==='1m')
+    wires[0].emit({...older,type:'bar',sequence:1,live:true,observed_at:now-500,bar:{...bar(now),close:60740}})
+    assert.equal(paper.account.price,60772.66,'another period cannot rewind the latest quote')
+    paper.account.close(now)
+    assert.equal(await paper.place(-1,'limit',60756.7),true)
+    assert.equal(paper.account.pending,undefined,'an older HTTP quote cannot delay an already marketable order')
+    assert.equal(paper.account.position.price,60772.66)
+    paper.account.close(now)
+    assert.equal(await paper.place(1,'limit',60756.7),true)
+    assert.ok(paper.account.pending,'the latest higher price must keep a buy limit pending')
+    const offOther=provider.subscribe('binance:usdm:BTCUSDT','5',()=>{})
+    const other=wires[0].sent.find(message=>message.type==='subscribe'&&message.symbol==='binance:usdm:BTCUSDT')
+    wires[0].emit({...other,type:'bar',sequence:1,live:true,observed_at:now+1,bar:{...bar(now),close:60700}})
+    assert.ok(paper.account.pending,'a futures quote cannot fill the spot order')
+    emit(4,true,now+2,60740)
+    assert.equal(paper.account.pending,undefined)
+    assert.equal(paper.account.position.price,60740)
+    offOther()
+  } finally {paper.dispose();provider.destroy()}
 })
 
 test('joining a live channel repairs its history, rejects corrupt bars and supports an explicit feed retry', t => {

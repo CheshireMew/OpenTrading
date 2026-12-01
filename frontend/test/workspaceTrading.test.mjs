@@ -66,7 +66,7 @@ test('trading commands select the active account and validate partial exits befo
   } finally { orders.dispose() }
 })
 
-test('chart trading drag commits through the order controller and releases chart marks and menus', async () => {
+test('chart trading drag commits without automatic buy/sell points and releases chart overlays and menus', async () => {
   global.window = new EventTarget()
   const renderers = new Map(), actions = new Set()
   const load = loader({
@@ -93,7 +93,13 @@ test('chart trading drag commits through the order controller and releases chart
     window.dispatchEvent(new Event('pointerup'))
     assert.equal(exit.price, 120)
     await vue.nextTick()
-    assert.ok(replay.chart.marks.values.has('replay-open'))
+    assert.equal(replay.chart.marks.values.size, 0)
+    assert.deepEqual(renderer.value.markers, [])
+    replay.account.close(5)
+    await vue.nextTick()
+    assert.equal(replay.account.trades.length, 1)
+    assert.equal(replay.chart.marks.values.size, 0)
+    assert.deepEqual(renderer.value.markers, [])
     replay.active.value = false
     await vue.nextTick()
     assert.equal(replay.chart.marks.values.size, 0)

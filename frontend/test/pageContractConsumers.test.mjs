@@ -13,7 +13,7 @@ let session
 const browser = async () => session ??= await browserSession()
 after(async () => { await session?.close() })
 const prepare = `
-  const { createApp, nextTick, createRouter, createMemoryHistory } = await import('/test/helpers/vuePage.ts');
+  const { createApp, nextTick, createRouter, createMemoryHistory, h } = await import('/test/helpers/vuePage.ts');
   const { default: i18n } = await import('/src/i18n/index.ts'); i18n.global.locale.value = 'en';
   window.waitFor = async predicate => { const deadline = performance.now() + 8000; while (!await predicate()) {
     if (performance.now() > deadline) throw new Error('Page did not consume its HTTP response: ' + document.body.textContent);
@@ -108,15 +108,16 @@ test('data health form accepts 1000 hourly days and displays the actual remainin
     const result = await page.evaluate(`
       ${prepare}
       const { default: Page } = await import('/src/views/system/DataHealth.vue');
-      const app = createApp(Page).use(i18n); app.mount('#app');
+      const { default: ToastHost } = await import('/src/components/AppToastHost.vue');
+      const app = createApp({ render: () => h('div', [h(Page), h(ToastHost)]) }).use(i18n); app.mount('#app');
       await waitFor(() => document.querySelector('.health-history-form') && !document.querySelector('[role=status]'));
       const days = document.querySelector('.health-history-form input[type=number]'); days.value = '1000';
       days.dispatchEvent(new Event('input', { bubbles: true })); await nextTick();
       document.querySelector('.health-history-form').requestSubmit();
       const expected = i18n.global.t('dataHealth.historyPartial', { symbol: input.result.symbol, count: input.result.pointCount });
       await nextTick();
-      await waitFor(() => document.querySelector('[role=status]')?.textContent === expected && !document.querySelector('.health-history-form button').disabled);
-      const result = { feedback: document.querySelector('[role=status]').textContent, expected,
+      await waitFor(() => document.querySelector('.app-toast[role=status] p')?.textContent === expected && !document.querySelector('.health-history-form button').disabled);
+      const result = { feedback: document.querySelector('.app-toast[role=status] p').textContent, expected,
         gaps: document.querySelector('[aria-live=polite] li')?.textContent, error: document.querySelector('[role=alert]')?.textContent ?? '' };
       app.unmount(); return result;
     `, response)

@@ -76,12 +76,7 @@
     </aside>
 
     <main ref="mainContentRef" id="main-content" class="app-main min-h-0 min-w-0 flex-1 overflow-auto" :inert="navigationModalOpen" tabindex="-1">
-      <div v-if="bootstrapError" role="alert" class="m-4 flex items-center justify-between gap-4 border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200">
-        <span>{{ t('app.bootstrapLoadFailed') }}</span>
-        <button type="button" class="font-semibold underline disabled:opacity-60" :disabled="bootstrapLoading" @click="loadBootstrapResources">
-          {{ t('app.retry') }}
-        </button>
-      </div>
+      <AppFeedback :message="bootstrapError?t('app.bootstrapLoadFailed'):''" :action-label="t('app.retry')" :action-disabled="bootstrapLoading" @action="loadBootstrapResources" />
       <ResearchNavigation v-if="route.path === '/research' || route.path.startsWith('/research/')" />
       <router-view v-slot="{ Component, route: viewRoute }">
         <keep-alive :max="APP_PAGE_CACHE_LIMIT">
@@ -90,6 +85,7 @@
       </router-view>
     </main>
     <PriceAlertNotices />
+    <AppToastHost />
   </div>
 </template>
 
@@ -119,6 +115,8 @@ import {
   type AppNavIconName,
 } from '@/app/navigation'
 import AppAppearanceControls from '@/components/AppAppearanceControls.vue'
+import AppFeedback from '@/components/AppFeedback.vue'
+import AppToastHost from '@/components/AppToastHost.vue'
 import { applyPageMetadata, getSearchPage } from '@/app/seo.mjs'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import { IconBrandGithubFilled, IconBrandXFilled } from '@tabler/icons-vue'

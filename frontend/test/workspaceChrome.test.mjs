@@ -45,14 +45,15 @@ test('workspace panels, layout links, settings and themes stay consistent across
       window.setup = vm.$.setupState; window.workspace = setup.workspace;
       setup.chart.pause(); setup.alertsController.pause(); setup.listsController.pause();
       await waitFor(() => workspace.active.chart.getVisibleRange()); await settle();
-      window.selectTab = async name => { [...document.querySelectorAll('.cw-sidebar [role=tab]')].find(button => button.textContent === name).click(); await settle(); };
-      return { tabs: [...document.querySelectorAll('.cw-sidebar [role=tab]')].map(button => button.textContent),
-        selected: document.querySelector('.cw-sidebar [aria-selected=true]').textContent,
+      return { tabs: document.querySelectorAll('.cw-sidebar [role=tab]').length,
+        watchlist: document.querySelector('.cw-sidebar .watch-header select').selectedOptions[0].textContent,
+        directWatchlist: document.querySelector('.cw-sidebar').firstElementChild.classList.contains('watch-panel'),
         nativePanelButtons: document.querySelectorAll('.cw-native-tools [data-panel]').length,
         oldSettings: !!document.querySelector('.cw-header .cw-sync'), sync: workspace.sync.state(), errors };
     `)
-    assert.deepEqual(initial.tabs, ['自选', '对象', '数据'])
-    assert.equal(initial.selected, '自选')
+    assert.equal(initial.tabs, 0)
+    assert.equal(initial.watchlist, '我的自选')
+    assert.equal(initial.directWatchlist, true)
     assert.equal(initial.oldSettings, false)
     assert.equal(initial.nativePanelButtons, 0)
     assert.equal(!!initial.sync.viewport, false)
@@ -64,46 +65,36 @@ test('workspace panels, layout links, settings and themes stay consistent across
     const panels = await page.evaluate(`
       const first = workspace.active;
       window.ema = first.chart.addNativeIndicator('ema');
-      await selectTab('对象');
-      const hasEMA = document.querySelector('.cw-sidebar .vela-ot').textContent.includes('EMA');
-      await selectTab('数据');
-      const read = () => Object.fromEntries([...document.querySelectorAll('.cw-sidebar .vela-dw-row')].map(row => [row.querySelector('.vela-dw-label').textContent, row.querySelector('.vela-dw-value').textContent]));
-      const before = read();
-      const plot = [...first.host.querySelectorAll('canvas')].find(el => getComputedStyle(el).pointerEvents !== 'none'), rect = plot.getBoundingClientRect();
-      plot.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: rect.left + rect.width * .6, clientY: rect.top + rect.height / 2 })); await settle();
-      const pointed = read();
+      const rows = [...document.querySelectorAll('.cw-sidebar .watch-symbol')].map(button => button.lastElementChild.textContent.trim());
       await setup.chart.setLayout('2h');
       const second = workspace.cells()[1]; workspace.setActiveCell(second.id);
       await setup.chart.selectSymbol(catalog[1].id); await waitFor(() => second.chart.getVisibleRange()); await settle();
-      const other = read();
-      await selectTab('对象');
-      const secondTree = document.querySelector('.cw-sidebar .vela-ot').textContent;
+      const selected = () => document.querySelector('.cw-sidebar .watch-symbol[aria-pressed=true]').lastElementChild.textContent.trim();
+      const secondSelection = selected();
       workspace.setActiveCell(first.id); await settle();
-      const firstTree = document.querySelector('.cw-sidebar .vela-ot').textContent;
-      const saved = setup.panels.snapshot(); setup.panels.restore({ ...saved, rightTab: 'dataWindow' }); await settle();
-      const restoredTab = document.querySelector('.cw-sidebar [aria-selected=true]').textContent;
-      const legacy = setup.chart.snapshot(); legacy.panels = { open: 'objects', pinned: ['objects', 'dataWindow'] };
-      setup.chart.restore({ state: legacy }); setup.panels.restore({ rightOpen: false, state: legacy }); await settle();
-      const legacyTab = document.querySelector('.cw-sidebar [aria-selected=true]').textContent;
+      const firstSelection = selected(), saved = setup.panels.snapshot();
+      for (const rightTab of ['objects', 'dataWindow']) {
+        const legacy = setup.chart.snapshot(); legacy.panels = { open: rightTab, pinned: ['objects', 'dataWindow'] };
+        setup.chart.restore({ state: legacy }); setup.panels.restore({ ...saved, rightTab, state: legacy }); await settle();
+      }
+      const retiredPanels = document.querySelectorAll('.cw-sidebar [role=tab],.cw-sidebar .vela-ot,.cw-sidebar .vela-dw').length;
       const duplicateDock = !!document.querySelector('.cw-chart .vela-panel:not([hidden])');
-      document.querySelector('.cw-sidebar-close').click(); await settle();
+      document.querySelector('.cw-sidebar .watch-close').click(); await settle();
       const closed = getComputedStyle(document.querySelector('.cw-sidebar')).display === 'none';
-      [...document.querySelectorAll('.cw-header > button')].find(button => button.textContent === '右侧栏').click(); await settle();
-      return { hasEMA, before, pointed, other, secondTree, firstTree, savedTab: saved.rightTab, restoredTab, legacyTab, duplicateDock, closed,
+      setup.panels.restore({ ...saved, rightOpen: false, state: { panels: { open: 'objects' } } }); await settle();
+      const remainsClosed = getComputedStyle(document.querySelector('.cw-sidebar')).display === 'none';
+      [...document.querySelectorAll('.cw-header > button')].find(button => button.getAttribute('aria-label') === '右侧栏').click(); await settle();
+      return { rows, secondSelection, firstSelection, savedTab: Object.hasOwn(saved, 'rightTab'), retiredPanels, duplicateDock, closed, remainsClosed,
         reopened: getComputedStyle(document.querySelector('.cw-sidebar')).display !== 'none', errors };
     `)
-    assert.equal(panels.hasEMA, true)
-    assert.ok(panels.before['收盘'])
-    assert.ok(panels.pointed['收盘'])
-    assert.ok(Number(panels.other['收盘'].replaceAll(',', '')) >= 200)
-    assert.match(panels.secondTree, /ETH\/?USDT/)
-    assert.equal(panels.secondTree.includes('EMA'), false)
-    assert.equal(panels.firstTree.includes('EMA'), true)
-    assert.equal(panels.savedTab, 'objects')
-    assert.equal(panels.restoredTab, '数据')
-    assert.equal(panels.legacyTab, '对象')
+    assert.deepEqual(panels.rows, ['BTCUSDT', 'ETHUSDT'])
+    assert.equal(panels.secondSelection, 'ETHUSDT')
+    assert.equal(panels.firstSelection, 'BTCUSDT')
+    assert.equal(panels.savedTab, false)
+    assert.equal(panels.retiredPanels, 0)
     assert.equal(panels.duplicateDock, false)
     assert.equal(panels.closed, true)
+    assert.equal(panels.remainsClosed, true)
     assert.equal(panels.reopened, true)
     assert.deepEqual(panels.errors, [])
 
@@ -218,29 +209,27 @@ test('workspace panels, layout links, settings and themes stay consistent across
 
     if (process.env.OPENTRADING_TEST_ARTIFACTS) {
       await mkdir(process.env.OPENTRADING_TEST_ARTIFACTS, { recursive: true })
-      await page.evaluate(`await selectTab('对象'); document.querySelector('.cw-layout').open = true; await settle();`)
+      await page.evaluate(`await settle();`)
       await writeFile(process.env.OPENTRADING_TEST_ARTIFACTS + '/workspace-desktop.png', await page.screenshot())
-      await page.evaluate(`document.querySelector('.cw-layout').open = false; await selectTab('数据'); await settle();`)
-      await writeFile(process.env.OPENTRADING_TEST_ARTIFACTS + '/workspace-data.png', await page.screenshot())
     }
     await page.viewport(390, 760)
     const compact = await page.evaluate(`
       await settle();
       const sidebar = document.querySelector('.cw-sidebar'), initiallyClosed = getComputedStyle(sidebar).display === 'none';
-      [...document.querySelectorAll('.cw-header > button')].find(button => button.textContent === '右侧栏').click(); await settle();
+      [...document.querySelectorAll('.cw-header > button')].find(button => button.getAttribute('aria-label') === '右侧栏').click(); await settle();
       const bounds = sidebar.getBoundingClientRect(), role = sidebar.getAttribute('role');
-      await selectTab('数据'); theme.value = 'light'; await settle();
-      const themeColor = getComputedStyle(sidebar).getPropertyValue('--vela-bg').trim();
-      document.querySelector('.cw-sidebar [role=tab][aria-selected=true]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })); await settle();
-      const keyboardTab = document.querySelector('.cw-sidebar [role=tab][aria-selected=true]').textContent;
-      document.querySelector('.cw-sidebar-close').click(); await settle();
-      return { initiallyClosed, left: bounds.left, right: bounds.right, role, themeColor, keyboardTab,
+      theme.value = 'light'; await settle();
+      const themeColor = getComputedStyle(sidebar).getPropertyValue('--ui-panel').trim();
+      const header = sidebar.querySelector('.watch-header');
+      const directHeader = Math.abs(header.getBoundingClientRect().top - bounds.top) < 1;
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await settle();
+      return { initiallyClosed, left: bounds.left, right: bounds.right, role, themeColor, directHeader,
         closed: getComputedStyle(sidebar).display === 'none', inert: document.querySelector('.cw-center').inert, errors };
     `)
     assert.equal(compact.initiallyClosed, true)
     assert.ok(compact.left >= 0 && compact.right <= 390)
     assert.equal(compact.role, 'dialog')
-    assert.equal(compact.keyboardTab, '自选')
+    assert.equal(compact.directHeader, true)
     assert.ok(compact.themeColor)
     assert.equal(compact.closed, true)
     assert.equal(compact.inert, false)

@@ -31,8 +31,8 @@
         </button>
       </div>
 
-      <div v-if="error && catalog" role="alert" class="eq-notice eq-notice--error"><span>{{ error }}</span><button type="button" :disabled="loading" @click="load()">{{ t('common.retry') }}</button></div>
-      <div v-if="unavailableLabels" role="status" class="eq-notice eq-notice--warning">{{ t('equities.partial') }} {{ unavailableLabels }}</div>
+      <AppFeedback :message="catalog?error:''" :action-label="t('common.retry')" :action-disabled="loading" @action="load()" />
+      <AppFeedback :message="unavailableLabels?t('equities.partial')+' '+unavailableLabels:''" kind="warning" />
 
       <EquityCatalogFilters v-if="layout !== 'directory'" id="eq-bar" variant="bar" v-model:platform="platform" v-model:asset-type="assetType" v-model:trading-type="tradingType" v-model:shared-only="sharedOnly" :spot-count="spotCount" :perpetual-count="perpetualCount" />
 
@@ -53,7 +53,7 @@
 
           <AppLoadingState v-if="loading && !catalog" :label="t('equities.loading')" :rows="7" />
           <div v-else-if="error && !catalog" role="alert" class="eq-load-error"><p>{{ error }}</p><button type="button" class="eq-control" @click="load()">{{ t('common.retry') }}</button></div>
-          <AppEmptyState v-else-if="!paged.length" :title="t('equities.empty')" :description="t('equities.emptyHint')" :icon="MagnifyingGlassIcon"><button v-if="hasFilters" type="button" class="eq-control" @click="resetFilters">{{ t('equities.reset') }}</button></AppEmptyState>
+          <AppEmptyState v-else-if="!paged.length" :title="t('equities.empty')"  :icon="MagnifyingGlassIcon"><button v-if="hasFilters" type="button" class="eq-control" @click="resetFilters">{{ t('equities.reset') }}</button></AppEmptyState>
 
           <div v-else-if="layout === 'split'" class="eq-split">
             <div class="eq-security-list" :aria-label="t('equities.security')">
@@ -139,6 +139,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { AdjustmentsHorizontalIcon, ArrowPathIcon, ArrowUpRightIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CircleStackIcon, MagnifyingGlassIcon, TableCellsIcon, ViewColumnsIcon, XMarkIcon } from '@heroicons/vue/24/outline'

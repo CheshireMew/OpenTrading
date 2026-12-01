@@ -94,7 +94,7 @@ async def test_unified_asset_supports_direct_web3_rank_dynamic_audit_and_history
 
 class _MarketQuery:
     async def get_realtime(self, **_kwargs):
-        return SimpleNamespace(current_price=100, indicators=None, kline_data=[])
+        return SimpleNamespace(current_price=100, indicators=None, kline_data=[], status="fresh")
 
 
 class _Snapshot:
@@ -142,3 +142,48 @@ async def test_unified_crypto_asset_exposes_breakout_and_benchmark_statistics():
     assert result.marketContext["breakoutMonitor"]["natural_score"] == 70
     assert result.marketContext["benchmarkComparison"]["benchmarkSymbol"] == "BTC/USDT"
     assert result.marketContext["benchmarkComparison"]["statistics"]["excess_return_pct"] == 4.2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["fresh", "stale", "unavailable"])
+async def test_asset_research_preserves_history_but_does_not_present_invalid_live_values(status):
+    from app.contracts.dto.market_history import IndicatorSummaryResponse, OhlcvPointResponse, RealtimeResponse
+
+    class Query:
+        async def get_realtime(self, **_kwargs):
+            return RealtimeResponse(symbol="ETH/USDT", timestamp="2026-01-01T00:00:00Z", current_price=100,
+                status=status, source="incomplete_history" if status == "unavailable" else "fixture",
+                indicators=IndicatorSummaryResponse(ema=99, rsi=50, macd=None, atr=1), ai_analysis=None,
+                kline_data=[OhlcvPointResponse(timestamp=1767225600000, open=99, high=101, low=98, close=100, volume=1)])
+
+    service = AssetResearchService(research_repository=_Research(), signal_repository=_Signals(),
+        market_query_service=Query(), index_data_service=object(),
+        binance_market_service=SimpleNamespace(snapshot_service=_Snapshot(), page=_Page()),
+        binance_web3_heat_rank_service=object(), binance_web3_token_service=object(), pair_compare_service=_PairCompare())
+    result = await service.get_asset(symbol="ETH/USDT", timeframe="1h", history_days=90)
+    assert len(result.history) == 1
+    assert "benchmarkComparison" in result.marketContext
+    if status == "fresh":
+        assert result.currentPrice == 100 and result.indicators.ema == 99
+        assert not result.issues
+    else:
+        assert result.currentPrice is None and result.indicators is None
+        assert result.issues
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [True, False])
+async def test_asset_research_reports_missing_index_sessions_without_discarding_available_history(complete):
+    class Indexes:
+        async def get_pricing_history_async(self, **_kwargs):
+            return SimpleNamespace(coverage=SimpleNamespace(complete=complete, missing_sessions=[] if complete else ["2026-01-02"]),
+                data=[SimpleNamespace(timestamp=1767225600000, open=99, high=101, low=98, close=100, volume=1)],
+                source="fixture", price_basis="proxy_etf", pricing_symbol="2800.HK")
+
+    service = AssetResearchService(research_repository=_Research(), signal_repository=_Signals(),
+        market_query_service=object(), index_data_service=Indexes(), binance_market_service=object(),
+        binance_web3_heat_rank_service=object(), binance_web3_token_service=object(), pair_compare_service=object())
+    result = await service.get_asset(symbol="HK_HSI", timeframe="1d", history_days=90)
+    assert len(result.history) == 1 and result.history[0].close == 100
+    assert result.currentPrice == (100 if complete else None)
+    assert bool(result.issues) == (not complete)

@@ -5,7 +5,20 @@
         <header>
           <h2>{{ cw('replayDate') }}</h2>
           <div class="replay-date-actions">
-            <button type="button" :aria-label="cw('replayRandom')" :title="cw('replayRandom')" :disabled="busy" @pointerdown.prevent @click="emit('random')"><IconDice :size="18" stroke-width="1.5" aria-hidden="true" /></button>
+            <button type="button" :aria-label="cw('replayRandom')" :title="cw('replayRandom')" :disabled="busy" @pointerdown.prevent @click="emit('random')">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.98 2.6a2 2 0 0 1 2.04 0l7 4.15A2 2 0 0 1 21 8.47v7.06a2 2 0 0 1-.98 1.72l-7 4.15a2 2 0 0 1-2.04 0l-7-4.15A2 2 0 0 1 3 15.53V8.47a2 2 0 0 1 .98-1.72Z" />
+                <path d="m3.3 7.4 8.7 5.1 8.7-5.1M12 12.5v9" />
+                <g fill="currentColor" stroke="none">
+                  <ellipse cx="12" cy="7.3" rx="1" ry=".65" />
+                  <ellipse cx="5.8" cy="11.6" rx=".7" ry=".95" transform="rotate(-30 5.8 11.6)" />
+                  <ellipse cx="7.5" cy="14.5" rx=".7" ry=".95" transform="rotate(-30 7.5 14.5)" />
+                  <ellipse cx="9.2" cy="17.4" rx=".7" ry=".95" transform="rotate(-30 9.2 17.4)" />
+                  <ellipse cx="18.2" cy="11.6" rx=".7" ry=".95" transform="rotate(30 18.2 11.6)" />
+                  <ellipse cx="14.8" cy="17.4" rx=".7" ry=".95" transform="rotate(30 14.8 17.4)" />
+                </g>
+              </svg>
+            </button>
             <button type="button" :aria-label="cw('close')" :disabled="busy" @click="emit('close')"><XMarkIcon /></button>
           </div>
         </header>
@@ -24,8 +37,8 @@
           <button v-for="day in days" :key="day.value" type="button" :data-date="day.value" :aria-label="day.label" :aria-pressed="date===day.value"
             :class="{outside:day.outside,selected:date===day.value}" :disabled="busy || day.value>today || day.value<'1970-01-01'" @click="selectDate(day.value)">{{ day.number }}</button>
         </div>
-        <p v-if="busy" class="replay-date-status" role="status">{{ cw('replayPreparing') }}</p>
-        <p v-else-if="error" class="replay-date-error" role="alert">{{ error }} <button type="button" @click="emit('retry')">{{ cw('replayRetry') }}</button></p>
+
+        <AppFeedback :message="busy?'':error" :active="open" :action-label="cw('replayRetry')" @action="emit('retry')" />
         <footer><span>{{ timeZone }}</span><button type="button" :disabled="busy" @click="emit('pick')">{{ cw('replayPick') }}</button></footer>
       </section>
     </div>
@@ -33,10 +46,10 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, nextTick, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronLeftIcon, ChevronRightIcon, XMarkIcon } from '@heroicons/vue/24/outline'
-import { IconDice } from '@tabler/icons-vue'
 import { useModalDialog } from '@/composables/useModalDialog'
 import { cw } from '@/modules/chartWorkspace/locale'
 import { replayDateInput, replayDateTime } from '@/modules/chartWorkspace/replayModel'

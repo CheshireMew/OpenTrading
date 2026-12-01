@@ -1,7 +1,7 @@
 <template>
   <div class="app-page"><div class="app-page-inner-wide">
     <section class="app-page-header flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between"><div><h1 class="app-title">{{ t('screeners.title') }}</h1></div><button type="button" class="app-button-primary" @click="newScreener">{{ t('screeners.new') }}</button></section>
-    <div v-if="error" class="border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200" role="alert">{{ error }}</div>
+    <AppFeedback :message="error" />
     <div class="grid gap-5 xl:grid-cols-[18rem_minmax(0,1fr)]">
       <aside class="app-panel"><div class="app-panel-header"><h2 class="app-section-title">{{ t('screeners.saved') }}</h2><label class="mt-3 flex items-center gap-2 text-sm app-muted"><input v-model="includeArchived" type="checkbox" @change="loadScreeners" />{{ t('screeners.includeArchived') }}</label></div><div class="space-y-2 p-3"><button v-for="item in screeners" :key="item.id" type="button" class="w-full rounded px-3 py-3 text-left" :class="active?.id===item.id?'bg-emerald-50 dark:bg-emerald-950/20':'hover:bg-stone-50 dark:hover:bg-slate-700/40'" @click="select(item)"><span class="block font-semibold">{{ item.name }}</span><span v-if="item.archivedAt || item.description" class="mt-1 block text-xs app-muted">{{ item.archivedAt ? t('screeners.archived') : item.description }}</span></button><p v-if="!screeners.length" class="p-5 text-sm app-muted">{{ t('screeners.empty') }}</p></div></aside>
       <main class="space-y-5">
@@ -19,6 +19,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import AppConfirmDialog from '@/components/AppConfirmDialog.vue'
 import { useRequestError } from '@/composables/useRequestError';
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'; import { useI18n } from 'vue-i18n'; import { useDateTime } from '@/composables/useDateTime'; import { researchApi } from '@/modules/research'; import type { MarketScreenerRunResponse, SavedMarketScreenerResponse } from '@/modules/research/contracts'

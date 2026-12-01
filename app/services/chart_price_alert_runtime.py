@@ -6,7 +6,6 @@ import math
 import time
 from datetime import datetime, timezone
 
-from app.domain.research_alerts import should_trigger
 from app.infra.executor import run_database
 from app.services.periodic_task import PeriodicTask
 from utils.logger import logger
@@ -45,7 +44,7 @@ class ChartPriceAlertRuntime:
 
     async def watch(self, symbol):
         queue = asyncio.Queue(maxsize=100)
-        timeframe = "1m"
+        timeframe = "1d" if symbol.startswith(("fx:", "commodity:")) else "1m"
         self.market.subscribe(symbol, timeframe, queue)
         try:
             while True:
@@ -82,9 +81,8 @@ class ChartPriceAlertRuntime:
         for rule in list(self.rules.values()):
             if rule["configuration"]["chartSymbolId"] != symbol:
                 continue
-            triggered = should_trigger(rule, price, now)
-            if rule.get("last_value") == price and not triggered:
-                continue
+            # Refresh can race a committed tick. The repository owns the latest
+            # crossing baseline; a stale in-memory price must never skip a tick.
             saved = await run_database(lambda rule=rule: self.repository.record_alert_evaluation(
                 rule["id"], value=price, evaluated_at=now, expected_version=rule["version"]))
             # Never overwrite a newer refresh snapshot after awaiting the database.

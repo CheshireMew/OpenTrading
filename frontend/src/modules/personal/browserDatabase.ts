@@ -2,6 +2,7 @@ import { upgradePineStore } from './browserPineStore'
 import { NOTIFICATION_STORE } from './browserNotificationStore'
 import { upgradeResearch } from './researchSchema'
 import { browserStorageError } from './browserPersistence'
+import { PAPER_TRADES_STORE } from '@/modules/chartWorkspace/paperJournalModel'
 
 let pending: Promise<IDBDatabase> | undefined
 let migration: Promise<void> | undefined
@@ -58,7 +59,7 @@ async function migrateExternal(db: IDBDatabase) {
 }
 export async function personalDatabase(): Promise<IDBDatabase> {
   const db = await (pending ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('opentrading-browser-records', 3)
+    const request = indexedDB.open('opentrading-browser-records', 4)
     let abandoned = false
     request.onupgradeneeded = event => {
       const db = request.result, tx = request.transaction!
@@ -70,6 +71,7 @@ export async function personalDatabase(): Promise<IDBDatabase> {
         db.createObjectStore('metadata'); db.createObjectStore('drafts')
         upgradeResearch(db, tx)
       }
+      if (event.oldVersion < 4) db.createObjectStore(PAPER_TRADES_STORE, { keyPath: 'id' }).createIndex('active-paper-symbol', 'activePaperSymbol', { unique: true })
     }
     request.onsuccess = () => {
       if (abandoned) { request.result.close(); return }

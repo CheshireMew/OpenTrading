@@ -22,10 +22,7 @@
         </button></div>
       </header>
 
-      <div v-if="error" role="alert" class="flex flex-wrap items-center justify-between gap-3 border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-500/40 dark:bg-red-950/40 dark:text-red-200">
-        <span>{{ error }}</span>
-        <button type="button" class="app-button-secondary app-touch-target" :disabled="loading" @click="refresh">{{ t('app.retry') }}</button>
-      </div>
+      <AppFeedback :message="error" :action-label="t('app.retry')" :action-disabled="loading" @action="refresh" />
 
       <div v-if="loading && totalCount === 0" class="signal-card-grid">
         <div v-for="item in 6" :key="item" class="h-72 animate-pulse border border-slate-200 bg-white/70 dark:border-slate-800 dark:bg-slate-900/50"></div>
@@ -99,6 +96,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import AppLayoutSwitch from "@/components/AppLayoutSwitch.vue"
 import { usePageLayout } from "@/composables/usePageLayout"
 import { nextTick, computed, onMounted, ref } from 'vue'

@@ -95,7 +95,7 @@ class KlineStore:
             return self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, cached_klines)
 
     def _exact(self, session, symbol, timeframe, start, end, *, limit=None):
-        query = session.query(Kline).filter(Kline.symbol == symbol, Kline.timeframe == timeframe,
+        query = session.query(Kline.timestamp, Kline.open, Kline.high, Kline.low, Kline.close, Kline.volume).filter(Kline.symbol == symbol, Kline.timeframe == timeframe,
                                            Kline.timestamp <= end, Kline.finalized.is_(True))
         if start is not None:
             query = query.filter(Kline.timestamp >= start)
@@ -103,7 +103,7 @@ class KlineStore:
             query = query.order_by(Kline.timestamp.desc()).limit(limit)
         # Read hot rows before archive references: an atomic archival commit
         # between the two reads can create overlap, but cannot create a gap.
-        hot = [row.to_list() for row in query.all()]
+        hot = [list(row) for row in query.all()]
         cold_start = max(start or 0, min(int(r[0]) for r in hot)) if limit and len(hot) == limit else start
         cold = self.archive.read(session, symbol, timeframe, cold_start, end, limit=limit)
         merged = {int(row[0]): list(row[:6]) for row in cold}

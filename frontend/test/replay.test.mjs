@@ -781,6 +781,35 @@ test('failed ahead-of-time fetching keeps verified playback running and retries 
   }, { timeframe: '5' })
 })
 
+test('a missing minute pauses replay without touching orders and resumes after repair', async () => {
+  let missing = true
+  await replayFixture(async (r, start, messages) => {
+    await r.start(start)
+    for (let i = 0; i < 200; i++) await r.step()
+    assert.equal(r.now.value, start + 200 * 60000)
+    r.account.prepare(1, 'limit', 95, 2, r.now.value); r.account.submit(r.now.value)
+    const pending = r.account.pending, snapshot = JSON.stringify(r.account)
+    await r.step()
+    assert.equal(r.error.value, 'replayGap')
+    assert.equal(r.playing.value, false)
+    assert.equal(r.now.value, start + 200 * 60000)
+    assert.equal(messages.length, 200)
+    assert.equal(JSON.stringify(r.account), snapshot)
+    missing = false; await r.retry()
+    assert.equal(r.error.value, '')
+    assert.equal(r.now.value, start + 201 * 60000)
+    assert.equal(messages.length, 201)
+    assert.equal(r.account.pending, pending)
+    assert.equal(r.account.trades.length, 0)
+  }, (query, start, symbol) => {
+    const result = replayViewReply(query, start, symbol)
+    if (missing && query.start >= start + 200 * 60000) {
+      result.bars = result.bars.filter((_, i) => i !== 1).map(bar => ({ ...bar, low: 80 }))
+    }
+    return result
+  }, { timeframe: '5' })
+})
+
 test('a monthly replay view uses closed days and hours plus only its final minutes without advancing the account', async () => {
   const requests = [], day = 86400000
   await replayFixture(async (r, start) => {
@@ -840,10 +869,15 @@ test('chart order coordinates stay accurate with pane offsets and a logarithmic 
   const source={host:{getBoundingClientRect:()=>({left:10,top:20,right:1010})},lines:[{target:'exit:1',price:256,label:'SL',color:'red',draggable:true}],geometry:value=>{geometry=value}}
   const layer=definition.create(),context=new Proxy({}, {get:()=>()=>{},set:()=>true})
   layer.mount({width:1000,height:800,getContext:()=>context,getBoundingClientRect:()=>({left:50,top:80})})
-  const coords={dpr:1,width:900,priceToY:price=>500-Math.log2(price)*25,yToPrice:y=>2**((500-y)/25),xToLogical:x=>x/10,logicalToTime:index=>index*60000}
+  const coords={dpr:1,width:900,barCount:100,pxPerBar:()=>10,logicalToX:index=>900-(105-index)*10,priceToY:price=>500-Math.log2(price)*25,yToPrice:y=>2**((500-y)/25),xToLogical:x=>x/10,logicalToTime:index=>index*60000}
   layer.render({data:source,coords,bounds:{top:40,height:500},scale:{},theme:{}})
   assert.equal(geometry.lines[0].y,360)
   assert.equal(source.pointAt(150,380).price,256)
   assert.equal(source.hitAt(150,380),'exit:1')
   assert.equal(source.pointAt(150,85),undefined)
+  assert.ok(geometry.labelRight<=40+coords.logicalToX(95)-15,'labels must stop before the latest five candles')
+  coords.width=120;coords.logicalToX=index=>120-(105-index)*10
+  layer.render({data:source,coords,bounds:{top:40,height:500},scale:{},theme:{}})
+  assert.ok(geometry.labelLeft>=40+coords.logicalToX(99)+15,'narrow charts can use the empty space after the newest candle')
+  assert.ok(geometry.labelRight>geometry.labelLeft)
 })

@@ -8,7 +8,7 @@ after(async () => { await session?.close() })
 const options = { timeout: 45_000, skip: process.env.OPENTRADING_TEST_COLLECT === '1' || !process.env.OPENTRADING_TEST_BROWSER }
 
 const mountScreeners = `
-  const { createApp, nextTick, createRouter, createMemoryHistory } = await import('/test/helpers/vuePage.ts');
+  const { createApp, h, nextTick, createRouter, createMemoryHistory } = await import('/test/helpers/vuePage.ts');
   const { default: i18n } = await import('/src/i18n/index.ts');
   i18n.global.locale.value = 'en';
   const { researchApi } = await import('/src/modules/research/api.ts');
@@ -26,7 +26,8 @@ const mountScreeners = `
   };
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] });
   const { default: Page } = await import('/src/views/research/MarketScreeners.vue');
-  window.app = createApp(Page).use(i18n).use(router); app.mount('#app');
+  const AppToastHost = (await import('/src/components/AppToastHost.vue')).default;
+  window.app = createApp({ render: () => h('div', [h(Page), h(AppToastHost)]) }).use(i18n).use(router); app.mount('#app');
   await waitFor(() => document.querySelectorAll('aside button').length === 2);
   window.choose = async name => { [...document.querySelectorAll('aside button')].find(node => node.textContent.includes(name)).click(); await nextTick() };
   window.runButton = () => document.querySelector('main button.app-button-primary');
@@ -73,7 +74,7 @@ test('screener page ignores an old failure and its cleanup while the next select
 })
 
 const mountSignals = `
-  const { createApp, nextTick, createRouter, createMemoryHistory } = await import('/test/helpers/vuePage.ts');
+  const { createApp, h, nextTick, createRouter, createMemoryHistory } = await import('/test/helpers/vuePage.ts');
   const { default: i18n } = await import('/src/i18n/index.ts'); i18n.global.locale.value = 'en';
   const { researchApi } = await import('/src/modules/research/api.ts');
   window.pending = [];
@@ -85,7 +86,8 @@ const mountSignals = `
     await new Promise(requestAnimationFrame) } await nextTick() };
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] });
   const { default: Page } = await import('/src/views/research/TradeSignalReview.vue');
-  const app = createApp(Page).use(i18n).use(router); app.mount('#app');
+  const AppToastHost = (await import('/src/components/AppToastHost.vue')).default;
+  const app = createApp({ render: () => h('div', [h(Page), h(AppToastHost)]) }).use(i18n).use(router); app.mount('#app');
   await waitFor(() => pending.length === 1);
   const filter = async symbol => { const input = document.querySelector('input.app-control'); input.value = symbol;
     input.dispatchEvent(new Event('input', { bubbles: true })); await nextTick();

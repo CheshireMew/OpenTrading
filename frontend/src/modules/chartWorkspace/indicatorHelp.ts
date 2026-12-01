@@ -13,7 +13,10 @@ const VPVR_SOURCE = 'https://www.tradingview.com/support/solutions/43000502040-v
 export function installIndicatorHelp(host: HTMLElement, workspace: () => VelaWorkspace | undefined) {
   const settings = (event: Event) => {
     const detail = (event as CustomEvent<IndicatorSettingsDetail>).detail
-    const handle = workspace()?.cells().flatMap(cell => cell.chart.indicators()).find(handle => handle.id === detail.id)
+    // Native IDs are local to a chart (each cell can have "native-1"). Resolve
+    // the event's owning cell before reading values or taking the Cancel snapshot.
+    const owner = workspace()?.cells().find(cell => event.target instanceof Node && cell.host.contains(event.target))
+    const handle = owner?.chart.indicators().find(handle => handle.id === detail.id)
     if (handle) {
       // Read the chart's live values before the dialog takes its Cancel snapshot.
       detail.values = handle.inputValues()

@@ -28,13 +28,11 @@
         </div>
       </section>
 
-      <section v-if="error && activeView === 'addresses'" role="alert" class="border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-600 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
-        {{ error }}
-      </section>
+      <AppFeedback :message="activeView==='addresses'?error:''" />
 
 <AppTabs id="web3" v-model="activeView" :label="t('web3Rank.title')" :tabs="viewTabs" />
       <label v-show="activeView === 'heat'" class="block"><span class="sr-only">{{ t('workspaceViews.search') }}</span><input v-model="query" type="search" class="app-control w-full" :placeholder="t('workspaceViews.search')" /></label>
-      <div v-if="web3Error && activeView === 'heat'" role="alert" class="app-inline-note text-rose-700 dark:text-rose-300">{{ web3Error }}</div>
+      <AppFeedback :message="activeView==='heat'?web3Error:''" />
       <div class="market-workspace" :class="{ 'is-split': pageLayout === 'split' && activeView === 'heat' }">
       <div class="market-results" :id="`web3-panel-${activeView}`" role="tabpanel" :aria-labelledby="`web3-tab-${activeView}`" tabindex="0">
         <div v-if="pageLayout === 'split' && activeView === 'heat'" class="market-quick-list">
@@ -197,6 +195,7 @@
 </template>
 
 <script setup lang="ts">
+import AppFeedback from '@/components/AppFeedback.vue'
 import { useDateTime } from '@/composables/useDateTime'
 const { formatDateTime } = useDateTime()
 

@@ -9,6 +9,8 @@ import { RESEARCH_STORES } from '@/modules/personal/browserResearchStore'
 import { validateResearchBackup } from '@/modules/personal/researchSchema'
 import { PINE_STORES } from '@/modules/personal/browserPineStore'
 import { isBackupPreference, applyImportedPreferences, IMPORTED_PREFERENCES_KEY } from '@/modules/personal/browserPreferences'
+import { PAPER_TRADES_STORE, validatePaperRecords } from './paperJournalModel'
+import { waitForPaperWrites } from './paperJournal'
 
 type Backup = {
   format: 'opentrading-personal-data'
@@ -23,6 +25,7 @@ const preferenceKey = isBackupPreference
 
 export async function exportBrowserData(): Promise<Backup> {
   await waitForWorkspaceWrites()
+  await waitForPaperWrites()
   const documents = await browserWorkspaceDocuments.snapshot(), preferences: Record<string, string> = {}
   const storage = getLocalStorage()
   if (storage) for (let index = 0; index < storage.length; index++) {
@@ -58,6 +61,8 @@ export async function importBrowserData(text: string) {
     for (const [key, record] of Object.entries(backup.records) as [string, any][]) {
       if (key === 'research') {
         validateResearchBackup(record)
+      } else if (key === 'paper-trades') {
+        validatePaperRecords(record)
       } else {
         const run = record?.run, request = run?.request
         if (!key.startsWith('pine-run:') || key !== 'pine-run:' + run?.id || !request || !Number.isFinite(run.created_at)
@@ -69,7 +74,8 @@ export async function importBrowserData(text: string) {
     }
   }
   await waitForWorkspaceWrites()
-  await personalTransaction(['documents', 'revisions', 'metadata', 'drafts', ...RESEARCH_STORES, ...PINE_STORES], 'readwrite', async tx => {
+  await waitForPaperWrites()
+  await personalTransaction(['documents', 'revisions', 'metadata', 'drafts', ...RESEARCH_STORES, ...PINE_STORES, PAPER_TRADES_STORE], 'readwrite', async tx => {
     const ids = await restoreBrowserDocuments(tx, backup.documents)
     if (backup.records) await restoreBrowserRecordsInTransaction(tx, backup.records)
     const preferences = Object.fromEntries(Object.entries(backup.preferences ?? {}).filter(([key, value]) => preferenceKey(key) && typeof value === 'string'))

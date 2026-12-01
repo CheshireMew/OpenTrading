@@ -20,6 +20,38 @@ const prepare = `
 const request = { script_id: 'progress', script_version: 1, script_source: '//@version=6\nstrategy("Progress")\nplot(close)',
   symbol: 'binance:spot:BTCUSDT', timeframe: '1m', start: Date.UTC(2026, 0, 1), end: Date.UTC(2026, 0, 1) + 4001 * 60000, inputs: {}, props: {} }
 
+test('browser Pine refuses missing first, middle and last candles before running a strategy', options, async () => {
+  const instance = await browser(), page = await instance.page(await instance.context())
+  try {
+    const results = await page.evaluate(`
+      const pine = (await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
+      const request = { ...input, end: input.start + 10 * 60000 };
+      const symbol = { id: input.symbol, symbol: 'BTCUSDT', name: 'BTC/USDT', exchange: 'binance', market: 'spot', currency: 'USDT', timezone: 'Etc/UTC', session: '24x7', metadata: {}, timeframes: ['1m'] };
+      const bars = Array.from({ length: 10 }, (_, i) => ({ time: request.start + i * 60000, closeTime: request.start + (i + 1) * 60000,
+        open: 100, high: 101, low: 99, close: 100, volume: 1, closed: true }));
+      const results = [];
+      for (const missing of [0, 5, 9]) {
+        window.fetch = async url => { const start = Number(new URL(url, location.origin).searchParams.get('start'));
+          return new Response(JSON.stringify({ symbol, timeframe: '1m', source: 'gap-fixture', bars: bars.filter((bar, i) => i !== missing && bar.time >= start) })); };
+        const run = await pine.run(request);
+        const deadline = performance.now() + 8000;
+        let current;
+        do { current = await pine.getRun(run.id); if (performance.now() > deadline) throw new Error('Gap check did not settle');
+          if (['queued', 'loading', 'running'].includes(current.status)) await new Promise(resolve => setTimeout(resolve, 10));
+        } while (['queued', 'loading', 'running'].includes(current.status));
+        results.push({ status: current.status, error: current.error, summary: current.summary, equity: (await pine.records(run.id, 'equity', 0, 10)).total });
+      }
+      return results;
+    `, request)
+    for (const result of results) {
+      assert.equal(result.status, 'failed')
+      assert.match(result.error, /gap|incomplete/)
+      assert.deepEqual(result.summary, {})
+      assert.equal(result.equity, 0)
+    }
+  } finally { await page.close() }
+})
+
 test('Pine admission releases failed writes and remote cancellation releases the actual owner', options, async () => {
   const instance = await browser(), context = await instance.context(), page = await instance.page(context), other = await instance.page(context)
   try {

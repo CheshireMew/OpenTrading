@@ -133,6 +133,9 @@ export class ReplayAccount {
     else this.pending = { ...order }
     this.draft = undefined
     this.onChange?.({ type: 'placed', time, order: placed })
+    // Price improvement can put an attached stop beyond the actual fill. Apply
+    // it to this known price immediately, even if no later quote arrives.
+    if (this.position) this.quote(this.price, time)
     return true
   }
   move(target: OrderTarget, price: number, time: number) {
@@ -213,6 +216,7 @@ export class ReplayAccount {
     const pending = this.pending
     let enteredHere = false
     let enteredWithFullMinute = false
+    let enteredAtOpen = false
     if (pending) {
       // A newly changed order cannot use earlier, unseen parts of this minute.
       const full = pending.createdAt <= bar.time
@@ -223,6 +227,7 @@ export class ReplayAccount {
         this.onChange?.({ type: 'filled', time: bar.closeTime })
         enteredHere = true
         enteredWithFullMinute = full
+        enteredAtOpen = full && (bar.open - pending.price) * pending.side <= 0
       }
     }
     const p = this.position
@@ -232,7 +237,7 @@ export class ReplayAccount {
       (a.price - b.price) * p.side * (a.kind === 'sl' ? -1 : 1))
     for (const exit of exits) {
       if (!this.position) break
-      const full = exit.kind === 'sl' ? enteredWithFullMinute || exit.since <= bar.time : !enteredHere && exit.since <= bar.time
+      const full = exit.kind === 'sl' ? enteredWithFullMinute || exit.since <= bar.time : enteredAtOpen || !enteredHere && exit.since <= bar.time
       const stop = exit.kind === 'sl', upwards = (p.side === 1) !== stop
       const observed = full ? (upwards ? bar.high : bar.low) : bar.close
       if (upwards ? observed < exit.price : observed > exit.price) continue

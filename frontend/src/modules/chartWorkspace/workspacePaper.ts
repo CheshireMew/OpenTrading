@@ -47,12 +47,31 @@ export function createWorkspacePaper(deps: {
       observed.set(info.id, { price, observedAt: time }); accounts.get(info.id)?.quote(price, time)
     }
   }
-  function latestQuote(info: ChartSymbol, fallback: LiveQuote) {
-    let latest = fallback
+  const usableQuote = (quote: LiveQuote | undefined): quote is LiveQuote => !!quote &&
+    Number.isFinite(quote.price) && quote.price > 0 && freshObservation(quote.observedAt)
+  function latestQuote(info: ChartSymbol, fallback?: LiveQuote) {
+    let latest = usableQuote(fallback) ? fallback : undefined
     for (const quote of [observed.get(info.id), deps.latestQuote?.(info.id)]) {
-      if (quote && Number.isFinite(quote.price) && quote.price > 0 && freshObservation(quote.observedAt) && quote.observedAt > latest.observedAt) latest = quote
+      if (usableQuote(quote) && (!latest || quote.observedAt > latest.observedAt)) latest = quote
     }
     return latest
+  }
+  async function executableQuote(info: ChartSymbol): Promise<LiveQuote> {
+    // A current stream observation is already executable. A separate HTTP
+    // snapshot must not delay or veto it when that endpoint is slow or stale.
+    const live = deps.latestQuote?.(info.id)
+    if (usableQuote(live)) return latestQuote(info, live)!
+    try {
+      const quote = (await chartApi.quotes([info.id]))[0]
+      const current = latestQuote(info, quote?.id === info.id && !quote.error && typeof quote.price === 'number'
+        ? { price: quote.price, observedAt: quote.updated_at } : undefined)
+      if (current) return current
+      throw new Error(quote?.error || cw('alertQuoteUnavailable'))
+    } catch (cause) {
+      const current = latestQuote(info)
+      if (current) return current
+      throw cause
+    }
   }
   function subscribe(info: ChartSymbol) {
     if (!subscriptions.has(info.id)) subscriptions.set(info.id, deps.subscribe(info.id, info.timeframes.includes('1m') ? '1m' : '1d',
@@ -73,6 +92,8 @@ export function createWorkspacePaper(deps: {
           const info = deps.symbols.value.find(info => info.id === id) ?? saved.symbol
           ensure(info, saved)
           if (saved.state === 'pending' || saved.state === 'open') { restored.value = true; subscribe(info) }
+          const current = latestQuote(info)
+          if (current) receive(info, current.price, current.observedAt)
         }
         const active = ids.filter(id => !!accounts.get(id)?.order)
         if (active.length) {
@@ -80,7 +101,7 @@ export function createWorkspacePaper(deps: {
             const info = contexts.get(quote.id)?.symbol
             if (info && !quote.error && typeof quote.price === 'number') {
               const current = latestQuote(info, { price: quote.price, observedAt: quote.updated_at })
-              receive(info, current.price, current.observedAt)
+              if (current) receive(info, current.price, current.observedAt)
             }
           }
         }
@@ -99,10 +120,8 @@ export function createWorkspacePaper(deps: {
     loading.value = true; error.value = ''
     try {
       if (deps.journal && (!deps.journal.available.value || deps.journal.error.value)) throw new Error(deps.journal.error.value || cw('browserStorageUnavailable'))
-      const quote = (await chartApi.quotes([info.id]))[0]
-      if (!quote?.price || quote.error || quote.id !== info.id || !freshObservation(quote.updated_at)) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
+      const current = await executableQuote(info)
       if (disposed || deps.symbolId.value !== info.id || deps.workspace.value?.active !== cell) return false
-      const current = latestQuote(info, { price: quote.price, observedAt: quote.updated_at })
       const entryPrice = kind === 'market' ? current.price : roundedPrice(price)
       const quantity = quantityForAmount(budget, entryPrice, Number(info.metadata?.mincontract))
       if (!(quantity > 0)) { error.value = cw('replayInvalidOrder'); return false }
@@ -122,10 +141,8 @@ export function createWorkspacePaper(deps: {
     if (disposed || loading.value || !info || !position) return false
     loading.value = true; error.value = ''
     try {
-      const quote = (await chartApi.quotes([info.id]))[0]
-      if (!quote || quote.error || quote.id !== info.id || !freshObservation(quote.updated_at) || typeof quote.price !== 'number' || !(quote.price > 0)) throw new Error(quote?.error || cw('alertQuoteUnavailable'))
+      const current = await executableQuote(info)
       if (disposed || deps.symbolId.value !== info.id) return false
-      const current = latestQuote(info, { price: quote.price, observedAt: quote.updated_at })
       receive(info, current.price, current.observedAt)
       if (target.position === position) target.close(Date.now())
       await deps.journal?.flush()

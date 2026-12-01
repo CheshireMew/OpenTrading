@@ -167,6 +167,93 @@ test('a limit created mid-minute cannot reuse the earlier wick to stop a new pos
   assert.equal(account.trades[0].exit,91)
 })
 
+test('a marketable limit immediately executes a protective stop already crossed at the fill price',()=>{
+  for(const side of [1,-1]){
+    const account=new ReplayAccount();account.reset(100)
+    account.prepare(side,'limit',100-side*10,2,0)
+    account.addExit(100-side*15,0)
+    account.quote(100-side*20,1000)
+    assert.equal(account.submit(2000),true)
+    assert.equal(account.position,undefined,JSON.stringify({side}))
+    assert.equal(account.pending,undefined)
+    assert.equal(account.trades.length,1)
+    assert.equal(account.trades[0].reason,'sl')
+    assert.equal(account.trades[0].entry,100-side*20)
+    assert.equal(account.trades[0].exit,100-side*20)
+    assert.equal(account.realized,0)
+  }
+})
+
+test('a limit filled at the candle open can take profit later in that same candle',()=>{
+  for(const side of [1,-1]){
+    const account=new ReplayAccount();account.reset(100)
+    account.prepare(side,'limit',100-side*5,2,0);account.addExit(100+side*10,0);account.submit(0)
+    const open=100-side*10,close=open+side
+    account.consume(minute(60000,open,115,85,close))
+    assert.equal(account.position,undefined,JSON.stringify({side}))
+    assert.equal(account.trades.length,1)
+    assert.equal(account.trades[0].entry,open)
+    assert.equal(account.trades[0].exit,100+side*10)
+    assert.equal(account.trades[0].reason,'tp')
+  }
+})
+
+test('an intrabar entry does not reuse an earlier possible profit wick, while an opening entry handles partial profit and stop priority',()=>{
+  for(const side of [1,-1]){
+    const account=new ReplayAccount();account.reset(100)
+    account.prepare(side,'limit',100-side*5,2,0);account.addExit(100+side*10,0);account.submit(0)
+    account.consume(minute(60000,100,115,85,100-side*4))
+    assert.ok(account.position,'the profit wick may have preceded an intrabar entry')
+    account.consume(minute(120000,100-side*4,115,85,100-side*4))
+    assert.equal(account.trades[0].exit,100+side*10)
+    account.reset(100);account.prepare(side,'limit',100-side*5,2,0)
+    account.addExit(100+side*10,0,.5);account.addExit(100+side*12,0,.5);account.addExit(100-side*20,0);account.submit(0)
+    account.consume(minute(60000,100-side*10,115,85,100-side*9))
+    assert.equal(account.position.quantity,1)
+    assert.deepEqual(account.trades.map(fill=>fill.quantity),[.5,.5])
+    account.reset(100);account.prepare(side,'limit',100-side*5,2,0)
+    account.addExit(100+side*10,0);account.addExit(100-side*20,0);account.submit(0)
+    account.consume(minute(60000,100-side*10,125,75,100))
+    assert.equal(account.trades[0].reason,'sl','unknown OHLC ordering still uses stop first')
+  }
+})
+
+test('buy and sell limits fill at equality or a better price on submission, amendment and new observations',()=>{
+  for(const side of [1,-1])for(const better of [0,2])for(const path of ['submit','amend','quote','candle']){
+    const account=new ReplayAccount(),price=60756.7,market=price-side*better
+    if(path==='submit'){account.reset(market);assert.equal(account.place(side,'limit',price,2,0),true)}
+    else if(path==='amend'){
+      account.reset(market);assert.equal(account.place(side,'limit',market-side*10,2,0),true)
+      assert.equal(account.move('entry',price,1000),true)
+    }else{
+      account.reset(price+side*10);assert.equal(account.place(side,'limit',price,2,0),true)
+      account.quote(price+side*.01,1000);assert.ok(account.pending)
+      if(path==='quote')account.quote(market,2000)
+      else account.consume(minute(60000,market,market+1,market-1,market))
+    }
+    assert.equal(account.pending,undefined,JSON.stringify({side,better,path}))
+    assert.equal(account.position.price,market,JSON.stringify({side,better,path}))
+    assert.equal(account.position.quantity,2)
+  }
+})
+
+test('long and short full or partial exits execute on equality, gap quotes, candle wicks and opening gaps',()=>{
+  for(const side of [1,-1])for(const kind of ['tp','sl'])for(const partial of [false,true])for(const path of ['equal','quote-gap','wick','open-gap']){
+    const account=new ReplayAccount();account.reset(100);account.place(side,'market',100,2,0)
+    const direction=side*(kind==='tp'?1:-1),price=100+direction*10
+    account.addExit(price,0,partial?.5:undefined)
+    account.quote(price-direction*.01,1000);assert.equal(account.trades.length,0)
+    const expected=price+(path==='quote-gap'||path==='open-gap'?direction*2:0)
+    if(path==='equal'||path==='quote-gap')account.quote(expected,2000)
+    else if(path==='wick')account.consume(minute(60000,100,Math.max(100,price),Math.min(100,price),100))
+    else account.consume(minute(60000,expected,expected+1,expected-1,expected))
+    const label=JSON.stringify({side,kind,partial,path})
+    assert.equal(account.trades.length,1,label);assert.equal(account.trades[0].reason,kind,label)
+    assert.equal(account.trades[0].exit,expected,label);assert.equal(account.trades[0].quantity,partial?.5:2,label)
+    assert.equal(account.position?.quantity,partial?1.5:undefined,label)
+  }
+})
+
 test('new exit direction follows current price; profitable long and short stops can cross entry',()=>{
   for(const side of [1,-1]){
     const account=new ReplayAccount();account.reset(100);account.prepare(side,'market',100,2,0);account.submit(0)
@@ -258,12 +345,12 @@ test('partial exit edits are atomic and cannot retrospectively use an earlier wi
   account.consume(minute(180000,106,107,103,105));assert.equal(account.position,undefined)
 })
 
-function paperFixture(quote){
+function paperFixture(quote,options={}){
   const btc={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',timeframes:['1m','5m'],metadata:{mintick:0.01}},eth={...btc,id:'binance:spot:ETHUSDT',symbol:'ETHUSDT'}
   const symbolId=vue.ref(btc.id),timeframe=vue.ref('5m'),subscriptions=new Map(),unsubscribed=[]
   const cell={},workspace=vue.shallowRef({active:cell})
   const {createWorkspacePaper}=load('workspacePaper',{'./replayModel':model,'./replayQuantity':sizing,'./locale':{cw:key=>key},'./api':{chartApi:{quotes:async ids=>(await (quote??(async keys=>[{id:keys[0],price:100}]))(ids)).map(row=>({...row,updated_at:row.updated_at??Date.now()}))}}})
-  const paper=createWorkspacePaper({workspace,symbols:vue.ref([btc,eth]),symbolId,timeframe,subscribe:(id,tf,callback)=>{subscriptions.set(id,{tf,callback});return()=>unsubscribed.push(id)}})
+  const paper=createWorkspacePaper({workspace,symbols:vue.ref([btc,eth]),symbolId,timeframe,subscribe:(id,tf,callback)=>{subscriptions.set(id,{tf,callback});return()=>unsubscribed.push(id)},...options})
   return{paper,btc,eth,symbolId,timeframe,workspace,subscriptions,unsubscribed}
 }
 
@@ -295,6 +382,29 @@ test('paper orders reject stale quotes and preserve the real observation time',a
     current.subscriptions.get(current.btc.id).callback({price:1,observedAt:now-3600000})
     assert.equal(current.paper.account.price,94)
   } finally {current.paper.dispose()}
+})
+
+test('a fresh live quote can execute entries and exits while the separate HTTP quote endpoint fails',async()=>{
+  for(const side of [1,-1])for(const kind of ['tp','sl']){
+    let live,calls=0
+    const {paper}=paperFixture(async()=>{calls++;throw Error('quote endpoint unavailable')},{latestQuote:()=>live})
+    try {
+      live={price:100,observedAt:Date.now()-3600000}
+      assert.equal(await paper.place(side,'market',100),false)
+      assert.equal(paper.account.position,undefined)
+      live={price:100,observedAt:Date.now()};paper.amount.value=200
+      assert.equal(await paper.place(side,'market',100),true)
+      assert.equal(paper.account.position.quantity,2)
+      const direction=side*(kind==='tp'?1:-1)
+      paper.account.addExit(100+direction*10,Date.now())
+      live={price:100+direction*10,observedAt:Date.now()+1}
+      assert.equal(await paper.close(),true)
+      assert.equal(paper.account.position,undefined)
+      assert.equal(paper.account.trades.length,1)
+      assert.equal(paper.account.trades[0].reason,kind,'a triggered exit must settle before manual close')
+      assert.equal(calls,1,'the current stream quote needs no HTTP request')
+    }finally{paper.dispose()}
+  }
 })
 
 test('live paper positions survive period and symbol changes and keep receiving their own market quotes',async()=>{
@@ -478,6 +588,22 @@ function replayViewReply(query,_start,symbol){
   }
   return{symbol,bars:Array.from({length:Math.min(query.limit,Math.floor((query.end-query.start)/60000))},(_,i)=>minute(query.start+i*60000))}
 }
+
+test('the replay controller settles opening-entry profits on the first revealed minute of a larger chart candle',async()=>{
+  for(const side of [1,-1])await replayFixture(async(r,start)=>{
+    await r.start(start);const limit=100-side*5;r.amount.value=2*limit
+    assert.equal(r.place(side,'limit',limit),true)
+    r.account.addExit(100+side*10,start)
+    await r.step()
+    assert.equal(r.now.value,start+60000)
+    assert.equal(r.account.position,undefined)
+    assert.equal(r.account.trades.length,1)
+    assert.equal(r.account.trades[0].entry,100-side*10)
+    assert.equal(r.account.trades[0].exit,100+side*10)
+    assert.equal(r.account.trades[0].quantity,2)
+  },(query,start,symbol)=>query.start===undefined?replayViewReply(query,start,symbol):({symbol,bars:Array.from({length:query.limit??200},(_,i)=>minute(query.start+i*60000,100-side*10,115,85,100-side*9))}),
+    {timeframe:'5',symbol:{timeframes:['1m','5m']}})
+})
 
 test('random replay samples verified history across months and starts playing the current symbol and interval',async()=>{
   const previousRandom=Math.random,requests=[],month=Date.UTC(2020,0,1),day=86400000

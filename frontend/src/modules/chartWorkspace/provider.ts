@@ -243,7 +243,9 @@ export class OpenTradingProvider implements DataProvider {
       bar = this.series.read(key).find(value => value.time === bar.time) ?? bar
     }
     this.rememberBar(key, bar)
-    for (const callback of this.callbacks.get(key) ?? []) callback(bar)
+    for (const callback of this.callbacks.get(key) ?? []) {
+      try { callback(bar) } catch (error) { console.error('Chart bar consumer failed', error) }
+    }
   }
   private rememberBar(key: string, bar: OHLCV) {
     this.lastBars.set(key, Math.max(this.lastBars.get(key) ?? 0, bar.time))
@@ -327,11 +329,13 @@ export class OpenTradingProvider implements DataProvider {
       const previous = this.latestQuotes.get(data.symbol)
       if (!previous || quote.observedAt >= previous.observedAt) {
         this.latestQuotes.set(data.symbol, quote)
-        this.onQuote?.(data.symbol, quote)
+        try { this.onQuote?.(data.symbol, quote) } catch (error) { console.error('Chart quote display failed', error) }
         // Candle channels have separate periods; the current tradable price belongs
         // to the symbol. A 5m chart tick must also reach orders watching its 1m feed.
         for (const [channel, listeners] of this.quoteCallbacks) {
-          if (JSON.parse(channel)[0] === data.symbol) for (const cb of listeners) cb(quote)
+          if (JSON.parse(channel)[0] === data.symbol) for (const cb of listeners) {
+            try { cb(quote) } catch (error) { console.error('Chart quote consumer failed', error) }
+          }
         }
       }
     }

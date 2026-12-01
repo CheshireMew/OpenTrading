@@ -130,6 +130,30 @@ test('journal records live orders, partial exits and notes across reload, backup
   await Promise.all([reloaded.close(), other.close(), dedicated.close()])
 })
 
+test('immediate protective stops and opening-candle profits persist as completed fills without another quote', options, async () => {
+  const instance=await browser(),page=await instance.page(await instance.context())
+  try {
+    await prepare(page)
+    const result=await page.evaluate(`
+      const rows=[];
+      for(const side of [1,-1])for(const kind of ['immediate-stop','opening-profit']){
+        const account=vue.reactive(new model.ReplayAccount()),tracker=journal.track(account,()=>({mode:'paper',sessionId:'check:'+side+':'+kind,symbol:symbols[0],timeframe:'1m'}));
+        account.reset(100);account.prepare(side,'limit',100-side*5,2,clock);
+        account.addExit(kind==='immediate-stop'?100-side*10:100+side*10,clock);
+        if(kind==='immediate-stop')account.quote(100-side*20,++clock);
+        account.submit(++clock);
+        if(kind==='opening-profit')account.consume({time:clock+60000,closeTime:clock+120000,open:100-side*10,high:115,low:85,close:100-side*9,volume:1,closed:true});
+        rows.push({kind,side,position:!!account.position,trades:account.trades.length});tracker.dispose();
+      }
+      await journal.flush();const saved=await store.list();journalModel.validatePaperRecords(saved);
+      return {rows,saved:saved.map(row=>({state:row.state,quantity:row.fills[0]?.quantity,reason:row.fills[0]?.reason,events:row.events.map(event=>event.type)}))};
+    `)
+    assert.equal(result.saved.length,4)
+    for(const row of result.rows){assert.equal(row.position,false);assert.equal(row.trades,1)}
+    for(const row of result.saved){assert.equal(row.state,'closed');assert.equal(row.quantity,2);assert.ok(['sl','tp'].includes(row.reason));assert.equal(row.events.at(-1),'closed')}
+  } finally {await page.close()}
+})
+
 test('replay journal preserves completed and unfinished entries after restart without inventing exits', options, async () => {
   const instance = await browser(), context = await instance.context(), page = await instance.page(context)
   await prepare(page)

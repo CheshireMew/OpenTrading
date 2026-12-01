@@ -156,6 +156,56 @@ test('paper sell limits fill from the current chart quote even when the order wa
   } finally {paper.dispose();provider.destroy()}
 })
 
+test('live long and short protection fills from chart ticks or the retained background quote feed', async t => {
+  const wires=sockets(t),sharedMarketStream=createMarketStream(),now=Date.now(),id='binance:spot:BTCUSDT'
+  const info={id,timeframes:['1m','5m'],session:'24x7',metadata:{mintick:.01}}
+  const {OpenTradingProvider}=load('provider',{'./marketStream':{sharedMarketStream},'./api':{chartApi:{bars:async()=>({symbol:info,bars:[]})}},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{}})
+  const provider=new OpenTradingProvider(()=>{});provider.catalog=[info]
+  const {createWorkspacePaper}=load('workspacePaper',{'vue':vue,'./replayModel':load('replayModel'),'./replayQuantity':load('replayQuantity'),'./locale':{cw:key=>key},
+    './api':{chartApi:{quotes:async()=>[{id,price:100,updated_at:now-1000}]}}})
+  const paper=createWorkspacePaper({workspace:vue.shallowRef({active:{}}),symbols:vue.ref([info]),symbolId:vue.ref(id),timeframe:vue.ref('5m'),
+    subscribe:(symbol,tf,callback)=>provider.subscribeQuotes(symbol,tf,callback),latestQuote:symbol=>provider.latestQuote(symbol)})
+  let sequence=0
+  const emit=(tf,price,live=true,stale=false)=>{
+    const subscription=wires[0].sent.findLast(row=>row.type==='subscribe'&&row.timeframe===tf)
+    wires[0].emit({...subscription,type:'bar',sequence:++sequence,live,observed_at:stale?now-3600000:now+sequence,bar:{...bar(now),close:price}})
+  }
+  try {
+    provider.subscribe(id,'5',()=>{});wires[0].open();paper.amount.value=200
+    for(const side of [1,-1])for(const kind of ['tp','sl'])for(const partial of [false,true])for(const paused of [false,true]){
+      provider.setPaused(false);emit('5m',100)
+      assert.equal(await paper.place(side,'market',100),true)
+      const price=100+side*(kind==='tp'?10:-10),before=paper.account.trades.length
+      paper.account.addExit(price,Date.now(),partial?.5:undefined)
+      provider.setPaused(paused);const tf=paused?'1m':'5m'
+      emit(tf,price,false);emit(tf,price,true,true)
+      assert.equal(paper.account.trades.length,before,'history and stale ticks cannot trigger protection')
+      emit(tf,price)
+      const fill=paper.account.trades.at(-1),label=JSON.stringify({side,kind,partial,paused})
+      assert.equal(paper.account.trades.length,before+1,label);assert.equal(fill.reason,kind,label)
+      assert.equal(fill.exit,price,label);assert.equal(fill.quantity,partial?.5:2,label)
+      assert.equal(paper.account.position?.quantity,partial?1.5:undefined,label)
+      if(paper.account.position)paper.account.close(now+sequence)
+    }
+  } finally {paper.dispose();provider.destroy()}
+})
+
+test('chart or quote display failures cannot prevent the remaining order consumers receiving a live price', t => {
+  const wires=sockets(t),sharedMarketStream=createMarketStream(),prices=[],failures=[]
+  t.mock.method(console,'error',(...args)=>failures.push(args))
+  const {OpenTradingProvider}=load('provider',{'./marketStream':{sharedMarketStream},'./api':{},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{}})
+  const provider=new OpenTradingProvider(()=>{},undefined,()=>{throw Error('watchlist display failed')})
+  try {
+    provider.subscribe('binance:spot:BTCUSDT','5',()=>{throw Error('chart display failed')})
+    provider.subscribeQuotes('binance:spot:BTCUSDT','1',()=>{throw Error('one quote consumer failed')})
+    provider.subscribeQuotes('binance:spot:BTCUSDT','1',quote=>prices.push(quote.price))
+    wires[0].open();const subscription=wires[0].sent.find(row=>row.timeframe==='5m')
+    wires[0].emit({...subscription,type:'bar',sequence:1,live:true,observed_at:Date.now(),bar:bar(1)})
+    assert.deepEqual(prices,[101])
+    assert.equal(failures.length,3)
+  } finally {provider.destroy()}
+})
+
 test('joining a live channel repairs its history, rejects corrupt bars and supports an explicit feed retry', t => {
   const wires=sockets(t), stream=createMarketStream(), resets=[], received=[]
   const listener=id=>({bar:message=>received.push([id,message.bar.time]),status(){},reset:()=>resets.push(id)})

@@ -294,6 +294,27 @@ test('paper orders fill at the fresh chart price across candle periods and retai
     assert.equal(filled.chart,60772.66);assert.equal(filled.entry,60772.66);assert.equal(filled.pending,false)
     assert.equal(filled.exits,2);assert.doesNotMatch(filled.label,/待成交/)
     assert.equal(filled.savedEntry,60772.66);assert.equal(filled.requested,60756.7);assert.deepEqual(filled.errors,[])
+    const protection=await page.evaluate(`
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts'),{WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+      const renderer=WorkspaceRenderer.forHost(state.workspace.active.host),socket=sockets.find(socket=>socket.subscriptions.has('binance:spot:BTCUSDT:5m'));
+      const subscription=socket.subscriptions.get('binance:spot:BTCUSDT:5m');let sequence=1;
+      const tick=price=>{const last=renderer.priceBars.at(-1);socket.onmessage({data:JSON.stringify({...subscription,type:'bar',sequence:++sequence,live:true,observed_at:Date.now()+sequence,bar:{...last,high:Math.max(last.high,price),low:Math.min(last.low,price),close:price}})})};
+      tick(61007.72);await wait(()=>!state.chart.paper.account.position);await settle();
+      const initialReason=state.chart.paper.account.trades.at(-1).reason,checks=[];
+      chartApi.quotes=async()=>{throw Error('the separate quote query is unavailable')};
+      for(const side of [1,-1])for(const kind of ['tp','sl']){
+        document.querySelector(side===1?'.cw-replay-buy':'.cw-replay-sell').click();
+        await wait(()=>!!state.chart.paper.account.position&&!state.chart.paper.loading.value);
+        const position=state.chart.paper.account.position,price=position.price+side*(kind==='tp'?100:-100);
+        state.chart.paper.account.addExit(price,Date.now());await settle();
+        tick(price);await wait(()=>!state.chart.paper.account.position);await settle();
+        const fill=state.chart.paper.account.trades.at(-1);
+        checks.push({side,kind,actual:fill.reason,exit:fill.exit,expected:price,labels:document.querySelectorAll('.cw-replay-order').length});
+      }
+      await state.chart.journal.flush();return {initialReason,checks,closed:state.chart.journal.records.value.filter(row=>row.state==='closed').length,errors};
+    `)
+    assert.equal(protection.initialReason,'sl');assert.equal(protection.closed,5);assert.deepEqual(protection.errors,[])
+    for(const check of protection.checks){assert.equal(check.actual,check.kind);assert.equal(check.exit,check.expected);assert.equal(check.labels,0)}
   } finally {await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
 })
 

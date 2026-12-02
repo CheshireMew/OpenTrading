@@ -183,7 +183,7 @@ onDeactivated(listsController.pause)
 
 <style scoped>
 .observation-workspace { display: flex; position: relative; height: 100%; min-height: 0; background: var(--ui-canvas); }
-.observation-main { flex: 1; min-width: 0; overflow: auto; container: observation-content / inline-size; }
+.observation-main { flex: 1; min-width: 0; overflow: auto; scrollbar-gutter:stable; container: observation-content / inline-size; }
 .observation-resizer { width: 4px; flex-shrink: 0; background: var(--ui-border); cursor: col-resize; }
 .observation-symbol-picker { justify-content: space-between; }
 

@@ -39,6 +39,7 @@ html.dark .equities-page .eq-layout-picker button[aria-pressed=true] { color: va
 .equities-page .eq-filters--bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
 .equities-page .eq-filters--bar .eq-filter-trading { order: -1; }
 .equities-page .eq-filter-shared { margin-left: auto; }
+.equities-page .eq-filter-count{min-width:6ch;box-sizing:content-box;text-align:right;font-variant-numeric:tabular-nums}
 .equities-page .eq-segmented { display: flex; align-items: stretch; gap: 2px; padding: 3px !important; border: 1px solid var(--ui-border) !important; border-radius: 5px; background: var(--ui-elevated); }
 .equities-page .eq-segmented label { position: relative; padding: 4px 10px; border-radius: 3px; color: var(--ui-muted); white-space: nowrap; }
 .equities-page .eq-segmented input { position: absolute; width: 1px; height: 1px; opacity: 0; }

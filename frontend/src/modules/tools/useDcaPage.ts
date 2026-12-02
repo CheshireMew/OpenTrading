@@ -80,8 +80,6 @@ export function useDcaPage() {
       strategy_params: { ...config.strategy_params },
     }
     clearError()
-    result.value = null
-    resultContext.value = null
     try {
       await ensureSymbolCatalogLoaded()
       if (!current()) return

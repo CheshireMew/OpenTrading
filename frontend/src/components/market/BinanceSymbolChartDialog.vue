@@ -249,7 +249,7 @@ const renderVerdict = (value: string | null | undefined) => props.formatVerdict?
 const renderFollowStatus = (value: string | null | undefined) => props.formatFollowStatus?.(value) ?? value ?? '--'
 const renderReason = (value: string | null | undefined) => props.formatReason?.(value) ?? value ?? '--'
 
-const hasSidePanel = computed(() => Boolean(props.monitorItem || props.contractDetail || props.contractDetailLoading))
+const hasSidePanel = computed(() => Boolean(props.monitorItem || props.market === 'usdm' || props.contractDetail || props.contractDetailLoading))
 const openInterestRows = computed(() => props.contractDetail?.open_interest.items?.slice(-6).reverse() || [])
 const takerVolumeRows = computed(() => props.contractDetail?.taker_volume.items?.slice(-6).reverse() || [])
 const basisRows = computed(() => props.contractDetail?.basis.items?.slice(-6).reverse() || [])
@@ -313,8 +313,11 @@ const MiniSeries = defineComponent({
 </script>
 
 <style scoped>
+.binance-chart-body>aside{scrollbar-gutter:stable}
 .binance-chart-plot { display: flex; flex-direction: column; }
 .binance-chart-plot > .market-chart { flex: 1; height: auto; }
+@media(max-width:1023px){.binance-chart-body{display:flex;flex-direction:column}.binance-chart-body>aside{flex:none}.binance-chart-plot{flex:none;height:420px}}
+@media(max-width:639px){.binance-chart-plot{height:320px}}
 @media (max-height: 650px) {
   .binance-chart-body { overflow-y: auto; }
   .binance-chart-plot { min-height: min(320px, calc(88dvh - 130px)); }

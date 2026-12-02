@@ -18,7 +18,7 @@
 
         <div class="signal-actions"><AppLayoutSwitch v-model="pageLayout" :options="layoutOptions" />
         <button type="button" class="app-button-secondary signal-refresh" :disabled="loading" @click="refresh">
-          {{ loading ? t('marketSignals.refreshing') : t('marketSignals.refresh') }}
+          <AppActionLabel :busy="loading" :idle="t('marketSignals.refresh')" :pending="t('marketSignals.refreshing')" />
         </button></div>
       </header>
 
@@ -96,6 +96,7 @@
 </template>
 
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import AppLayoutSwitch from "@/components/AppLayoutSwitch.vue"
 import { usePageLayout } from "@/composables/usePageLayout"

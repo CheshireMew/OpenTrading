@@ -55,6 +55,7 @@
             class="app-icon-button" :aria-label="t('chartControls.openWorkspace')" :title="t('chartControls.openWorkspace')">
             <ArrowTopRightOnSquareIcon class="h-5 w-5" />
           </RouterLink>
+          <span class="web3-detail-status" :class="{ invisible: !detailLoading }" role="status" :aria-label="t('web3Rank.dialog.loading')"><ArrowPathIcon class="h-4 w-4 animate-spin" aria-hidden="true" /></span>
           <button
             type="button"
             class="inline-flex h-10 w-10 flex-none items-center justify-center border border-[var(--ui-border)] bg-white text-stone-600 transition hover:bg-[var(--ui-hover)] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
@@ -71,7 +72,7 @@
 
       <div class="web3-chart-body grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0 overflow-y-auto lg:grid-cols-[360px_minmax(0,1fr)] lg:overflow-hidden">
         <aside class="min-w-0 border-b border-slate-200 p-5 dark:border-slate-700 lg:overflow-y-auto lg:border-b-0 lg:border-r">
-          <div v-if="detailLoading" class="border border-[var(--ui-border)] bg-[var(--ui-panel)] px-4 py-3 text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">{{ t('web3Rank.dialog.loading') }}</div>
+          <span v-if="detailLoading" class="sr-only">{{ t('web3Rank.dialog.loading') }}</span>
 
           <div class="grid grid-cols-2 gap-3">
             <div class="border border-[var(--ui-border)] bg-[var(--ui-panel)] px-4 py-3 dark:border-slate-700 dark:bg-slate-900/70">
@@ -191,7 +192,7 @@
 
 <script setup lang="ts">
 import AppFeedback from '@/components/AppFeedback.vue'
-import { XMarkIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
+import { ArrowPathIcon, XMarkIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
 import { RouterLink } from 'vue-router'
 import AddToResearchButton from '@/components/research/AddToResearchButton.vue'
 import MarketChart from '@/components/MarketChart.vue'
@@ -242,6 +243,8 @@ const riskLabel = (value?: string | null) => value && ['low', 'medium', 'high', 
 </script>
 
 <style scoped>
+.web3-detail-status{display:inline-flex;flex:0 0 20px;justify-content:center;color:var(--ui-muted)}
+.web3-chart-body>aside{scrollbar-gutter:stable}
 .web3-chart-plot { display: flex; flex-direction: column; }
 .web3-chart-plot > .market-chart { flex: 1; height: auto; }
 @media (max-width: 1023px) {

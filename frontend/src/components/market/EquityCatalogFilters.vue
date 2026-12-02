@@ -30,7 +30,7 @@
       <label v-for="option in tradingOptions" :key="option.id" class="eq-filter-choice">
         <input v-model="tradingType" type="radio" :name="`${id}-trading`" :value="option.id" />
         <span>{{ option.label }}</span>
-        <small v-if="option.count != null && variant === 'bar'">{{ option.count.toLocaleString() }}</small>
+        <small v-if="['spot', 'perpetual'].includes(option.id) && variant === 'bar'" class="eq-filter-count">{{ option.count?.toLocaleString() ?? '—' }}</small>
       </label>
     </fieldset>
     <label class="eq-filter-choice eq-filter-shared">

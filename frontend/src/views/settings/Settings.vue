@@ -98,7 +98,7 @@
             :disabled="saving || !canSave"
             @click="saveConfig"
           >
-            {{ saving ? $t('settings.saving') : $t('settings.saveConfig') }}
+            <AppActionLabel :busy="saving" :idle="$t('settings.saveConfig')" :pending="$t('settings.saving')" />
           </button>
           <button v-if="form.apiKeySet" type="button" class="app-button-secondary app-touch-target px-4 py-2 text-rose-600 dark:text-rose-300" :disabled="saving" @click="clearLlmApiKey">
             {{ $t('settings.clearKey') }}
@@ -123,6 +123,7 @@
 </template>
 
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 defineOptions({ name: 'Settings' })
 

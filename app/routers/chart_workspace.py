@@ -109,7 +109,8 @@ async def chart_pattern_search(body: PatternSearchRequest, service=Depends(servi
 
 
 @router.get("/pattern-searches/{key}", response_model=PatternSearchJob)
-async def chart_pattern_search_status(key: str, service=Depends(services)):
+async def chart_pattern_search_status(key: str, response: Response, service=Depends(services)):
+    response.headers["Cache-Control"] = "no-store"
     try:
         return service.patterns.get(key)
     except KeyError as exc:

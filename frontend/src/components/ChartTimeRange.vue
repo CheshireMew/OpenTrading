@@ -114,6 +114,7 @@ function key(event: KeyboardEvent, mode: Mode) {
 </script>
 
 <style scoped>
+.time-range-ticks{min-height:1.5em}
 .chart-time-range{--range-color:var(--ui-blue);min-width:0;margin-top:16px;color:var(--ui-muted);font-size:11px;user-select:none}
 .time-range-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 14px;margin-bottom:8px;min-height:24px}
 .time-range-dates{display:inline-flex;align-items:center;gap:8px;font-variant-numeric:tabular-nums;white-space:nowrap}

@@ -7,7 +7,7 @@
         </div>
         <div class="flex flex-wrap gap-2">
           <button type="button" class="app-button-secondary" :disabled="loading" @click="load">
-            {{ loading ? t('research.loading') : t('research.refresh') }}
+            <AppActionLabel :busy="loading" :idle="t('research.refresh')" :pending="t('research.loading')" />
           </button>
           <button v-if="activeTab === 'alerts' && activeItem" type="button" class="app-button-secondary" @click="enableDesktopNotifications">
             {{ t('research.enableDesktopNotifications') }}
@@ -160,7 +160,7 @@
                   <label class="block min-w-0"><span class="label">{{ t('research.invalidationPrice') }}</span><input v-model="editItem.invalidationPrice" class="app-control" inputmode="decimal" :aria-label="t('research.invalidationPrice')" :placeholder="t('research.invalidationPrice')" /></label>
                   <label class="block min-w-0"><span class="label">{{ t('research.tags') }}</span><input v-model.trim="editItem.tags" class="app-control" :aria-label="t('research.tagsPlaceholder')" :placeholder="t('research.tagsPlaceholder')" /></label>
                 </div>
-                <button type="submit" class="app-button-primary" :disabled="saving">{{ saving ? t('research.saving') : t('research.saveThesis') }}</button>
+                <button type="submit" class="app-button-primary" :disabled="saving"><AppActionLabel :busy="saving" :idle="t('research.saveThesis')" :pending="t('research.saving')" /></button>
               </form>
             </div>
 
@@ -273,6 +273,7 @@
 </template>
 
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import AppConfirmDialog from '@/components/AppConfirmDialog.vue'
 import type { ResearchWatchlistResponse, ResearchWatchItemResponse, ResearchNoteResponse } from '@/modules/research/contracts'

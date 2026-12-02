@@ -13,7 +13,7 @@
             </button>
           </div>
           <button type="button" class="eq-refresh" :aria-label="loading ? t('equities.refreshing') : t('equities.refresh')" :disabled="loading" @click="load(true)">
-            <ArrowPathIcon aria-hidden="true" :class="{ 'animate-spin': loading }" /><span>{{ loading ? t('equities.refreshing') : t('equities.refresh') }}</span>
+            <ArrowPathIcon aria-hidden="true" :class="{ 'animate-spin': loading }" /><AppActionLabel :busy="loading" :idle="t('equities.refresh')" :pending="t('equities.refreshing')" />
           </button>
         </div>
       </header>
@@ -139,6 +139,7 @@
 </template>
 
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'

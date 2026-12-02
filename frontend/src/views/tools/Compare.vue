@@ -38,8 +38,8 @@
       </div>
 
       <button type="button" @click="fetchComparisonData" :disabled="loading || !canCompare" class="app-button-primary compare-submit">
-        <ArrowPathIcon v-if="loading" class="h-4 w-4 animate-spin" aria-hidden="true" />
-        {{ loading ? $t('compare.analyzing') : $t('compare.compare') }}
+        <ArrowPathIcon class="h-4 w-4 animate-spin" :class="{ invisible: !loading }" aria-hidden="true" />
+        <AppActionLabel :busy="loading" :idle="$t('compare.compare')" :pending="$t('compare.analyzing')" />
       </button>
     </div>
 
@@ -123,6 +123,7 @@
 </template>
 
 <script setup>
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
 import { useI18n } from "vue-i18n"

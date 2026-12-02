@@ -4,8 +4,7 @@
       <span>{{ symbol?.name }} · {{ timeframe }}</span>
       <label>{{ cw('start') }} <input type="datetime-local" v-model="start" /></label><label>{{ cw('end') }} <input type="datetime-local" v-model="end" /></label>
       <button :disabled="busy||!script||declaration!=='strategy'" @click="run">{{ cw('runStrategy') }}</button>
-      <button v-if="selected&&running" @click="cancel">{{ cw('cancel') }}</button>
-      <button v-if="selected?.status==='completed'" :disabled="exporting" @click="downloadReport">{{ cw('export') }}</button>
+      <button class="tester-run-action" :disabled="(!running && selected?.status!=='completed') || exporting" @click="running?cancel():downloadReport()"><AppActionLabel :busy="!!running" :idle="cw('export')" :pending="cw('cancel')" /></button>
       <select :aria-label="cw('pastRuns')" v-model="selectedId" @change="loadSelected"><option value="">{{ cw('pastRuns') }}</option><option v-for="item in runs" :key="item.id" :value="item.id">{{ stamp(item.created_at) }} · {{ statusText(item.status) }}</option></select>
     </div>
     <details v-if="script" class="effective-config"><summary>{{ cw('effectiveParameters') }} · {{ script.name }} v{{ script.version }} · {{ cw(declaration==='strategy'?'strategy':declaration==='indicator'?'indicatorNoBacktest':'parsing') }}</summary><dl><template v-for="item in effectiveConfig" :key="item.key"><dt>{{ item.label }}</dt><dd>{{ configValue(item.value) }} <small>{{ item.origin }}</small></dd></template></dl></details>
@@ -37,6 +36,7 @@
   </div>
 </template>
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { DARK_PALETTE } from '@/theme/palette.mjs'
 import { computed,nextTick,onActivated,onBeforeUnmount,onDeactivated,onMounted,ref,watch } from 'vue'

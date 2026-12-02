@@ -92,7 +92,7 @@ test('browser tester cancellation clears phase progress after the real fetch sto
       window.fetch = (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => { stopped = true; reject(new DOMException('Cancelled', 'AbortError')) }));
       const run = await pine.run(input), app = mount();
       await waitFor(() => document.querySelector('.run-status progress'));
-      [...document.querySelectorAll('.tester-controls button')].find(node => node.textContent === 'Cancel').click();
+      [...document.querySelectorAll('.tester-controls button')].find(node => node.innerText.trim() === 'Cancel').click();
       await waitFor(() => document.querySelector('.run-status')?.textContent.includes('Cancelled'));
       const result = { stopped, progress: !!document.querySelector('.run-status progress'), status: (await pine.getRun(run.id)).status };
       app.unmount(); return result;
@@ -198,7 +198,7 @@ test('server Pine HTTP outputs use the same tester stages, cancellation and term
       ${prepare}
       const app = mount(); await waitFor(() => document.querySelector('.run-status progress'));
       const measured = document.querySelector('progress').hasAttribute('value');
-      [...document.querySelectorAll('.tester-controls button')].find(node => node.textContent === 'Cancel').click();
+      [...document.querySelectorAll('.tester-controls button')].find(node => node.innerText.trim() === 'Cancel').click();
       await waitFor(() => document.querySelector('.run-status')?.textContent.includes('Cancelled'));
       const result = { measured, progress: !!document.querySelector('.run-status progress') }; app.unmount(); return result;
     `)

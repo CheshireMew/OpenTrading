@@ -66,6 +66,8 @@ export async function browserSession({ publicSite = true, proxy = {} } = {}) {
   await mkdir(profile, { recursive: true })
   const { createServer } = await import('vite')
   const { default: vue } = await import('@vitejs/plugin-vue')
+  const { default: tailwindcss } = await import('tailwindcss')
+  const { default: autoprefixer } = await import('autoprefixer')
   const responses = new Map()
   const route = async (req, res, next) => {
     const handler = responses.get(new URL(req.url, 'http://127.0.0.1').pathname)
@@ -87,6 +89,8 @@ export async function browserSession({ publicSite = true, proxy = {} } = {}) {
     configFile: false, root: frontend, cacheDir: process.env.OPENTRADING_TEST_VITE_CACHE ?? path.join(profile, 'vite-cache'),
     plugins: [vue(), { name: 'offline-browser-test', configureServer: server => { server.middlewares.use(route) } }],
     resolve: { alias: { '@': path.join(frontend, 'src') } },
+    // Resolve the app's CSS config independently of the shell's current directory.
+    css: { postcss: { plugins: [tailwindcss({ config: path.join(frontend, 'tailwind.config.js') }), autoprefixer()] } },
     define: { 'import.meta.env.VITE_PUBLIC_SITE': JSON.stringify(String(publicSite)), __INTLIFY_JIT_COMPILATION__: true },
     // Match the app config: a cached runtime from before a Vela patch cannot
     // exercise the current indicator dialog or drawing integration.

@@ -15,6 +15,43 @@ def sample(key, timeframe, stamp, *, closed=True):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("market_kind,storage",[("spot","BTC/USDT"),("usdm","binance:usdm:BTCUSDT")])
+async def test_pattern_history_reads_confirmed_columns_off_loop_without_exchange_gap_requests(market_kind,storage):
+    import threading
+    import numpy as np
+    calls=[]
+    loop_thread=threading.get_ident()
+    rows=[[stamp,100,105,95,102,20] for stamp in (0,60000,180000,240000)]
+    rows[2][2]=float('nan')
+
+    def cached(*args):
+        calls.append((args,threading.get_ident()))
+        return rows
+
+    market=ChartWorkspaceMarket(None,None,kline_store=SimpleNamespace(get_range=cached))
+    info=sample('binance:'+market_kind+':BTCUSDT','1m',0).symbol.model_copy(update={'market':market_kind})
+    columns=await market.pattern_history(info,'1m',0,270000)
+    assert calls[0][0] == (storage,'1m',0,269999) and calls[0][1] != loop_thread
+    np.testing.assert_array_equal(columns[:,0],[0,60000])
+    np.testing.assert_array_equal(columns[:,1:6],np.asarray(rows)[:2,1:6])
+    np.testing.assert_array_equal(columns[:,6],[60000,120000])
+    assert not market.bar_requests and not market.bar_cache
+    await market.close()
+
+
+@pytest.mark.asyncio
+async def test_pattern_history_respects_calendar_month_closes():
+    from datetime import datetime,timezone
+    def stamp(month):
+        return int(datetime(2024,month,1,tzinfo=timezone.utc).timestamp()*1000)
+    rows=[[stamp(month),100,105,95,102,20] for month in (1,2,3)]
+    market=ChartWorkspaceMarket(None,None,kline_store=SimpleNamespace(get_range=lambda *args:rows))
+    columns=await market.pattern_history(sample('binance:spot:BTCUSDT','1M',0).symbol,'1M',stamp(1),stamp(3))
+    assert columns[:,6].tolist() == [stamp(2),stamp(3)]
+    await market.close()
+
+
+@pytest.mark.asyncio
 async def test_history_reads_share_across_visitors_and_keep_exact_market_and_cutoff(monkeypatch):
     market = ChartWorkspaceMarket(None, None)
     calls = []

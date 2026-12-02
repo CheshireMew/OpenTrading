@@ -52,7 +52,7 @@ class PatternSearchResult(BaseModel):
     skipped_gaps: int = 0
     partial: bool = False
     sources: list[str] = Field(default_factory=list)
-    algorithm: str = "mass+ohlc-constrained-dtw-v2"
+    algorithm: str = "mass+ohlc-activity-dtw-v3"
 
 
 class PatternSearchProgress(BaseModel):

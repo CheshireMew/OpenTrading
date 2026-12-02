@@ -84,7 +84,8 @@ async def test_public_pattern_search_can_create_poll_and_cancel_without_private_
     from app.services.chart_pattern_search import ChartPatternSearch
     from test.test_chart_patterns import Market, dataset, SYMBOL, START, STEP
 
-    patterns = ChartPatternSearch(Market(dataset()))
+    market = Market(dataset())
+    patterns = ChartPatternSearch(market)
     public_app.dependency_overrides[services] = lambda: SimpleNamespace(patterns=patterns)
     body = {"symbol": SYMBOL.id, "timeframe": "5m", "end": START + 2360 * STEP,
             "search_start": START, "bars": 60, "horizon": 20}
@@ -101,7 +102,16 @@ async def test_public_pattern_search_can_create_poll_and_cancel_without_private_
             assert result["status"] == "completed" and result["result"]["matches"]
             second = await client.post(base, json=body)
             assert second.status_code == 200
-            cancelled = await client.post(base + "/" + second.json()["id"] + "/cancel")
+            assert second.json()["id"] != key and second.json()["status"] == "completed"
+            assert second.json()["result"] == result["result"]
+
+            async def waiting_query(*args):
+                await asyncio.Event().wait()
+
+            market.replay_bars = waiting_query
+            pending = await client.post(base, json={**body, "top_k": 3})
+            assert pending.status_code == 200 and pending.json()["status"] in {"queued", "running"}
+            cancelled = await client.post(base + "/" + pending.json()["id"] + "/cancel")
             assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
             assert (await client.get(base + "/missing")).status_code == 404
             assert (await client.get("/api/v1/chart-workspace/scripts")).status_code == 404

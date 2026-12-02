@@ -36,9 +36,51 @@ test('historical projection rebases every sample at the query close and reports 
 
 let browser
 after(async()=>{await browser?.close()})
+
+test('pattern results preserve overview and footer geometry across window widths and repeated searches',
+{timeout:90_000,skip:!process.env.OPENTRADING_TEST_BROWSER},async()=>{
+  browser??=await browserSession({publicSite:false})
+  const page=await browser.page(await browser.context())
+  try{
+    await page.evaluate(`
+      const {createApp,createPinia,nextTick,ref,computed}=await import('/test/helpers/vuePage.ts');
+      const i18n=(await import('/src/i18n/index.ts')).default;
+      await import('/src/style.css');
+      const {default:View}=await import('/src/components/chartWorkspace/WorkspacePatternSearch.vue');
+      const bars=input.rows.slice(-64),start=input.end-1000*input.step;
+      window.result={symbol:input.info,timeframe:'5m',query:bars,matches:Array.from({length:10},(_,i)=>({start:start-i*200*input.step,end:start+(bars.length-1)*input.step,similarity:90-i,bars:bars.map(bar=>({...bar,time:bar.time-1000*input.step,closeTime:bar.closeTime-1000*input.step})),future:bars.slice(0,30),future_change_pct:1.4})),examined_bars:975691,examined_windows:973431,partial:true,skipped_gaps:34};
+      const job=ref(),busy=ref(false);
+      window.controller={open:ref(true),picking:ref(false),bars:ref(64),lookback:ref('all'),horizon:ref(30),matchAmplitude:ref(false),searchFrom:ref(''),searchTo:ref(''),job,selected:ref(0),error:ref(''),symbol:ref(input.info),timeframe:ref('5m'),timeZone:ref('Asia/Shanghai'),busy,result:computed(()=>job.value?.result),match:computed(()=>job.value?.result?.matches[0]),percent:computed(()=>busy.value?99:undefined),cancelling:ref(false),submitting:ref(false),query:ref(bars),current:ref(bars.slice(-20)),cutoff:()=>Date.now(),pick(){},search(){},cancel(){},clearRange(){},saveSettings(){}};
+      window.app=createApp(View,{controller}).use(i18n).use(createPinia());app.mount('#app');
+      window.settle=async()=>{await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))};
+      window.phase=value=>{busy.value=value==='loading';job.value=['result','complete','empty'].includes(value)?{status:'completed',result:{...result,partial:value==='result',matches:value==='empty'?[]:result.matches}}:value==='loading'?{status:'running',progress:{phase:'ranking',completed:99,total:100}}:undefined};
+      window.capture=()=>{const box=node=>{const r=node.getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(value=>Math.round(value*100)/100)};
+        const selectors=['.cw-pattern-dialog','.pattern-header','.pattern-content','.pattern-overview','.pattern-live-card','.pattern-query-card','.pattern-projection-card','.pattern-live-card canvas','.pattern-query-card canvas','.pattern-projection','.pattern-results-heading','.pattern-footer'];
+        return Object.fromEntries([...selectors.map(selector=>[selector,box(document.querySelector(selector))]),...[...document.querySelectorAll('.pattern-actions>button')].map((node,index)=>['action-'+index,box(node)])]);};
+      window.sample=async()=>{const samples=[];for(let n=0;n<12;n++){await new Promise(requestAnimationFrame);samples.push(capture())}return samples};
+      window.i18n=i18n;await settle();
+    `,{info,rows:candles(100,end-100*step),end,step})
+    const changes=[]
+    for(const width of [1440,1280,1024,800,720,390]){
+      await page.viewport(width,900)
+      for(const language of ['zh-CN','en']){
+        const result=await page.evaluate(`
+          i18n.global.locale.value=input.language;phase('idle');document.querySelector('.pattern-content').scrollTop=0;await settle();
+          const initial=capture(),samples=[];for(const state of ['loading','result','loading','complete','empty']){phase(state);samples.push(...await sample())}
+          const shifts=samples.flatMap((layout,frame)=>Object.entries(layout).flatMap(([key,box])=>{const delta=box.map((value,index)=>Math.round((value-initial[key][index])*100)/100);return delta.some(value=>Math.abs(value)>.5)?[{frame,element:key,delta}]:[]}));
+          return {width:innerWidth,language:input.language,shifts:[...new Map(shifts.map(item=>[item.element, item])).values()]};
+        `,{language})
+        if(result.shifts.length)changes.push(result)
+      }
+    }
+    console.log('Pattern result window audit:',JSON.stringify(changes))
+    assert.deepEqual(changes,[],'result text, scrollbars and repeated searches must not move the existing layout')
+  }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})
+
 test('three-card pattern overview keeps live candles short and selection fixed, with manual search and native history panning',
 {timeout:90_000,skip:!process.env.OPENTRADING_TEST_BROWSER},async()=>{
-  browser=await browserSession({publicSite:false})
+  browser??=await browserSession({publicSite:false})
   const bodies=[],historyHttp=[],rows=candles(240,end-240*step);let sequence=0,hold=true
   browser.respond('/api/v1/chart-workspace/bars',req=>{
     const query=Object.fromEntries(new URL(req.url,'http://127.0.0.1').searchParams);historyHttp.push(query)

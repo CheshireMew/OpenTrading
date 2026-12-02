@@ -6,7 +6,7 @@
           <h1 class="app-title">{{ t('signalReview.title') }}</h1>
         </div>
         <button type="button" class="app-button-primary" :disabled="evaluating" @click="evaluate()">
-          {{ evaluating ? t('signalReview.evaluating') : t('signalReview.evaluateAll') }}
+          <AppActionLabel :busy="evaluating" :idle="t('signalReview.evaluateAll')" :pending="t('signalReview.evaluating')" />
         </button>
       </section>
 
@@ -62,7 +62,7 @@
           <h2 class="app-section-title">{{ t('signalReview.records') }}</h2>
           <span class="app-chip">{{ total }}</span>
         </div>
-        <div v-if="loading" class="p-8 text-center app-muted">{{ t('signalReview.loading') }}</div>
+        <div v-if="loading && !signals.length" class="p-8 text-center app-muted">{{ t('signalReview.loading') }}</div>
         <div v-else-if="!signals.length" class="p-8 text-center app-muted">{{ t('signalReview.empty') }}</div>
         <div v-else class="divide-y divide-stone-200 dark:divide-slate-700">
           <article v-for="signal in signals" :key="signal.id" class="p-5">
@@ -104,6 +104,7 @@
 </template>
 
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'

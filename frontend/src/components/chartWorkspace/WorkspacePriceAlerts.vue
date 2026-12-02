@@ -12,7 +12,7 @@
           <fieldset><legend>{{ cw('alertNotify') }}</legend><label><input v-model="fields.sound" type="checkbox" />{{ cw('alertSound') }}</label><label><input v-model="fields.windows" type="checkbox" />{{ cw('alertDesktop') }}</label><button type="button" class="app-button-secondary" @click="testSound">{{ cw('alertTestSound') }}</button></fieldset>
 
           <AppFeedback :message="alertDeliveryStatus?cw(alertDeliveryStatus):''" kind="warning" :active="open" />
-          <footer><button type="button" class="app-button-secondary" :disabled="saving" @click="cancel">{{ cw('cancel') }}</button><button type="submit" class="app-button-primary" :disabled="saving || (editing && !(Number(form.price)>0))">{{ cw(saving ? 'saving' : 'save') }}</button></footer>
+          <footer><button type="button" class="app-button-secondary" :disabled="saving" @click="cancel">{{ cw('cancel') }}</button><button type="submit" class="app-button-primary" :disabled="saving || (editing && !(Number(form.price)>0))"><AppActionLabel :busy="saving" :idle="cw('save')" :pending="cw('saving')" /></button></footer>
         </form>
         <div v-else class="alert-list">
           <div class="alert-list-tools"><button class="app-button-primary" type="button" :disabled="saving" @click="add()">{{ cw('alertAddAtCurrentPrice') }}</button></div>
@@ -29,6 +29,7 @@
   </Teleport>
 </template>
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed } from 'vue'
 import { Cog6ToothIcon } from '@heroicons/vue/24/outline'

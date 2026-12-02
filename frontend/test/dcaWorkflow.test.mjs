@@ -149,13 +149,13 @@ test('DCA waits for explicit submission and keeps its report across navigation, 
 
     const recalculated = await page.evaluate(`
       document.querySelector('form').requestSubmit();await wait(()=>pending.length===1);await settle();
-      const cleared=document.querySelectorAll('.dca-results canvas,.dca-output-values dd').length===0;
+      const retained=document.querySelectorAll('.dca-results canvas').length===3&&document.querySelectorAll('.dca-output-values dd').length===6&&canvases.every((canvas,i)=>canvas===document.querySelectorAll('.dca-results canvas')[i]);
       await change('#dca-amount','300');await change('#dca-strategy','rsi_dynamic','change');const aborted=pending[0].signal.aborted;complete();
       await wait(()=>document.querySelectorAll('.dca-output-values dd').length===6);await settle();
-      return {cleared,aborted,calls:calls.map(body=>({amount:body.amount,strategy:body.strategy,time:body.investment_time})),draft:document.querySelector('#dca-amount').value,
+      return {retained,aborted,calls:calls.map(body=>({amount:body.amount,strategy:body.strategy,time:body.investment_time})),draft:document.querySelector('#dca-amount').value,
         context:document.querySelector('.dca-result-context').textContent,errors};
     `)
-    assert.equal(recalculated.cleared, true)
+    assert.equal(recalculated.retained, true)
     assert.equal(recalculated.aborted, false)
     assert.deepEqual(recalculated.calls, [{ amount: 100, strategy: 'standard', time: '00:00' }, { amount: 200, strategy: 'ema_deviation', time: '14:00' }])
     assert.equal(recalculated.draft, '300')

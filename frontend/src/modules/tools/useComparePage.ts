@@ -96,10 +96,6 @@ export function useComparePage() {
     let inputs = inputVersion
     const current = () => !disposed && request === requestVersion && inputs === inputVersion
     clearError()
-    dataA.value = []
-    dataB.value = []
-    dataRatio.value = []
-    statistics.value = null
     try {
       await ensureSymbolCatalogLoaded()
       if (!current()) return

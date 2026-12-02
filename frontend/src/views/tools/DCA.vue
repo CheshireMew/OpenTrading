@@ -31,7 +31,7 @@
             </div>
             <div class="dca-execution-settings"><label><span class="label">{{ $t('dca.investTime') }}</span><select id="dca-investment-time" v-model="config.investment_time" class="app-control w-full"><option v-for="time in ['00:00','02:00','04:00','06:00','08:00','10:00','12:00','14:00','16:00','18:00','20:00','22:00','23:00']" :key="time" :value="time">{{ time }}</option></select></label><label><span class="label">{{ $t('dca.timezone') }}</span><AppTimezoneSelect id="dca-timezone" :aria-label="$t('dca.timezone')" /></label></div>
             <AppFeedback :message="errorMessage" />
-            <button type="submit" :disabled="loading || !canRunSimulation" class="app-button-primary dca-submit w-full"><ArrowPathIcon v-if="loading" class="h-4 w-4 animate-spin" aria-hidden="true" />{{ loading ? $t('dca.calculating') : $t('dca.calculate') }}</button>
+            <button type="submit" :disabled="loading || !canRunSimulation" class="app-button-primary dca-submit w-full"><ArrowPathIcon class="h-4 w-4 animate-spin" :class="{ invisible: !loading }" aria-hidden="true" /><AppActionLabel :busy="loading" :idle="$t('dca.calculate')" :pending="$t('dca.calculating')" /></button>
           </form>
         </aside>
         <section class="dca-results min-w-0" :aria-label="$t('dca.asset')" :aria-busy="loading">
@@ -63,6 +63,7 @@
 </template>
 
 <script setup>
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useI18n } from "vue-i18n"

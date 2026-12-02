@@ -10,9 +10,11 @@
         <button type="button" :disabled="!r.active.value || r.loading.value || r.processing.value || r.ended.value" :aria-label="cw('replayNext',{period:r.sourceStep.value})" :title="cw('replayNext',{period:r.sourceStep.value})" @click="r.step()"><IconPlayerSkipForward aria-hidden="true" /></button>
         <select :value="r.speed.value" :aria-label="cw('replaySpeed')" :title="cw('replaySpeed')" @change="r.setSpeed(Number(($event.target as HTMLSelectElement).value))"><option v-for="rate in [1,2,5,10,30,60,120]" :key="rate" :value="rate">{{ rate }}×</option></select>
         <time v-if="r.active.value" :datetime="new Date(r.now.value).toISOString()" :title="timeZone">{{ formatDate(r.now.value,false,timeZone) }}</time>
-        <span v-if="r.loading.value" class="cw-replay-status" role="status" :aria-label="cw('replayPreparing')" :title="cw('replayPreparing')"><IconLoader2 aria-hidden="true" /></span>
-        <span v-else-if="r.ended.value" class="cw-replay-status" role="status">{{ cw('replayEnd') }}</span>
-        <span v-else-if="r.active.value" class="cw-replay-granularity" :title="cw('replayResolution',{period:r.sourceStep.value,speed:r.speed.value})">{{ r.sourceStep.value }}</span>
+        <span class="cw-replay-state">
+          <span class="cw-replay-status" :class="{ invisible: !r.loading.value }" role="status" :aria-hidden="!r.loading.value" :aria-label="cw('replayPreparing')" :title="cw('replayPreparing')"><IconLoader2 aria-hidden="true" /></span>
+          <span class="cw-replay-status" :class="{ invisible: r.loading.value || !r.ended.value }" :aria-hidden="r.loading.value || !r.ended.value">{{ cw('replayEnd') }}</span>
+          <span class="cw-replay-granularity" :class="{ invisible: r.loading.value || r.ended.value || !r.active.value }" :aria-hidden="r.loading.value || r.ended.value || !r.active.value" :title="cw('replayResolution',{period:r.sourceStep.value,speed:r.speed.value})">{{ r.sourceStep.value }}</span>
+        </span>
         <button type="button" class="cw-replay-exit" :aria-label="cw('replayExit')" :title="cw('replayExit')" @click="r.exit()"><IconX aria-hidden="true" /></button>
       </div>
       <div class="cw-replay-trading-row">
@@ -132,6 +134,7 @@ onBeforeUnmount(()=>endMove())
 </script>
 
 <style scoped>
+.cw-replay-state{display:inline-grid;align-items:center;justify-items:center}.cw-replay-state>span{grid-area:1/1}
 .cw-trading-controls{--cw-text:var(--vela-fg,var(--ui-text));--cw-panel:var(--vela-surface-elev,var(--ui-panel));--cw-border:var(--vela-border,var(--ui-border));--cw-muted:var(--vela-fg-muted,var(--ui-muted));--cw-accent:var(--vela-selected-bg,var(--ui-accent));--cw-on-accent:var(--vela-selected-fg,var(--ui-onAccent));--cw-hover:var(--vela-hover,var(--ui-hover));--cw-input:var(--vela-surface-sunken,var(--ui-toolbar));position:relative;flex-shrink:0;min-width:0;color:var(--cw-text);background:var(--cw-panel);border-top:1px solid var(--cw-border);font:12px/1.35 Arial,"Microsoft YaHei",sans-serif}
 .cw-trading-controls button,.cw-trading-controls select{font:inherit;color:inherit;background:transparent;border:1px solid var(--cw-border);border-radius:5px;min-height:28px;box-sizing:border-box;cursor:pointer}
 .cw-trading-controls button{display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:3px 7px;white-space:nowrap}.cw-trading-controls button:hover{background:var(--cw-hover)}.cw-trading-controls button:disabled{opacity:.4;cursor:default}.cw-trading-controls button:focus-visible,.cw-trading-controls select:focus-visible{outline:2px solid var(--cw-accent);outline-offset:1px}

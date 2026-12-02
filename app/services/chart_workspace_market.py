@@ -5,6 +5,7 @@ import json
 import time
 from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
+import numpy as np
 from app.infra.market_data.chart import ChartMarketClient
 from app.infra.market_data.symbol_icons import SymbolIconClient
 
@@ -227,6 +228,32 @@ class ChartWorkspaceMarket:
                     task.cancel()
                     if self.bar_requests.get(identity) is task:
                         self.bar_requests.pop(identity, None)
+
+    async def pattern_history(self, info: ChartSymbol, timeframe: str, start: int, end: int) -> np.ndarray | None:
+        """Read confirmed search columns without retrying old exchange outages.
+
+        A chart hydrates every missing candle on demand. A full-history scan
+        must not repeat that network work for each historical gap. The search
+        reports those gaps and never compares a window spanning one. Empty
+        blocks still use the normal acquisition path in the search service.
+        """
+        if self.kline_store is None or info.market not in {"spot", "usdm"}:
+            return None
+
+        def load():
+            raw = self.kline_store.get_range(self._storage_symbol(info), timeframe, start, end - 1)
+            if not raw:
+                return np.empty((0, 8), dtype=np.float64)
+            values = np.asarray(raw, dtype=np.float64)[:, :6]
+            if timeframe.endswith("M"):
+                closes = np.fromiter((candle_end_ms(int(stamp), timeframe) for stamp in values[:, 0]), dtype=np.float64)
+            else:
+                closes = values[:, 0] + timeframe_to_milliseconds(timeframe)
+            valid = ((values[:, 0] >= start) & (values[:, 0] < end) & (closes <= end)
+                & np.isfinite(values[:, 1:5]).all(axis=1) & (values[:, 1:5] > 0).all(axis=1))
+            return np.column_stack((values[valid], closes[valid], np.zeros(int(valid.sum()))))
+
+        return await run_database(load)
 
     async def _load_bars(self, key: str, timeframe: str, limit=1000, start=None, end=None) -> ChartBars:
         observed_at = int(time.time() * 1000)

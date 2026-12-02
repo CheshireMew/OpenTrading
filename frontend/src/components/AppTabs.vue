@@ -4,7 +4,7 @@
       :aria-selected="modelValue === tab.id" :aria-controls="`${id}-panel-${tab.id}`"
       :tabindex="modelValue === tab.id ? 0 : -1" :class="{ 'is-active': modelValue === tab.id }"
       @click="emit('update:modelValue', tab.id)">
-      {{ tab.label }}<span v-if="tab.count != null" class="app-tab-count">{{ tab.count }}</span>
+      {{ tab.label }}<span v-if="'count' in tab" class="app-tab-count">{{ tab.count ?? '—' }}</span>
     </button>
   </div>
 </template>

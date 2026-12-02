@@ -16,7 +16,7 @@
             :disabled="refreshing"
             @click="refreshCurrent"
           >
-            {{ refreshing ? t('web3Rank.refreshing') : t('web3Rank.refresh') }}
+            <AppActionLabel :busy="refreshing" :idle="t('web3Rank.refresh')" :pending="t('web3Rank.refreshing')" />
           </button>
             <div class="w-40">
               <label for="web3-chain" class="mb-1 block text-xs font-bold uppercase tracking-wide text-stone-500 dark:text-slate-400">{{ t('web3Rank.chain') }}</label>
@@ -195,6 +195,7 @@
 </template>
 
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { useDateTime } from '@/composables/useDateTime'
 const { formatDateTime } = useDateTime()

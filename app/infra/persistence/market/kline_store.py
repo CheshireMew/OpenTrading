@@ -124,6 +124,15 @@ class KlineStore:
             last = current_candle_open_ms(last - 1, timeframe)
         if first > last:
             return direct
+        if not timeframe.endswith("M"):
+            duration = timeframe_to_milliseconds(timeframe)
+            expected = (last - first) // duration + 1
+            # Exact reads are ordered and deduplicated. A complete regular page
+            # needs no missing-timestamp map or per-candle boundary calculation.
+            # Check the grid too: an off-grid row cannot stand in for a gap.
+            if len(direct) == expected and all(int(row[0]) == first + index * duration
+                    for index, row in enumerate(direct)):
+                return direct
         merged = {int(row[0]): row for row in direct}
         missing = []
         timestamp = first

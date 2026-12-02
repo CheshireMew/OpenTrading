@@ -18,7 +18,7 @@
             </div>
           </div>
           <button v-if="!PUBLIC_SITE" class="liquidity-button primary" type="button" :disabled="refreshing" @click="refreshLiquidity">
-            {{ t(refreshing ? 'signalLab.refreshing' : 'signalLab.refresh') }}
+            <AppActionLabel :busy="refreshing" :idle="t('signalLab.refresh')" :pending="t('signalLab.refreshing')" />
           </button>
         </div>
       <div class="header-actions">
@@ -126,6 +126,7 @@
 </template>
 
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import SignalLabChart from '@/components/market/SignalLabChart.vue'
 import LiquidityIndicatorDialog from '@/components/market/LiquidityIndicatorDialog.vue'

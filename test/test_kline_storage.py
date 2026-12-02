@@ -19,6 +19,27 @@ def candles(count=6, interval=300_000):
             for i in range(count)]
 
 
+@pytest.mark.parametrize("mode", ["dense", "gap", "off_grid", "partial_start"])
+def test_complete_range_fast_path_preserves_gap_synthesis_and_direct_rows(installed_database_runtime, mode):
+    store = KlineStore(database_runtime=installed_database_runtime)
+    direct = candles()
+    missing_at = direct[2][0]
+    if mode == "gap":
+        direct.pop(2)
+    elif mode == "off_grid":
+        direct[2][0] += 1
+    minute = [[missing_at + i*60_000,200.,205.,195.,202.,1.] for i in range(5)]
+    store.save("BTC/USDT", "5m", direct)
+    store.save("BTC/USDT", "1m", minute)
+    start = START + (60_000 if mode == "partial_start" else 0)
+    expected = list(direct)
+    if mode in {"gap", "off_grid"}:
+        expected += aggregate_complete(minute,"1m","5m")
+    expected = sorted([row for row in expected if row[0] >= start], key=lambda row:row[0])
+    actual = store.get_range("BTC/USDT", "5m", start, START + 6*300_000 - 1)
+    assert actual == expected
+
+
 def count_hot(runtime, timeframe=None):
     with runtime.session_scope() as session:
         query = select(func.count()).select_from(Kline)

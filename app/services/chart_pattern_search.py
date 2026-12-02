@@ -24,6 +24,7 @@ from utils.logger import logger
 
 DAY = 86_400_000
 HISTORY_BATCH = 16_000
+RESULT_REUSE_SECONDS = 60
 
 
 @dataclass(slots=True)
@@ -123,10 +124,25 @@ class ChartPatternSearch:
         self.closed = False
         self.history: OrderedDict[tuple[str, str, int], HistoryBlock] = OrderedDict()
         self.history_bytes = 0
+        self.reuse_until: dict[str, float] = {}
 
     async def create(self, request: PatternSearchRequest) -> PatternSearchJob:
         if self.closed:
             raise ValueError("走势搜索服务已关闭")
+        # Completed jobs already retain a bounded result. Reuse one briefly
+        # without another history read or CPU scan, including a fresh job id
+        # so cancelling this request cannot affect another visitor's job.
+        now = int(time.time() * 1000)
+        previous = next((job for job in reversed(self.jobs.values())
+            if job.status == "completed" and job.request == request
+            and self.reuse_until.get(job.id, 0) > time.monotonic()), None)
+        if previous is not None:
+            job = previous.model_copy(update={"id": uuid4().hex, "created_at": now})
+            until = self.reuse_until[previous.id]
+            self._prune_jobs(now)
+            self.jobs[job.id] = job
+            self.reuse_until[job.id] = until
+            return job.model_copy(deep=True)
         if len(self.tasks) >= 2:
             raise PatternSearchCapacityError("已有两项走势搜索正在运行，请稍后重试")
         info = await self.market.resolve(request.symbol)
@@ -137,21 +153,25 @@ class ChartPatternSearch:
         # Resolve may await catalogue I/O; capacity must be checked again.
         if len(self.tasks) >= 2:
             raise PatternSearchCapacityError("已有两项走势搜索正在运行，请稍后重试")
-        now = int(time.time() * 1000)
-        for key, job in list(self.jobs.items()):
-            if key not in self.tasks and now - job.created_at > 3_600_000:
-                self.jobs.pop(key, None)
-        while len(self.jobs) >= 8:
-            previous = next((key for key in self.jobs if key not in self.tasks), None)
-            if previous is None:
-                break
-            self.jobs.pop(previous, None)
+        self._prune_jobs(now)
         job = PatternSearchJob(id=uuid4().hex, status="queued", request=request, created_at=now)
         self.jobs[job.id] = job
         self.stops[job.id] = Event()
         self.tasks[job.id] = asyncio.create_task(self._run(job, info))
         self.tasks[job.id].add_done_callback(lambda _task: (self.tasks.pop(job.id, None), self.stops.pop(job.id, None)))
         return job.model_copy(deep=True)
+
+    def _prune_jobs(self, now):
+        for key, job in list(self.jobs.items()):
+            if key not in self.tasks and now - job.created_at > 3_600_000:
+                self.jobs.pop(key, None)
+                self.reuse_until.pop(key, None)
+        while len(self.jobs) >= 8:
+            previous = next((key for key in self.jobs if key not in self.tasks), None)
+            if previous is None:
+                break
+            self.jobs.pop(previous, None)
+            self.reuse_until.pop(previous, None)
 
     def get(self, key: str) -> PatternSearchJob:
         if key not in self.jobs:
@@ -177,6 +197,7 @@ class ChartPatternSearch:
         await asyncio.gather(*list(self.tasks.values()), return_exceptions=True)
         self.history.clear()
         self.history_bytes = 0
+        self.reuse_until.clear()
 
     async def _history_page(self, info, timeframe, start, end):
         """Keep compact validated columns, and append only a newly closed tail."""
@@ -188,9 +209,16 @@ class ChartPatternSearch:
             cached = None
         fetch_start = cached.end if cached else start
         if cached is None or cached.end < end:
-            page = await self.market.bars(info.id, timeframe, HISTORY_BATCH, fetch_start, end - 1)
-            values = np.asarray([[bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime, bar.closeOnly]
-                for bar in page.bars if fetch_start <= bar.time < end and valid_bar(bar, end)], dtype=np.float64).reshape(-1, 8)
+            loader = getattr(self.market, "pattern_history", None)
+            values = await loader(info, timeframe, fetch_start, end) if loader else None
+            source = info.exchange
+            if values is None or not len(values):
+                page = await self.market.bars(info.id, timeframe, HISTORY_BATCH, fetch_start, end - 1)
+                values = await run_compute(lambda: np.asarray([
+                    [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime, bar.closeOnly]
+                    for bar in page.bars if fetch_start <= bar.time < end and valid_bar(bar, end)
+                ], dtype=np.float64).reshape(-1, 8))
+                source = page.source
             if cached is not None:
                 values = np.concatenate((cached.rows, values))
             latest = self.history.get(key)
@@ -200,7 +228,7 @@ class ChartPatternSearch:
                 old = self.history.pop(key, None)
                 if old is not None:
                     self.history_bytes -= old.rows.nbytes
-                cached = HistoryBlock(values, end, page.source, time.monotonic() + 600)
+                cached = HistoryBlock(values, end, cached.source if cached else source, time.monotonic() + 600)
                 self.history[key] = cached
                 self.history_bytes += values.nbytes
             while self.history_bytes > 96 * 1024 * 1024 or len(self.history) > 128:
@@ -254,7 +282,11 @@ class ChartPatternSearch:
                 # Locate the first available month before scanning fine candles.
                 # A newly listed asset must not trigger years of empty requests.
                 job.progress.phase = "loading_history"
-                overview = await self.market.bars(request.symbol, "1M", 1000, 0, upper - 1)
+                # Binance's listing floor is already known. Starting the
+                # monthly overview in 1970 made the shared store synthesize
+                # decades of pre-listing months from every smaller period.
+                overview_start = current_candle_open_ms(lower, "1M")
+                overview = await self.market.bars(request.symbol, "1M", 1000, overview_start, upper - 1)
                 # Only the month timestamp locates listing; its OHLC (which may
                 # belong to an unfinished month) never enters the comparison.
                 months = [bar.time for bar in overview.bars if 0 <= bar.time < upper]
@@ -307,6 +339,7 @@ class ChartPatternSearch:
                 info.session == "24x7" and (result.available_end or 0) < upper)
             job.result = result
             job.status = "completed"
+            self.reuse_until[job.id] = time.monotonic() + RESULT_REUSE_SECONDS
         except (asyncio.CancelledError, PatternSearchCancelled):
             job.status = "cancelled"
         except Exception as exc:

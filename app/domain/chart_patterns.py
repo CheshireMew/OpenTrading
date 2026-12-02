@@ -40,6 +40,7 @@ class Candidate:
     distance: float
     bars: list[PatternBar] | np.ndarray
     future: list[PatternBar] | np.ndarray
+    screen_distance: float | None = None
 
     @property
     def start(self):
@@ -64,23 +65,130 @@ def normalized(values: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray((values - values.mean()) / std, dtype=np.double)
 
 
-def candle_series(bars: np.ndarray | list[PatternBar], prices: np.ndarray) -> np.ndarray:
-    """Keep price shape dominant, with scale-free candle geometry as a soft cue."""
+def log_candles(bars: np.ndarray | list[PatternBar]) -> np.ndarray:
     ohlc = bars[:, 1:5] if isinstance(bars, np.ndarray) else np.asarray([
         [bar.open, bar.high, bar.low, bar.close] for bar in bars])
-    opens, highs, lows, closes = np.log(ohlc).T
+    return np.log(ohlc)
+
+
+def candle_ranges(ohlc: np.ndarray) -> np.ndarray:
+    opens, highs, lows, closes = ohlc.T
+    return np.maximum(highs, np.maximum(opens, closes)) - np.minimum(lows, np.minimum(opens, closes))
+
+
+def window_maximum(values: np.ndarray, size: int) -> np.ndarray:
+    """Exact sliding maxima using block prefix/suffix scans, in O(n)."""
+    blocks = np.pad(values, (0, (-len(values)) % size), constant_values=-np.inf).reshape(-1, size)
+    prefix = np.maximum.accumulate(blocks, axis=1).ravel()
+    suffix = np.maximum.accumulate(blocks[:, ::-1], axis=1)[:, ::-1].ravel()
+    return np.maximum(suffix[:len(values)-size+1], prefix[size-1:len(values)])
+
+
+def activity_profiles(logs: np.ndarray, ranges: np.ndarray, size: int, *, deviations: np.ndarray | None = None) -> np.ndarray:
+    """O(n) window activity, measured relative to the window's price shape.
+
+    Scaling every OHLC price or its log-return amplitude leaves these cues
+    unchanged. Keeping return energy, travelled distance, candle range and
+    reversal energy separate distinguishes smooth moves from violent sweeps.
+    Every statistic uses only the candidate's matched candles, never its future.
+    """
+    def mean(values, width):
+        sums = np.r_[0., np.cumsum(values)]
+        return (sums[width:] - sums[:-width]) / width
+
+    if deviations is None:
+        centered = logs - logs.mean()
+        deviations = np.sqrt(np.maximum(0., mean(centered * centered, size) - mean(centered, size) ** 2))
+    changes = np.diff(logs)
+    reversals = np.where(changes[1:] * changes[:-1] < 0, np.minimum(abs(changes[1:]), abs(changes[:-1])), 0.)
+    values = np.column_stack((np.sqrt(np.maximum(0., mean(changes * changes, size - 1))),
+        mean(abs(changes), size - 1), window_maximum(abs(changes), size - 1),
+        np.sqrt(np.maximum(0., mean(ranges * ranges, size))), window_maximum(ranges, size),
+        mean(reversals, size - 2)))
+    return values / np.maximum(deviations[:, None], 1e-10)
+
+
+def activity_distance(query: np.ndarray, profiles: np.ndarray) -> np.ndarray:
+    # A small common floor makes quiet candles stable. Log ratios compare
+    # relative activity without allowing one extreme metric to dominate.
+    ratios = (profiles + .02) / (query + .02)
+    np.log(ratios, out=ratios)
+    np.abs(ratios, out=ratios)
+    np.minimum(ratios, 3., out=ratios)
+    np.square(ratios, out=ratios)
+    return np.sqrt(np.sum(ratios * np.asarray([.15,.1,.3,.15,.2,.1]), axis=-1))
+
+
+def candle_series(bars: np.ndarray | list[PatternBar], prices: np.ndarray) -> np.ndarray:
+    """Jointly align price shape, sharp returns and soft OHLC geometry."""
+    opens, highs, lows, closes = log_candles(bars).T
     # Use the body envelope too, so rounding in source OHLC cannot invert a wick.
     tops, bottoms = np.maximum(opens, closes), np.minimum(opens, closes)
     highs, lows = np.maximum(highs, tops), np.minimum(lows, bottoms)
     ranges = highs - lows
     moving = ranges > 1e-12
-    typical_range = float(np.median(ranges[moving])) if moving.any() else 1.
     denominators = np.where(moving, ranges, 1.)
     geometry = np.column_stack(((closes - opens) / denominators,
         (highs - tops) / denominators, (bottoms - lows) / denominators,
-        np.tanh(ranges / typical_range)))
+        np.log1p(ranges / max(float(closes.std()), 1e-10))))
     # A shared DTW alignment permits small timing shifts in both price and candles.
-    return np.ascontiguousarray(np.column_stack((prices * np.sqrt(.8), geometry * np.sqrt(.05))), dtype=np.double)
+    returns = np.r_[0., np.diff(prices)]
+    return np.ascontiguousarray(np.column_stack((prices * np.sqrt(.65), returns * np.sqrt(.15),
+        geometry * np.sqrt(.05))), dtype=np.double)
+
+
+def _candidate_features(candidates: list[Candidate]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Prepare the same V3 features for a bounded batch, without rolling windows.
+
+    Each candidate already is one complete window. Batch reductions replace
+    hundreds of separate padding, prefix-sum and stacking calls during ranking.
+    The cumulative means preserve the single-window activity calculation.
+    """
+    ohlc = np.log(np.stack([candidate.bars[:, 1:5] if isinstance(candidate.bars, np.ndarray) else
+        [[bar.open, bar.high, bar.low, bar.close] for bar in candidate.bars] for candidate in candidates]))
+    opens, highs, lows, _ = np.moveaxis(ohlc, -1, 0)
+    closes = np.ascontiguousarray(ohlc[:, :, 3])
+    means, deviations = closes.mean(axis=1), closes.std(axis=1)
+    prices = (closes - means[:, None]) / np.maximum(deviations[:, None], 1e-10)
+    tops, bottoms = np.maximum(opens, closes), np.minimum(opens, closes)
+    highs, lows = np.maximum(highs, tops), np.minimum(lows, bottoms)
+    ranges = highs - lows
+    denominators = np.where(ranges > 1e-12, ranges, 1.)
+    returns = np.zeros_like(prices)
+    returns[:, 1:] = np.diff(prices, axis=1)
+    series = np.ascontiguousarray(np.stack((prices * np.sqrt(.65), returns * np.sqrt(.15),
+        (closes - opens) / denominators * np.sqrt(.05),
+        (highs - tops) / denominators * np.sqrt(.05),
+        (bottoms - lows) / denominators * np.sqrt(.05),
+        np.log1p(ranges / np.maximum(deviations[:, None], 1e-10)) * np.sqrt(.05)), axis=-1))
+
+    def mean(values):
+        return np.cumsum(values, axis=1)[:, -1] / values.shape[1]
+
+    centered = closes - means[:, None]
+    activity_deviations = np.sqrt(np.maximum(0., mean(centered * centered) - mean(centered) ** 2))
+    changes = np.diff(closes, axis=1)
+    reversals = np.where(changes[:, 1:] * changes[:, :-1] < 0,
+        np.minimum(abs(changes[:, 1:]), abs(changes[:, :-1])), 0.)
+    activity = np.column_stack((np.sqrt(np.maximum(0., mean(changes * changes))),
+        mean(abs(changes)), abs(changes).max(axis=1), np.sqrt(np.maximum(0., mean(ranges * ranges))),
+        ranges.max(axis=1), mean(reversals))) / np.maximum(activity_deviations[:, None], 1e-10)
+    return series, deviations, activity
+
+
+def _screening_order(scores: np.ndarray, separation: int, limit: int, ceiling: float) -> np.ndarray:
+    """Exact prefix of the stable sort sufficient for the original selection.
+
+    Each selected start suppresses at most 2*separation+1 starts. Therefore the
+    first limit*(2*separation+1) scores contain all starts the original loop can
+    select. Include boundary ties to retain the original timestamp tie order.
+    """
+    indices = np.flatnonzero(scores < ceiling)
+    bound = limit * (2 * separation + 1)
+    if len(indices) > bound:
+        threshold = np.partition(scores[indices], bound - 1)[bound - 1]
+        indices = indices[scores[indices] <= threshold]
+    return indices[np.argsort(scores[indices], kind="stable")]
 
 
 def mass_distances(query: np.ndarray, series: np.ndarray) -> np.ndarray:
@@ -90,9 +198,14 @@ def mass_distances(query: np.ndarray, series: np.ndarray) -> np.ndarray:
     product. Subtract a common offset before summation to preserve precision.
     https://www.cs.unm.edu/~mueen/FastestSimilaritySearch.html
     """
+    return _mass_profile(query, series)[0]
+
+
+def _mass_profile(query: np.ndarray, series: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Also expose window deviations so activity screening can reuse them."""
     size = len(query)
     if len(series) < size:
-        return np.empty(0)
+        return np.empty(0), np.empty(0)
     q = normalized(query)
     centered = series - series.mean()
     sums = np.r_[0., np.cumsum(centered)]
@@ -108,7 +221,7 @@ def mass_distances(query: np.ndarray, series: np.ndarray) -> np.ndarray:
     correlations = np.divide(products, size * deviations, out=np.zeros_like(products), where=deviations > 1e-10)
     distances = np.sqrt(np.maximum(0., 2 * size * (1 - np.clip(correlations, -1., 1.))))
     distances[deviations <= 1e-10] = np.inf
-    return distances
+    return distances, deviations
 
 
 class PatternMatcher:
@@ -121,6 +234,7 @@ class PatternMatcher:
         self.logs = np.log([bar.close for bar in query])
         self.normalized = normalized(self.logs)
         self.series = candle_series(query, self.normalized)
+        self.activity = activity_profiles(self.logs, candle_ranges(log_candles(query)), self.size)[0]
         self.volatility = float(self.logs.std())
         self.match_amplitude = match_amplitude
         self.stop = stop
@@ -142,33 +256,43 @@ class PatternMatcher:
             return
         # MASS is an FFT query-to-series search, not an all-pairs matrix profile.
         logs = np.log(rows[:, 4])
-        distances = mass_distances(self.logs, logs)[:count]
+        distances, deviations = _mass_profile(self.logs, logs)
+        distances = distances[:count]
+        activity = activity_distance(self.activity, activity_profiles(logs, candle_ranges(log_candles(rows)),
+            self.size, deviations=deviations)[:count])
+        screened = np.sqrt(distances * distances + .65 * self.size * activity * activity)
         prefix = np.r_[0, np.cumsum(np.asarray(breaks, dtype=int))]
         ends = np.arange(count) + self.size + self.horizon - 1
         starts = np.arange(count)
         valid = (prefix[ends] - prefix[starts] == 0) & (ends >= new_from)
         valid &= np.isfinite(distances)
         self.examined_windows += int(valid.sum())
-        distances[~valid] = np.inf
+        screened[~valid] = np.inf
         # Keep temporal diversity before DTW so one event cannot fill the pool.
         separation = max(1, self.size // 4)
+        limit = min(384, max(96, count // 64))
+        # A full pool's worst score can only improve on later pages. Worse
+        # starts (and equal scores arriving later) cannot survive its stable
+        # truncation, so they need neither sorting nor an owned candle copy.
+        ceiling = self.candidates[-1].screen_distance if len(self.candidates) == 768 else None
+        if ceiling is None:
+            ceiling = np.inf
         suppressed = np.zeros(count, dtype=bool)
         selected = 0
-        for index in np.argsort(distances, kind="stable"):
-            self.check()
+        for position, index in enumerate(_screening_order(screened, separation, limit, ceiling)):
+            if position % 256 == 0:
+                self.check()
             index = int(index)
             if suppressed[index]:
                 continue
             distance = float(distances[index])
-            if not np.isfinite(distance):
-                break
             window = rows[index:index + self.size + self.horizon].copy()
-            self.candidates.append(Candidate(distance, window[:self.size], window[self.size:]))
+            self.candidates.append(Candidate(distance, window[:self.size], window[self.size:], float(screened[index])))
             suppressed[max(0, index - separation):index + separation + 1] = True
             selected += 1
-            if selected >= min(384, max(96, count // 64)):
+            if selected >= limit:
                 break
-        self.candidates.sort(key=lambda candidate: candidate.distance)
+        self.candidates.sort(key=lambda candidate: candidate.screen_distance if candidate.screen_distance is not None else candidate.distance)
         # Do not retain full historical datasets or a window for every candle.
         self.candidates = self.candidates[:768]
 
@@ -176,20 +300,23 @@ class PatternMatcher:
         from dtaidistance import dtw_ndim
 
         ranked: list[tuple[float, Candidate]] = []
-        for candidate in self.candidates:
+        scale, window = np.sqrt(self.size), max(2, round(self.size * .1))
+        for start in range(0, len(self.candidates), 64):
             self.check()
-            logs = np.log(candidate.bars[:, 4] if isinstance(candidate.bars, np.ndarray) else [bar.close for bar in candidate.bars])
-            if float(logs.std()) < 1e-10:
-                continue
-            other = candle_series(candidate.bars, normalized(logs))
-            elastic = dtw_ndim.distance_fast(self.series, other,
-                window=max(2, round(self.size * .1))) / np.sqrt(self.size)
-            exact = candidate.distance / np.sqrt(self.size)
-            distance = .75 * elastic + .25 * exact
-            if self.match_amplitude:
-                distance += .35 * min(2., abs(np.log(float(logs.std()) / self.volatility)))
-            similarity = round(float(np.clip(100 * (1 - distance / 2), 0, 100)), 2)
-            ranked.append((similarity, candidate))
+            batch = self.candidates[start:start + 64]
+            series, deviations, profiles = _candidate_features(batch)
+            activity = activity_distance(self.activity, profiles)
+            for index, candidate in enumerate(batch):
+                self.check()
+                if deviations[index] < 1e-10:
+                    continue
+                elastic = dtw_ndim.distance_fast(self.series, series[index], window=window) / scale
+                exact = candidate.distance / scale
+                distance = .65 * elastic + .2 * exact + .4 * float(activity[index])
+                if self.match_amplitude:
+                    distance += .35 * min(2., abs(np.log(float(deviations[index]) / self.volatility)))
+                similarity = round(float(np.clip(100 * (1 - distance / 2), 0, 100)), 2)
+                ranked.append((similarity, candidate))
         ranked.sort(key=lambda item: (-item[0], item[1].start))
         matches: list[PatternMatch] = []
         for similarity, candidate in ranked:

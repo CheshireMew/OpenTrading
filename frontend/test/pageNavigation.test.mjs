@@ -31,7 +31,7 @@ const prepare = `
     calls[key]=(calls[key]||0)+1;
     (requests[key]??=[]).push(args);
     const response=()=>structuredClone(typeof value==='function'?value(...args):value);
-    return held[key]?new Promise(resolve=>(pending[key]??=[]).push(()=>resolve(response()))):Promise.resolve(response());
+    return held[key]||window.holdAll?new Promise(resolve=>(pending[key]??=[]).push(()=>resolve(response()))):Promise.resolve(response());
   }};
   window.release=key=>{held[key]=false;(pending[key]||[]).splice(0).forEach(resolve=>resolve())};
   const {Chart}=await import('/src/utils/chartJsRuntime.ts');Chart.defaults.animation=false;
@@ -99,6 +99,139 @@ const prepare = `
     [{name:record.name,path:record.name==='AssetResearch'?'/research/assets/BTC~USDT':record.name==='NotFound'?'/not-a-page':record.path}]);
   await settle();
 `
+
+for(const [width,language] of [[1440,'zh-CN'],[390,'zh-CN'],[1440,'en']]) test(`all route headers and controls stay fixed through loading and refresh at ${width}px ${language}`,options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context())
+  try {
+    await page.viewport(width,900);await page.evaluate(prepare)
+    const result={results:[],errors:[]}
+    const entries=await page.evaluate('return pages')
+    for(const entry of entries){
+      const row=await page.evaluate(`
+      (await import('/src/i18n/index.ts')).default.global.locale.value=input.language;await settle();
+      const boxes=()=>{
+        const main=document.querySelector('#main-content'),nodes=[main,...main.querySelectorAll('h1,header,form,input,select,button,.app-tabs,.app-hero-panel,.app-metric-strip,.observation-chart-panel')];
+        return nodes.filter(node=>node.getBoundingClientRect().width>1&&getComputedStyle(node).visibility==='visible'&&!node.matches('.time-range-handle')&&!node.closest('[data-page-dialog-inactive]')).map(node=>{
+          const r=node.getBoundingClientRect();return {node,label:(node.className+' '+(node.getAttribute('aria-label')||node.textContent||'')).slice(0,105),rect:[r.x,r.y,r.width,r.height]};
+        });
+      };
+      const differences=(before,stage)=>before.flatMap(item=>{
+        if(!item.node.isConnected)return stage==='refresh'?[{element:item.label,removed:true}]:[];
+        const r=item.node.getBoundingClientRect();if(r.width===0)return stage==='refresh'?[{element:item.label,hidden:true}]:[];
+        const delta=[r.x,r.y,r.width,r.height].map((value,index)=>index===2&&item.node.matches('h1')?0:Math.round((value-item.rect[index])*100)/100);
+        return delta.some(value=>Math.abs(value)>.75)?[{element:item.label,delta}]:[];
+      });
+      const releaseAll=async()=>{holdAll=false;for(let n=0;n<6;n++){Object.keys(pending).forEach(release);await settle();await new Promise(r=>setTimeout(r,25));}};
+      const entry=input.entry;
+        holdAll=true;await visit(entry.path);await new Promise(r=>setTimeout(r,80));await settle();
+        document.querySelector('#main-content').scrollTop=0;await settle();
+        const initial=boxes();await releaseAll();
+        if(entry.name==='Dashboard')await wait(()=>document.querySelector('.cw-symbol')&&!document.querySelector('.cw-loading'));
+        const initialShifts=differences(initial,'initial');
+        const main=document.querySelector('#main-content');
+        const refresh=[...main.querySelectorAll('button')].find(button=>{
+          const label=button.cloneNode(true);label.querySelectorAll('[aria-hidden="true"]').forEach(node=>node.remove());
+          const text=(button.getAttribute('aria-label')||label.textContent||'').trim();return /^(刷新|刷新数据|重新加载|Refresh|Reload|Reload data|Refresh data)$/i.test(text)&&button.getBoundingClientRect().width>0;
+        });
+        let refreshing=[],finished=[];
+        if(refresh&&!refresh.disabled){const before=boxes();holdAll=true;refresh.click();await settle();refreshing=differences(before,'refresh');await releaseAll();finished=differences(before,'refresh');}
+      return {name:entry.name,initial:initialShifts,refresh:refreshing,finished,checked:initial.length,refreshed:!!refresh,errors};
+      `,{language,entry})
+      result.results.push(row);result.errors=row.errors
+    }
+    const affected=result.results.filter(row=>row.initial.length||row.refresh.length||row.finished.length)
+    const summary=affected.map(row=>({...row,initial:row.initial.slice(0,5),refresh:row.refresh.slice(0,5),finished:row.finished.slice(0,5)}))
+    console.log('Route layout audit '+width+' '+language+':',JSON.stringify({pages:result.results.length,affected:summary}))
+    assert.deepEqual(result.errors,[])
+    assert.equal(affected.length,0,'persistent page controls and content must not shift during data loads: '+affected.map(row=>row.name).join(', '))
+  }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})
+
+for(const width of [1440,390]) test(`dialog chrome and existing content stay fixed while details and lists load at ${width}px`,options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context())
+  try {
+    await page.viewport(width,900);await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {createApp,createPinia,h,reactive,ref}=await import('/test/helpers/vuePage.ts');const i18n=(await import('/src/i18n/index.ts')).default;
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const spot=infos[0],perpetual={...spot,id:'binance:usdm:BTCUSDT',market:'usdm'},tokenSymbol={...spot,id:'web3:bsc:0x123',market:'web3',symbol:'TEST',name:'TEST',timeframes:['5m','15m','1h','4h','1d']};
+      stub(chartApi,'symbols',[...infos,perpetual,tokenSymbol]);
+      const capture=(selector,extra='')=>{const root=document.querySelector(selector);return [root,...root.querySelectorAll('header,header button,header input,header select,footer,form input,form select,form button'+(extra?','+extra:''))].filter(node=>node.getBoundingClientRect().width>1&&getComputedStyle(node).visibility==='visible').map(node=>{const r=node.getBoundingClientRect();return {node,label:(node.className+' '+(node.getAttribute('aria-label')||node.textContent||'')).slice(0,80),rect:[r.x,r.y,r.width,r.height]}})};
+      const changed=before=>before.flatMap(item=>{if(!item.node.isConnected)return [];const r=item.node.getBoundingClientRect(),delta=[r.x,r.y,r.width,r.height].map((value,index)=>Math.round((value-item.rect[index])*100)/100);return delta.some(value=>Math.abs(value)>.75)?[{element:item.label,delta}]:[]});
+      const mount=async(path,props)=>{const {default:View}=await import('/src/components/'+path),host=document.createElement('div');document.body.append(host);const view=createApp({render:()=>h(View,props)}).use(i18n).use(createPinia()).use(router);const vm=view.mount(host);await settle();return {view,vm,host,close(){view.unmount();host.remove()}}};
+      const results=[];
+      const run=async(name,path,props,selector,change,extra='')=>{const instance=await mount(path,props);await wait(()=>document.querySelector(selector));const before=capture(selector,extra);await change(instance);await settle();await new Promise(r=>setTimeout(r,60));const after=changed(before);results.push({name,changes:after,checked:before.length});instance.close()};
+      const symbols=reactive({modelValue:true,symbols:[],title:'switchSymbol'});
+      await run('workspace symbol search','chartWorkspace/WorkspaceSymbolPicker.vue',symbols,'.symbol-picker',async()=>{symbols.symbols=Array.from({length:100},(_,i)=>({...infos[0],id:'binance:spot:BTC'+i,symbol:'BTC'+i,name:'BTC '+i}))});
+      const library=reactive({modelValue:true,scripts:[],favorites:[],busy:false});
+      await run('indicator library','chartWorkspace/WorkspaceIndicatorPicker.vue',library,'.indicator-library',async()=>{library.scripts=Array.from({length:100},(_,i)=>({id:'s'+i,name:'Script '+i,data:{source:'indicator("Test")'},version:1,updated_at:Date.now()}));library.busy=true});
+      const calendar=reactive({open:true,value:'2026-11-30T12:00',timeZone:'Asia/Shanghai',busy:true,error:''});
+      await run('replay date picker','chartWorkspace/WorkspaceReplayDatePicker.vue',calendar,'.replay-date-dialog',async()=>{calendar.busy=false});
+      const indicator={indicator_id:'TGA',name:'财政部账户',unit:'M USD',group_label:'政策与准备金池',description:'财政部账户每日余额。',is_scored:false,current_value:100,last_updated:'2026-11-30',data_lag_days:0,history:[]};
+      let resolveHistory;
+      await run('liquidity details','market/LiquidityIndicatorDialog.vue',{indicator,initialDays:365,loadHistory:()=>new Promise(resolve=>resolveHistory=resolve)},'.liquidity-detail-dialog',async()=>{resolveHistory({...indicator,history:Array.from({length:100},(_,i)=>({date:'2026-10-'+String(i%28+1).padStart(2,'0'),value:100+i}))})},'.liquidity-detail-metrics,.liquidity-detail-periods,.liquidity-detail-chart');
+      const format=value=>value==null?'—':Number(value).toFixed(2);
+      const web3=reactive({open:true,token:{chain_id:'56',platform:'bsc',contract_address:'0x123',symbol:'TEST',heat_score:60,rank:1,metrics:{}},interval:'1h',intervals:['5m','15m','1h','4h','1d'],detailLoading:true,detailError:'',dynamic:null,audit:null,formatScore:format,formatPrice:format,formatSigned:format,formatCompact:format,valueTone:()=>''});
+      await run('Web3 token details','market/BinanceWeb3TokenDialog.vue',web3,'[aria-labelledby="web3-token-dialog-title"]',async()=>{web3.detailLoading=false;web3.dynamic={price:12,price_change_24h:4,volume_24h:20000,holders:1000,count_24h:200};web3.audit={risk_items:[]}},'.web3-chart-plot,aside>div.grid');
+      const contract=reactive({open:true,market:'usdm',marketLabel:'合约',title:'BTC/USDT',symbol:'BTCUSDT',timeframe:'1h',timeframes:['15m','1h','4h','1d'],contractDetailLoading:true,contractDetail:null,contractDetailError:''});
+      await run('contract details','market/BinanceSymbolChartDialog.vue',contract,'[aria-labelledby="binance-chart-dialog-title"]',async()=>{const detail={};for(const key of ['open_interest','taker_volume','basis','force_orders','long_short_ratio','top_trader_accounts','top_trader_positions'])detail[key]={items:[]};contract.contractDetail=detail;contract.contractDetailLoading=false},'.binance-chart-plot');
+      held.getWorkbench=true;
+      const add=await mount('research/AddToResearchButton.vue',{symbol:'BTC/USDT',displayName:'BTC',assetClass:'crypto'});add.host.querySelector('button').click();await wait(()=>document.querySelector('.research-add-dialog'));const before=capture('.research-add-dialog');release('getWorkbench');await settle();results.push({name:'add to research',changes:changed(before),checked:before.length});add.close();
+      return {results,errors};
+    `)
+    console.log('Dialog layout audit '+width+':',JSON.stringify(result))
+    assert.deepEqual(result.errors,[])
+    assert.equal(result.results.filter(row=>row.changes.length).length,0,'dialog layout must remain stable while data loads')
+  }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})
+
+for(const width of [1440,390]) test(`calculations, review refresh and workspace controls retain their layout at ${width}px`,options,async()=>{
+  session??=await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context())
+  try{
+    await page.viewport(width,900);await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {createApp,createPinia,ref,reactive}=await import('/test/helpers/vuePage.ts');const i18n=(await import('/src/i18n/index.ts')).default;
+      const {toolsApi}=await import('/src/modules/tools/api.ts'),{researchApi}=await import('/src/modules/research/api.ts');
+      const capture=selector=>[...document.querySelectorAll(selector)].filter(node=>node.getBoundingClientRect().width>1).map(node=>{const r=node.getBoundingClientRect();return {node,label:node.className,rect:[r.x,r.y,r.width,r.height]}});
+      const changed=before=>before.flatMap(item=>{if(!item.node.isConnected)return [{element:item.label,removed:true}];const r=item.node.getBoundingClientRect(),delta=[r.x,r.y,r.width,r.height].map((value,index)=>Math.round((value-item.rect[index])*100)/100);return delta.some(value=>Math.abs(value)>.75)?[{element:item.label,delta}]:[]});
+      const results=[];
+      const rerun=async(name,key,action,selector)=>{const before=capture(selector);held[key]=true;action();await wait(()=>pending[key]?.length);await settle();const loading=changed(before);release(key);await settle();await new Promise(r=>setTimeout(r,100));await settle();results.push({name,loading,finished:changed(before)})};
+      const prices=Array.from({length:24},(_,i)=>({time:1704067200+i*3600,open:100+i,high:103+i,low:98+i,close:101+i}));
+      stub(toolsApi,'comparePairs',{data_a:prices,data_b:prices,ratio_ohlc:prices,statistics:{aligned_points:24,symbol_a_return_pct:1,symbol_b_return_pct:2,excess_return_pct:-1,return_correlation:.9}});
+      await visit('/tools/compare?symbol_a=BTC&symbol_b=ETH&days=1&timeframe=1h');await wait(()=>!document.querySelector('.compare-submit').disabled);document.querySelector('.compare-submit').click();await wait(()=>document.querySelectorAll('[data-chart] canvas').length>=3);await settle();await new Promise(r=>setTimeout(r,150));
+      await rerun('comparison','comparePairs',()=>document.querySelector('.compare-submit').click(),'.compare-config,.compare-metrics,[data-chart],.compare-submit');
+      const history=Array.from({length:30},(_,i)=>({date:new Date(Date.UTC(2024,0,i+1)).toISOString().slice(0,10),price:100+i,avg_cost:100+i*.5,roi:i*.2,invested:(i+1)*100,value:(i+1)*105,coins:i+1}));
+      stub(toolsApi,'runSimulation',{history,current_price:150,pricing_currency:'USDT',pricing_symbol:'BTC/USDT',roi:5,final_value:3150,total_invested:3000,average_cost:114.5,total_coins:30,total_days:30});
+      await visit('/tools/dca');await wait(()=>!document.querySelector('.dca-submit').disabled);document.querySelector('.dca-configuration form').requestSubmit();await wait(()=>document.querySelectorAll('.dca-results canvas').length===3);await settle();await new Promise(r=>setTimeout(r,150));
+      await rerun('DCA','runSimulation',()=>document.querySelector('.dca-configuration form').requestSubmit(),'.dca-market-context,.dca-workspace,.dca-results,.dca-roi-panel,.dca-results canvas,.dca-submit');
+      stub(researchApi,'listSignals',{items:Array.from({length:4},(_,i)=>({id:'signal-'+i,symbol:'BTC/USDT',timeframe:'1h',source:'rules',outcomeStatus:'pending',reason:'测试信号',entry:60000,target:61000,stop:59000,confidence:75,version:1})),total:140});
+      await visit(pages.find(page=>page.name==='TradeSignalReview').path);await wait(()=>document.querySelectorAll('#main-content article.p-5:not(.app-panel)').length===4);await settle();
+      const review=document.querySelector('#main-content').lastElementChild.__vueParentComponent.setupState;
+      await rerun('signal review','listSignals',()=>void review.load(),'#main-content header,#main-content form,#main-content article.p-5,#main-content nav[aria-label]');
+      await visit('/referrals');
+      const {h}=await import('/test/helpers/vuePage.ts'),{default:Tabs}=await import('/src/components/AppTabs.vue'),{default:Filters}=await import('/src/components/market/EquityCatalogFilters.vue');await import('/src/views/indicators/equityMarket.css');
+      const catalog=reactive({count:undefined}),catalogHost=document.createElement('div');catalogHost.className='equities-page';document.body.append(catalogHost);
+      const catalogApp=createApp({render:()=>h('div',[h(Tabs,{id:'audit',label:'Markets',modelValue:'a',tabs:[{id:'a',label:'A',count:catalog.count},{id:'b',label:'B',count:catalog.count}]}),h(Filters,{id:'audit',variant:'bar',platform:'all',assetType:'all',tradingType:'all',sharedOnly:false,spotCount:catalog.count??null,perpetualCount:catalog.count??null})])}).use(i18n);catalogApp.mount(catalogHost);await settle();
+      const catalogBoxes=capture('#audit-tab-a,#audit-tab-b,.eq-filter-trading label');catalog.count=24680;await settle();results.push({name:'catalog counts',loading:[],finished:changed(catalogBoxes)});catalogApp.unmount();catalogHost.remove();
+      const mount=async(path,props,style='height:500px')=>{const {default:View}=await import('/src/components/chartWorkspace/'+path),host=document.createElement('div');host.style.cssText=style;document.body.append(host);const view=createApp(View,props).use(i18n).use(createPinia()).use(router),vm=view.mount(host);await settle();return {view,vm,host,close(){view.unmount();host.remove()}}};
+      const tester=await mount('StrategyTester.vue',{symbol:infos[0],timeframe:'1h',dark:true});const state=tester.vm.$.setupState;
+      const controlBoxes=capture('.tester-controls,.tester-controls input,.tester-controls button,.tester-controls select,.tester-properties');
+      const request={symbol:infos[0].id,timeframe:'1h',start:Date.now()-86400000,end:Date.now()};state.selected={id:'run-1',status:'running',request,progress:{phase:'computing',mode:'measured',total:100,completed:50}};await settle();const running=changed(controlBoxes);
+      state.selected={id:'run-1',status:'completed',request,summary:{}};await settle();results.push({name:'strategy controls',loading:running,finished:changed(controlBoxes)});tester.close();
+      const r={open:ref(true),active:ref(true),picking:ref(false),loading:ref(true),playing:ref(false),ended:ref(false),processing:ref(false),speed:ref(1),now:ref(Date.now()),sourceStep:ref('1m'),amount:ref(1000),symbol:ref(infos[0]),hasOrder:ref(false),error:ref(''),account:reactive({realized:0,unrealized:0,trades:[]})};
+      const host=document.createElement('div');host.style.cssText='position:fixed;inset:0;pointer-events:none';document.body.append(host);
+      const replay=await mount('WorkspaceReplayControls.vue',{controller:r,paper:r,host,geometry:{left:0,right:innerWidth,top:0,bottom:900},timeZone:'Asia/Shanghai',dateOpen:false,orderError:'',visible:true});await new Promise(r=>setTimeout(r,100));
+      const replayBoxes=capture('.cw-replay-floating,.cw-replay-bar button,.cw-replay-bar select,.cw-replay-trading-row');r.loading.value=false;await settle();const playing=changed(replayBoxes);r.ended.value=true;await settle();results.push({name:'replay controls',loading:playing,finished:changed(replayBoxes)});replay.close();host.remove();
+      return {results,errors};
+    `)
+    console.log('Action layout audit '+width+':',JSON.stringify(result))
+    assert.deepEqual(result.errors,[])
+    assert.equal(result.results.filter(row=>row.loading.length||row.finished.length).length,0,'running and completed results must retain the existing controls and charts')
+  }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})
 
 for(const [width,height] of [[1764,932],[1280,800],[390,900]]) test(`every real page retains its instance and scroll position at ${width}px`, options, async () => {
   session ??= await browserSession({publicSite:false})

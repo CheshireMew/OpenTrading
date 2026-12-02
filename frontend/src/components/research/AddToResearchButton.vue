@@ -40,7 +40,7 @@
             <AppFeedback :message="error" />
             <div class="flex justify-end gap-2">
               <button type="button" class="app-button-secondary" @click="closeDialog">{{ t('research.cancel') }}</button>
-              <button type="submit" class="app-button-primary" :disabled="saving || (!watchlistId && !newListName)">{{ saving ? t('research.saving') : t('research.add') }}</button>
+              <button type="submit" class="app-button-primary" :disabled="saving || (!watchlistId && !newListName)"><AppActionLabel :busy="saving" :idle="t('research.add')" :pending="t('research.saving')" /></button>
             </div>
           </form>
         </div>
@@ -50,6 +50,7 @@
 </template>
 
 <script setup lang="ts">
+import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'

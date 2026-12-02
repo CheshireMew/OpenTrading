@@ -51,7 +51,7 @@
 .app-tabs > button:hover { color: var(--ui-title); }
 .app-tabs > button.is-active { color: var(--ui-accent); background: var(--ui-elevated); font-weight: 600; }
 .app-tabs > button:focus-visible { outline-offset: -3px; }
-.app-tab-count { padding: 2px 6px; border-radius: 4px; background: var(--ui-elevated); color: var(--ui-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.app-tab-count { min-width:6ch; box-sizing:content-box; text-align:center; padding: 2px 6px; border-radius: 4px; background: var(--ui-elevated); color: var(--ui-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .app-empty-state { display: flex; min-height: 220px; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 24px; text-align: center; }
 .app-empty-state .app-subtitle { max-width: 36rem; }
 .app-empty-icon { width: 32px; height: 32px; margin-bottom: 4px; color: var(--ui-faint); }
@@ -92,6 +92,10 @@ html.dark { color-scheme: dark; }
 html.light { color-scheme: light; }
 
 html, body, #app { width: 100%; height: 100%; min-width: 0; overflow: hidden; }
+/* Reserve vertical scrollbars before asynchronous content arrives. */
+.app-main,.overflow-y-auto,.overflow-auto{scrollbar-gutter:stable}
+.app-chart-mode .app-main{scrollbar-gutter:auto}
+.watch-rows,.watch-instrument,.tester,.tester-inputs,.record-table,.paper-body,.paper-table-scroll,.liquidity-detail-content,.cw-comparison-legend{scrollbar-gutter:stable}
 body {
   margin: 0;
   background: var(--ui-canvas);

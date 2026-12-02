@@ -176,6 +176,9 @@ test('native charts keep streamed BTC and QQQB snapshots across repeated symbol 
     const { createWorkspaceChart } = await import('/src/modules/chartWorkspace/workspaceChart.ts');
     const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
     await import('/src/style.css');
+    // This test compares updates to the same forming candle. Both transports
+    // must use one clock even if the real test crosses a five-minute boundary.
+    const observedAt = Date.now(); Date.now = () => observedAt;
     const catalog = ['BTC', 'QQQB'].map(base => ({ id: 'binance:spot:' + base + 'USDT', symbol: base + 'USDT', name: base + '/USDT',
       exchange: 'binance', market: 'spot', currency: 'USDT', timezone: 'Etc/UTC', session: '24x7',
       timeframes: ['5m'], metadata: { mintick: .01, pricescale: 100, minmove: 1 } }));

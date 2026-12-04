@@ -85,7 +85,10 @@ test('the main chart and focused mini window stay visible and live independently
       sockets[0].onmessage({data:JSON.stringify({type:'bar',symbol:sub.symbol,timeframe:sub.timeframe,generation:sub.generation,sequence:1,
         live:true,observed_at:Date.now(),bar:{...last,close:111,high:115}})});await settle();
       theme.value='light';i18n.global.locale.value='en';await settle();
-      await wait(()=>previewRenderer()?.latestPrice===111);pip.resizeTo(800,540);await settle();
+      await wait(()=>previewRenderer()?.latestPrice===111);
+      const previousSize=[pip.innerWidth,pip.innerHeight];pip.resizeTo(800,540);
+      await wait(()=>(pip.innerWidth!==previousSize[0]||pip.innerHeight!==previousSize[1])&&readFocus().bounds.every(value=>value===0));
+      await settle();
       return {same:vm.workspace===workspace&&surface.ownerDocument===document,connected:previewRenderer().cursorSurface.canvas.isConnected,
         price:renderer.latestPrice,miniPrice:previewRenderer().latestPrice,drawings:JSON.stringify(chart.drawings.toJSON())===savedDrawings,indicators:chart.indicators().length===indicatorCount,
         light:pip.document.documentElement.classList.contains('light'),focus:readFocus(),size:previewRenderer().cursorSurface.canvas.getBoundingClientRect().width,errors};

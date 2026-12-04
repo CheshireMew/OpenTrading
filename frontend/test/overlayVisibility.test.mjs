@@ -119,7 +119,8 @@ test('Pine completion and parameter hints stay visible when the editor pane is s
       editor.trigger('test','editor.action.triggerSuggest',{});await wait(()=>document.querySelector('.suggest-widget.visible .monaco-list-row'));await nextTick();await new Promise(requestAnimationFrame);
       const completion=exposed(document.querySelector('.suggest-widget.visible'));editor.trigger('test','hideSuggestWidget',{});
       editor.setValue('//@version=6\\nindicator("Test")\\nx=ta.ema(close,');editor.setPosition({lineNumber:3,column:16});editor.trigger('test','editor.action.triggerParameterHints',{});
-      await wait(()=>document.querySelector('.parameter-hints-widget')?.textContent.includes('length'));await nextTick();await new Promise(requestAnimationFrame);
+      await wait(()=>{const widget=document.querySelector('.parameter-hints-widget');return widget?.textContent.includes('length')&&widget.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&exposed(widget)});
+      await nextTick();await new Promise(requestAnimationFrame);
       const parameters=exposed(document.querySelector('.parameter-hints-widget'));app.unmount();return {completion,parameters};
     `)
     assert.deepEqual(result, { completion: true, parameters: true })

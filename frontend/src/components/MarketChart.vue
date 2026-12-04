@@ -28,6 +28,7 @@ import { installDrawingToolbarUtilities } from '@/modules/chartWorkspace/drawing
 import { installIndicatorHelp } from '@/modules/chartWorkspace/indicatorHelp'
 import { localizeChart } from '@/modules/chartWorkspace/localize'
 import { installChartHistory } from '@/modules/chartWorkspace/chartHistory'
+import { installChartStyleMenu } from '@/modules/chartWorkspace/chartStyleMenu'
 
 // Live charts use the same provider and renderer as the main workspace. Offline
 // comparisons supply epoch-ms OHLCV once per calculation, without a second feed.
@@ -123,6 +124,8 @@ onMounted(async () => {
   })
   registerWorkspaceIndicatorDefinitions(); registerMovingAverageDefinitions(); registerWorkspaceDrawingDefaults()
   const cell = workspace.value.active, current = cell.chart
+  const styleMenu = installChartStyleMenu(host.value.querySelector<HTMLButtonElement>('.vela-widget-style'))
+  if (styleMenu) disposers.push(styleMenu.dispose)
   bindWorkspaceRenderer(current, cell.host)
   applyChartAppearance(current, theme.value)
   const drawingsByMarket = new Map<string, ReturnType<typeof current.drawings.toJSON>>()

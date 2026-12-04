@@ -5,6 +5,7 @@ import {randomBytes} from 'node:crypto'
 import {mkdir} from 'node:fs/promises'
 import {readFileSync,existsSync} from 'node:fs'
 import {fileURLToPath} from 'node:url'
+import path from 'node:path'
 import {browserSession} from './helpers/browserSession.mjs'
 import {mountWorkspace} from './helpers/workspaceHarness.mjs'
 
@@ -15,7 +16,9 @@ let session,server
 before(async()=>{
   if(!enabled)return
   await mkdir(root,{recursive:true})
-  server=spawn(project+'/venv/Scripts/python.exe',['-B','-m','test.helpers.personal_sync_server',root],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe']})
+  const python=process.env.OPENTRADING_PYTHON?.trim()||['venv','.venv'].map(name=>path.join(project,name,process.platform==='win32'?'Scripts/python.exe':'bin/python')).find(candidate=>existsSync(candidate))
+  if(!python)throw Error('Set OPENTRADING_PYTHON or create a local Python environment for the sync browser tests')
+  server=spawn(python,['-B','-m','test.helpers.personal_sync_server',root],{cwd:project,windowsHide:true,stdio:['ignore','pipe','pipe']})
   let errors='',output=''
   server.stderr.on('data',value=>{errors+=String(value)})
   const port=await new Promise((resolve,reject)=>{

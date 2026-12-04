@@ -361,8 +361,6 @@ body.cw-floating-document{display:flex;width:100vw;height:100dvh;margin:0;overfl
 .cw-native-tools svg[data-cw-drawing-icon]{width:100%;height:100%}
 .cw-native-tools .vela-topbar-right{margin-left:4px;padding-left:4px;border-left:1px solid var(--ui-border)}
 .cw-native-tools .vela-topbar-right:empty{display:none}
-.cw-chart-style-menu[popover]{position:fixed!important;inset:auto;margin:0;padding:0;border:0;background:transparent;overflow:visible}
-.cw-chart-style-menu::backdrop{pointer-events:none}
 @media(pointer:coarse){.cw-header{height:56px;min-height:56px}.cw-native-tools .vela-widget-topbar button{width:44px;height:44px;min-height:44px;flex-basis:44px}}
 /* Keep Vela cards stable between sections; override its inline shell minimum
    so short windows scroll the fields rather than push the footer out of view. */

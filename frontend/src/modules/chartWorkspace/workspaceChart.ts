@@ -20,6 +20,7 @@ import { createWorkspaceCursor } from './workspaceCursor'
 import { registerWorkspaceIndicatorDefinitions } from './workspaceIndicatorDefinitions'
 import { registerMovingAverageDefinitions } from './movingAverages'
 import { installIndicatorHelp } from './indicatorHelp'
+import { installChartStyleMenu } from './chartStyleMenu'
 import { registerWorkspaceDrawingDefaults } from './drawingDefaults'
 import { workspaceDrawingOptions } from './drawingToolCatalog'
 import { installDrawingSettings } from './drawingSettings'
@@ -489,25 +490,9 @@ export function createWorkspaceChart(deps: {
     // The trigger lives in the scrolling header; its native menu stays in the
     // chart for theme and locale inheritance, but paints above both clip areas.
     const styleTrigger = nativeBar?.querySelector<HTMLButtonElement>('.vela-widget-style')
-    const styleMenu = styleTrigger?.ownerDocument.getElementById(styleTrigger.getAttribute('aria-controls') ?? '')
-    const styleLayer = styleMenu?.parentElement
-    if (styleTrigger && styleMenu && styleLayer) {
-      styleLayer.popover = 'manual'
-      styleLayer.classList.add('cw-chart-style-menu')
-      const project = () => {
-        const open = styleMenu.dataset.state === 'open'
-        if (open && !styleLayer.matches(':popover-open')) styleLayer.showPopover()
-        else if (!open && styleLayer.matches(':popover-open')) styleLayer.hidePopover()
-      }
-      const observer = new MutationObserver(project)
-      observer.observe(styleMenu, { attributes: true, attributeFilter: ['data-state'] })
-      closeStyleMenu = () => { if (styleMenu.dataset.state === 'open') styleTrigger.click() }
-      disposeStyleMenu = () => {
-        closeStyleMenu?.(); observer.disconnect()
-        if (styleLayer.matches(':popover-open')) styleLayer.hidePopover()
-      }
-      project()
-    }
+    const styleMenu = installChartStyleMenu(styleTrigger)
+    closeStyleMenu = styleMenu?.close
+    disposeStyleMenu = styleMenu?.dispose
     const chromeHosts = controlsHost ? [deps.host.value, controlsHost] : [deps.host.value]
     const locales = chromeHosts.map(host => localizeChart(host, () => symbols.value))
     const icons = chromeHosts.map(installDrawingToolbarIcons)

@@ -31,12 +31,19 @@ test('native menus and indicator dialogs escape a short embedded chart without l
       await wait(()=>!document.querySelector('.market-chart-message'));
       const trigger=document.querySelector('.vela-widget-style');trigger.click();await settle();
       const menu=document.getElementById(trigger.getAttribute('aria-controls'));await wait(()=>menu.dataset.state==='open');await settle();
+      await Promise.all(menu.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));
+      const first=menu.querySelector('[role^="menuitem"]'),rect=first.getBoundingClientRect();
+      const firstExposed=first.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2));
       const styles=await auditVisibility(menu);trigger.click();await settle();
-      document.querySelector('.vela-widget-indicators').click();await wait(()=>document.querySelector('.vela-dialog'));await settle();
-      const indicators=await auditVisibility(document.querySelector('.vela-dialog'));app.unmount();
-      return {styles,indicators};
+      document.querySelector('.vela-widget-indicators').click();await wait(()=>document.querySelector('.vela-dialog[data-state="open"]'));await settle();
+      const dialog=document.querySelector('.vela-dialog[data-state="open"]');
+      await Promise.all(dialog.getAnimations({subtree:true}).map(animation=>animation.finished.catch(()=>{})));
+      const indicators=await auditVisibility(dialog);app.unmount();
+      return {styles,indicators,firstExposed};
     `)
     assert.ok(result.styles.checked >= 10, JSON.stringify(result))
+    assert.equal(result.firstExposed, true, JSON.stringify(result))
+    assert.ok(result.indicators.checked > 0, JSON.stringify(result))
     assert.equal(result.styles.blocked.length + result.indicators.blocked.length, 0, JSON.stringify(result))
   } finally { await page.close() }
 })

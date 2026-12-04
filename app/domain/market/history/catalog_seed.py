@@ -11,7 +11,8 @@ from app.domain.market.history.catalog_record import CatalogRecord
 from app.domain.market.history.models import Instrument
 
 
-CATALOG_SEED_VERSION = 3
+CATALOG_SEED_VERSION = 4
+SINA_FUTURES_ROOTS = {"ZC": "C", "ZW": "W", "ZS": "S"}
 
 
 def seed_records() -> Iterable[CatalogRecord]:
@@ -144,7 +145,7 @@ def seed_records() -> Iterable[CatalogRecord]:
                     is_continuous=True,
                 ),
                 {(root, "common_code"), (alias, "chinese_name")},
-                {"yfinance": f"{root}=F", "akshare": root},
+                {"yfinance": f"{root}=F", "akshare": SINA_FUTURES_ROOTS.get(root, root)},
             )
             for code, root, exchange, name, alias in (
                 ("SI1.COMEX", "SI", "COMEX", "COMEX Silver Continuous Contract", "白银期货"),

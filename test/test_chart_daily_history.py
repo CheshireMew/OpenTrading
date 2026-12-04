@@ -53,6 +53,32 @@ def daily_runtime(installed_database_runtime, tmp_path):
     return MarketDataRuntime(installed_database_runtime, settings)
 
 
+@pytest.mark.parametrize("root,sina", [("ZC", "C"), ("ZW", "W"), ("ZS", "S")])
+def test_existing_grain_catalog_migrates_vendor_codes_without_changing_chart_identity(daily_runtime, root, sina):
+    from app.domain.market.history.catalog_seed import CATALOG_SEED_VERSION
+    from app.infra.market_data.providers import provider_symbol
+    from app.infra.persistence.market.history.catalog_repository import CatalogRepository
+    from app.infra.persistence.market.history.projections import MetadataRepository
+
+    database = daily_runtime.database
+    canonical = root + "1.CBOT"
+    instrument = resolve_instrument(database, canonical)[0]
+    CatalogRepository(database).upsert_instrument(
+        instrument, provider_mappings={"yfinance": root + "=F", "akshare": root},
+    )
+    MetadataRepository(database).set("instrument_catalog_seed_version", 3)
+
+    resolved = resolve_instrument(database, canonical)[0]
+
+    assert resolved.canonical_code == canonical
+    assert provider_symbol(database, resolved, "akshare") == sina
+    assert provider_symbol(database, resolved, "yfinance") == root + "=F"
+    assert MetadataRepository(database).get("instrument_catalog_seed_version") == CATALOG_SEED_VERSION
+    chart = next(info for info in daily_chart_symbols() if info.symbol == canonical)
+    assert chart.id == "commodity:cbot:" + canonical
+    assert chart.metadata["provider_symbol"] == root + "=F"
+
+
 @pytest.fixture
 def provider_fetch(monkeypatch):
     calls = []
@@ -69,6 +95,40 @@ def provider_fetch(monkeypatch):
 
     monkeypatch.setattr(YFinanceProvider, "fetch", fetch)
     return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symbol,provider,raw_close,expected", [
+    ("HG1.COMEX", "akshare", 568.25, 5.6825),
+    ("HG1.COMEX", "yfinance", 5.6825, 5.6825),
+    ("ZC1.CBOT", "akshare", 460.0, 460.0),
+])
+async def test_cached_daily_copper_uses_chart_units_and_keeps_source_evidence(symbol, provider, raw_close, expected):
+    info = next(item for item in daily_chart_symbols() if item.symbol == symbol)
+    raw = PriceBar(datetime(2024, 1, 2, tzinfo=timezone.utc), raw_close, raw_close, raw_close,
+                   raw_close, raw_close, 123)
+    snapshot = SimpleNamespace(bars=(raw,), provider=provider, snapshot_hash="source-evidence",
+                               coverage_status="complete", metadata={})
+
+    async def load(*_):
+        return snapshot
+
+    async def close():
+        pass
+
+    market = ChartWorkspaceMarket(None, None, daily_history=SimpleNamespace(snapshot=load, close=close))
+    market.catalog, market.catalog_at = {info.id: info}, time.time()
+    try:
+        for limit in (1, 2):
+            result = await market.bars(info.id, "1d", limit, start=stamp("2024-01-02"), end=stamp("2024-01-03"))
+            assert len(result.bars) == 1
+            bar = result.bars[0]
+            assert [bar.open, bar.high, bar.low, bar.close] == pytest.approx([expected] * 4)
+            assert bar.volume == 123
+            assert result.symbol.metadata["snapshot_hash"] == "source-evidence"
+        assert raw.close == raw_close
+    finally:
+        await market.close()
 
 
 @pytest.mark.asyncio

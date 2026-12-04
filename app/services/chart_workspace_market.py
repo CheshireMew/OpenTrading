@@ -506,8 +506,12 @@ class ChartWorkspaceMarket:
             if self.daily_history is None:
                 raise ValueError("日线行情服务尚未就绪")
             snapshot = await self.daily_history.snapshot(info.symbol, start_day, end_day)
+            # Sina quotes COMEX copper in cents/lb; the chart's contract and
+            # Yahoo intraday feed use dollars/lb. Project cached evidence too.
+            price_scale = 0.01 if snapshot.provider == "akshare" and info.symbol == "HG1.COMEX" else 1.0
             rows = [
-                [int(bar.observed_at.timestamp() * 1000), bar.open, bar.high, bar.low, bar.close, bar.volume or 0.0]
+                [int(bar.observed_at.timestamp() * 1000), bar.open * price_scale, bar.high * price_scale,
+                 bar.low * price_scale, bar.close * price_scale, bar.volume or 0.0]
                 for bar in snapshot.bars
             ]
             source = snapshot.provider
@@ -517,6 +521,8 @@ class ChartWorkspaceMarket:
                     "metadata": {
                         **info.metadata,
                         "source": source,
+                        "source_price_scale": price_scale,
+                        "source_price_unit": "US¢/lb" if price_scale != 1 else info.metadata.get("quote_unit", info.currency),
                         "snapshot_hash": snapshot.snapshot_hash,
                         "history_status": snapshot.coverage_status,
                         "source_warnings": list(snapshot.metadata.get("provider_warnings", ())),

@@ -2,6 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import ts from 'typescript'
+import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
+import * as tickData from '../src/modules/chartWorkspace/tickData.mjs'
 
 const sharedModules = new Map()
 function load(name, modules = {}) {
@@ -10,7 +12,7 @@ function load(name, modules = {}) {
   const code = ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText
-  new Function('require', 'exports', code)(id => ['./marketSeriesCache', './marketObservation', './quoteFreshness'].includes(id) ? load(id.slice(2)) : modules[id], exports)
+  new Function('require', 'exports', code)(id => id === './intervals.mjs' ? intervals : id === './tickData.mjs' ? tickData : ['./marketSeriesCache', './marketObservation', './quoteFreshness', './tickSeries'].includes(id) ? load(id.slice(2)) : modules[id], exports)
   if (name === 'marketObservation') sharedModules.set(name, exports)
   return exports
 }

@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import type { ResearchEventResponse } from './contracts'
+import { backgroundPushOwnsNotification,backgroundPushOwnsTechnicalNotification } from './webPush'
 
 export const alertNotices = ref<ResearchEventResponse[]>([])
 export const alertDeliveryStatus = ref('')
@@ -67,7 +68,9 @@ export async function deliverAlertEvent(event: ResearchEventResponse) {
   if (channels.includes('in_app')) showAlertNotice(event)
   const sounded = channels.includes('sound') && await playAlertSound()
   if (channels.includes('sound') && !sounded) alertDeliveryStatus.value = 'alertSoundBlocked'
-  if (channels.includes('windows') && 'Notification' in window && Notification.permission === 'granted') {
+  const priceRule = event.payload?.metric!=='chart_technical'&&(event.payload?.chartSymbolId || (event.payload?.configuration as Record<string, unknown> | undefined)?.chartSymbolId)
+  const technicalPush=event.payload?.metric==='chart_technical'&&backgroundPushOwnsTechnicalNotification(event.entityId??'',Number(event.payload.ruleVersion))
+  if (channels.includes('windows') && !(technicalPush||priceRule && backgroundPushOwnsNotification()) && 'Notification' in window && Notification.permission === 'granted') {
     try {
       const notification = new Notification(event.title, { body: event.body || event.symbol || '', tag: event.id,
         silent: !channels.includes('sound') || sounded })

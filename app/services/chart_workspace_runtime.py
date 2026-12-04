@@ -8,6 +8,10 @@ from app.services.chart_onchain_market import ChartOnchainMarket
 from app.services.chart_daily_history import ChartDailyHistory
 from app.services.chart_workspace_runs import ChartPineRuns
 from app.services.chart_pattern_search import ChartPatternSearch
+from app.services.web_push_runtime import WebPushRuntime
+from app.services.chart_technical_alerts import ChartTechnicalAlerts
+from app.infra.persistence.personal_sync_repository import PersonalSyncRepository
+from config import settings
 
 
 class ChartWorkspaceRuntime:
@@ -26,7 +30,12 @@ class ChartWorkspaceRuntime:
                 daily_history=ChartDailyHistory(market_data) if market_data is not None else None,
                 onchain=ChartOnchainMarket(cache_service=getattr(client, "cache_service", None)))
             self.runs.market = self.market
+            self.technical = ChartTechnicalAlerts(self.market,slots=self.runs.slots)
             self.patterns = ChartPatternSearch(self.market)
+            self.sync=PersonalSyncRepository(self.store.root/'sync',max_vault_bytes=settings.PERSONAL_SYNC_MAX_VAULT_BYTES,
+                max_total_bytes=settings.PERSONAL_SYNC_MAX_TOTAL_BYTES,max_vaults=settings.PERSONAL_SYNC_MAX_VAULTS)
+            self.push = WebPushRuntime(self.store.root / 'push', self.market,
+                subject=settings.WEB_PUSH_SUBJECT or 'https://' + settings.PUBLIC_HOST,max_symbols=settings.WEB_PUSH_MAX_SYMBOLS,technical=self.technical)
             self.closed = False
         except BaseException:
             self._ownership.__exit__(None, None, None)
@@ -37,6 +46,8 @@ class ChartWorkspaceRuntime:
             return
         self.closed = True
         try:
+            await self.push.close()
+            await self.technical.close()
             await self.patterns.close()
             await self.runs.close()
         finally:

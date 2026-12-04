@@ -23,17 +23,21 @@
       <div v-else class="paper-content" :class="{'paper-has-detail':!!selected}">
         <div class="paper-list">
           <div class="paper-table-scroll"><table><thead><tr><th>{{ cw('selectSymbol') }}</th><th>{{ cw('paperMode') }}</th><th>{{ cw('paperState') }}</th><th>{{ cw('replaySide') }}</th><th>{{ cw('paperOpenedAt') }}</th><th>{{ cw('replayEntry') }}</th><th>{{ cw('replayQuantity') }}</th><th>{{ cw('replayRealized') }}</th><th>{{ cw('paperNote') }}</th></tr></thead>
-            <tbody><tr v-for="row in pageRows" :key="row.id" :class="{selected:row.id===selectedId}"><td><button type="button" :aria-expanded="selectedId===row.id" :title="cw('paperViewDetails')" @click="selectedId=selectedId===row.id?'':row.id">{{ symbolName(row.symbol) }} <small>{{ workspaceMarketLabel(row.symbol.id) }}</small></button></td><td>{{ cw(row.mode==='paper'?'paperTrading':'replay') }}</td><td>{{ cw('paperState_'+row.state) }}</td><td :class="row.placed.side===1?'paper-profit':'paper-loss'">{{ cw(row.placed.side===1?'replayBuy':'replaySell') }}</td><td>{{ formatDateTime(entryTime(row)) }}</td><td>{{ formatNumber(entryPrice(row),8) }}</td><td>{{ formatQuantity(row.placed.quantity) }}</td><td :class="profitClass(recordProfit(row))">{{ formatNumber(recordProfit(row)) }} {{ unitLabel(paperUnit(row)) }}</td><td class="paper-note-preview" :title="row.note">{{ row.note || '—' }}</td></tr></tbody>
+            <tbody><tr v-for="row in pageRows" :key="row.id" :class="{selected:row.id===selectedId}"><td><button type="button" :aria-expanded="selectedId===row.id" :title="cw('paperViewDetails')" @click="selectedId=selectedId===row.id?'':row.id">{{ symbolName(row.symbol) }} <small>{{ workspaceMarketLabel(row.symbol.id) }}</small></button></td><td>{{ cw(row.mode==='paper'?'paperTrading':'replay') }}</td><td>{{ cw('paperState_'+row.state) }}</td><td :class="row.placed.side===1?'paper-profit':'paper-loss'">{{ cw(row.placed.side===1?'replayBuy':'replaySell') }}</td><td>{{ formatDateTime(entryTime(row)) }}</td><td>{{ formatNumber(entryPrice(row),8) }}</td><td>{{ formatQuantity(recordQuantity(row)) }}</td><td :class="profitClass(recordProfit(row))">{{ formatNumber(recordProfit(row)) }} {{ unitLabel(paperUnit(row)) }}</td><td class="paper-note-preview" :title="row.note">{{ row.note || '—' }}</td></tr></tbody>
           </table></div>
           <footer class="paper-pagination"><button type="button" :disabled="page===0" @click="page--">{{ cw('previous') }}</button><span>{{ filtered.length ? page*pageSize+1 : 0 }}–{{ Math.min((page+1)*pageSize,filtered.length) }} / {{ filtered.length }}</span><button type="button" :disabled="(page+1)*pageSize>=filtered.length" @click="page++">{{ cw('next') }}</button></footer>
         </div>
         <aside v-if="selected" class="paper-detail" :aria-label="cw('paperViewDetails')">
           <header><strong>{{ symbolName(selected.symbol) }} · {{ cw('paperState_'+selected.state) }}</strong><button type="button" :aria-label="cw('close')" @click="selectedId=''">×</button></header>
-          <dl><dt>{{ cw('paperOrderType') }}</dt><dd>{{ cw(selected.placed.kind==='market'?'paperMarketOrder':'paperLimitOrder') }} · {{ selected.timeframe }}</dd><dt>{{ cw('paperPlacedAt') }}</dt><dd>{{ formatDateTime(selected.placed.createdAt) }}</dd><template v-if="selected.state==='closed'"><dt>{{ cw('replayTime') }}</dt><dd>{{ formatDateTime(selected.fills[selected.fills.length-1]?.exitedAt) }}</dd></template><template v-if="selected.position"><dt>{{ cw('paperRemaining') }}</dt><dd>{{ formatQuantity(selected.position.quantity) }}</dd></template></dl>
+          <dl><dt>{{ cw('paperOrderType') }}</dt><dd>{{ cw(selected.placed.kind==='market'?'paperMarketOrder':selected.placed.kind==='stop'?'paperStopOrder':'paperLimitOrder') }} · {{ selected.timeframe }}</dd><dt>{{ cw('paperPlacedAt') }}</dt><dd>{{ formatDateTime(selected.placed.createdAt) }}</dd><template v-if="selected.state==='closed'"><dt>{{ cw('replayTime') }}</dt><dd>{{ formatDateTime(selected.fills[selected.fills.length-1]?.exitedAt) }}</dd></template><template v-if="selected.position"><dt>{{ cw('paperRemaining') }}</dt><dd>{{ formatQuantity(selected.position.quantity) }}</dd></template></dl>
 
           <label class="paper-note-label">{{ cw('paperNote') }}<textarea v-model="drafts[selected.id]" rows="4" :placeholder="cw('paperNotePlaceholder')" /></label>
           <button type="button" :disabled="busy || drafts[selected.id]===selected.note" @click="saveNote">{{ cw('save') }}</button>
-          <div v-if="selected.fills.length" class="paper-fills"><h3>{{ cw('paperFills') }}</h3><article v-for="(fill,index) in selected.fills" :key="index"><div>{{ formatDateTime(fill.exitedAt) }} · {{ cw(fill.reason==='tp'?'replayTP':fill.reason==='sl'?'replaySL':'replayClose') }}</div><div>{{ formatQuantity(fill.quantity) }} × {{ formatNumber(fill.exit,8) }} <strong :class="profitClass(fill.profit)">{{ formatNumber(fill.profit) }} {{ unitLabel(paperUnit(selected)) }}</strong></div></article></div>
+          <dl><dt>{{ cw('paperFeesPaid') }}</dt><dd>{{ formatNumber(recordEntries(selected).reduce((sum,entry)=>sum+(entry.fee??0),0)+selected.fills.reduce((sum,fill)=>sum+(fill.exitFee??0),0),8) }} {{ unitLabel(paperUnit(selected)) }}</dd><dt>{{ cw('paperFundingPaid') }}</dt><dd>{{ formatNumber((selected.funding??[]).reduce((sum,row)=>sum+row.payment,0),8) }} {{ unitLabel(paperUnit(selected)) }}</dd></dl>
+          <dl v-if="priceCosts.spread||priceCosts.slippage||priceCosts.impact"><dt>{{ cw('paperSpreadCost') }}</dt><dd>{{ formatNumber(priceCosts.spread,8) }} {{ unitLabel(paperUnit(selected)) }}</dd><dt>{{ cw('paperSlippageCost') }}</dt><dd>{{ formatNumber(priceCosts.slippage,8) }} {{ unitLabel(paperUnit(selected)) }}</dd><dt>{{ cw('paperImpactCost') }}</dt><dd>{{ formatNumber(priceCosts.impact,8) }} {{ unitLabel(paperUnit(selected)) }}</dd></dl>
+          <div v-if="selected.funding?.length" class="paper-fills"><h3>{{ cw('paperEvent_funding') }}</h3><article v-for="payment in selected.funding" :key="payment.id"><div>{{ formatDateTime(payment.time) }} · {{ formatNumber(payment.rate*100,6) }}%</div><div>{{ formatQuantity(payment.quantity) }} × {{ formatNumber(payment.markPrice,8) }} <strong>{{ formatNumber(payment.payment,8) }} {{ unitLabel(paperUnit(selected)) }}</strong></div></article></div>
+          <div v-if="recordEntries(selected).length" class="paper-fills"><h3>{{ cw('paperEntryFills') }}</h3><article v-for="entry in recordEntries(selected)" :key="entry.fillId??entry.orderId"><div>{{ formatDateTime(entry.time) }} · {{ cw(entry.kind==='market'?'paperMarketOrder':entry.kind==='stop'?'paperStopOrder':'paperLimitOrder') }}</div><div>{{ formatQuantity(entry.quantity) }} × {{ formatNumber(entry.price,8) }}<small v-if="entry.execution"> · {{ cw(entry.execution.book?'paperBookReferencePrice':'paperReferencePrice') }} {{ formatNumber(entry.execution.referencePrice,8) }}</small></div><BookFillDetails :book="entry.execution?.book" /></article></div>
+          <div v-if="selected.fills.length" class="paper-fills"><h3>{{ cw('paperFills') }}</h3><article v-for="(fill,index) in selected.fills" :key="index"><div>{{ formatDateTime(fill.exitedAt) }} · {{ cw(fill.reason==='tp'?'replayTP':fill.reason==='sl'?'replaySL':fill.reason==='liquidation'?'paperLiquidation':'replayClose') }}</div><div>{{ formatQuantity(fill.quantity) }} × {{ formatNumber(fill.exit,8) }}<small v-if="fill.exitExecution"> · {{ cw(fill.exitExecution.book?'paperBookReferencePrice':'paperReferencePrice') }} {{ formatNumber(fill.exitExecution.referencePrice,8) }}</small> <strong :class="profitClass(fill.profit)">{{ formatNumber(fill.profit) }} {{ unitLabel(paperUnit(selected)) }}</strong></div><BookFillDetails :book="fill.exitExecution?.book" /></article></div>
           <details class="paper-events"><summary>{{ cw('paperEvents') }} · {{ selected.events.length }}</summary><article v-for="(event,index) in selected.events" :key="index"><div><time>{{ formatDateTime(event.time) }}</time> · {{ cw('paperEvent_'+event.type) }}</div><div v-if="event.order">{{ formatNumber(event.order.price,8) }} × {{ formatQuantity(event.order.quantity) }}<span v-for="exit in event.order.exits" :key="exit.target"> · {{ cw(exit.kind==='tp'?'replayTP':'replaySL') }} {{ formatNumber(exit.price,8) }}{{ exit.quantity ? ' × '+formatQuantity(exit.quantity) : '' }}</span></div></article></details>
         </aside>
       </div>
@@ -43,9 +47,10 @@
 
 <script setup lang="ts">
 import AppFeedback from '@/components/AppFeedback.vue'
+import BookFillDetails from './BookFillDetails.vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import type { PaperJournal } from '@/modules/chartWorkspace/paperJournal'
-import { paperJournalExport, paperSummary, paperUnit, recordProfit, type PaperRecord, type PaperState } from '@/modules/chartWorkspace/paperJournalModel'
+import { paperJournalExport, paperSummary, paperUnit, recordProfit, recordEntries, recordQuantity,recordPriceCosts, type PaperRecord, type PaperState } from '@/modules/chartWorkspace/paperJournalModel'
 import { cw, formatNumber, messageText, symbolName, workspaceMarketLabel } from '@/modules/chartWorkspace/locale'
 import { replayDateTime } from '@/modules/chartWorkspace/replayModel'
 import { formatQuantity } from '@/modules/chartWorkspace/replayQuantity'
@@ -57,10 +62,14 @@ const mode = ref(''), symbol = ref(''), state = ref(''), from = ref(''), to = re
 const busy = ref(false), error = ref(''), status = ref(''), imported = ref(false), selectedId = ref('')
 const fileInput = ref<HTMLInputElement>(), reviewArea = ref<HTMLTextAreaElement>(), reviewText = ref('')
 const drafts = reactive<Record<string,string>>({})
-const states: PaperState[] = ['pending', 'open', 'closed', 'cancelled', 'interrupted']
+const states: PaperState[] = ['pending', 'open', 'closed', 'cancelled', 'interrupted', 'rejected']
 const symbols = computed(() => [...new Map(journal.records.value.map(row => [row.symbol.id, row.symbol])).values()])
 const entryTime = (row: PaperRecord) => row.fills[0]?.enteredAt ?? row.position?.enteredAt ?? row.placed.createdAt
-const entryPrice = (row: PaperRecord) => row.fills[0]?.entry ?? row.position?.price ?? row.pending?.price ?? row.placed.price
+function entryPrice(row: PaperRecord) {
+  if (row.position) return row.position.price
+  const entries = recordEntries(row), quantity = entries.reduce((sum, entry) => sum + entry.quantity, 0)
+  return quantity ? entries.reduce((sum, entry) => sum + entry.price * entry.quantity, 0) / quantity : row.pending?.price ?? row.placed.price
+}
 const filtered = computed(() => {
   const start = from.value ? replayDateTime(from.value+'T00:00',timezone.value) : -Infinity
   const end = to.value ? replayDateTime(to.value+'T23:59',timezone.value)+60_000 : Infinity
@@ -70,6 +79,7 @@ const filtered = computed(() => {
 const pageRows = computed(() => filtered.value.slice(page.value*pageSize,(page.value+1)*pageSize))
 const summary = computed(() => paperSummary(filtered.value))
 const selected = computed(() => filtered.value.find(row => row.id===selectedId.value))
+const priceCosts=computed(()=>selected.value?recordPriceCosts(selected.value):{spread:0,slippage:0,impact:0})
 const profitClass = (value: number) => value>0?'paper-profit':value<0?'paper-loss':''
 const unitLabel = (unit: string) => unit.startsWith('points:') ? (symbols.value.find(info => info.id===unit.slice(7))?.name ?? '')+' '+cw('points') : unit
 const reload = () => window.location.reload()

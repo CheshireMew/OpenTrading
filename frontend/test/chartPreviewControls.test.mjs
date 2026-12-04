@@ -69,7 +69,7 @@ test('native market previews share live feeds, keep interactive tools and releas
       const lineCount=chart.inspect().totals.series;chart.drawings.add('hline',{price:105});await settle();
       return {updated,lineCount,widths,compact,parentOpen,keyboard,drawings:chart.drawings.toJSON().drawings?.length??chart.drawings.toJSON().length,extra:requests.length-calls,same:preview().chart===chart,errors};
     `)
-    assert.equal(live.updated,111);assert.deepEqual(live.widths,[0.5,4]);assert.equal(live.compact,true);assert.equal(live.parentOpen,true);assert.equal(live.keyboard,true);assert.ok(live.lineCount>=1);assert.equal(live.extra,0);assert.equal(live.same,true);assert.deepEqual(live.errors,[])
+    assert.equal(live.updated,111);assert.deepEqual(live.widths,[1,4]);assert.equal(live.compact,true);assert.equal(live.parentOpen,true);assert.equal(live.keyboard,true);assert.ok(live.lineCount>=1);assert.equal(live.extra,0);assert.equal(live.same,true);assert.deepEqual(live.errors,[])
     if(process.env.OPENTRADING_PREVIEW_SCREENSHOT) await writeFile(process.env.OPENTRADING_PREVIEW_SCREENSHOT,await page.screenshot())
     const periods=await page.evaluate(`
       chart.renderer.set('autoScale',false);await settle();const frozen=renderer.priceScaleRange();

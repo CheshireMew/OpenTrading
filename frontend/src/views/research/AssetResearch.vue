@@ -8,7 +8,7 @@
       <AppFeedback :message="error" />
       <div v-if="loading && !asset" class="app-panel p-10 text-center app-muted">{{ t('assetResearch.loading') }}</div>
       <template v-else-if="asset">
-        <section class="grid gap-3 sm:grid-cols-2 xl:grid-cols-6">
+        <section class="grid grid-cols-2 gap-3 xl:grid-cols-6">
           <article class="app-panel p-5"><p class="text-xs app-muted">{{ t('assetResearch.currentPrice') }}</p><p class="mt-2 text-2xl font-semibold">{{ number(asset.currentPrice) }}</p></article>
           <article v-for="indicator in indicatorCards" :key="indicator.label" class="app-panel p-5"><p class="text-xs app-muted">{{ indicator.label }}</p><p class="mt-2 text-xl font-semibold">{{ indicator.value }}</p></article>
           <article class="app-panel p-5"><p class="text-xs app-muted">{{ t('assetResearch.trackedIn') }}</p><p class="mt-2 text-xl font-semibold">{{ asset.watchItems?.length || 0 }}</p></article>

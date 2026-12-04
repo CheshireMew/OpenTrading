@@ -59,7 +59,8 @@ test('VIX has localized identity, a consistent icon, points and all nine periods
     const image=host.querySelector('.vela-sl-logo img') ?? host.querySelector('img[src="/brand-icons/vix.svg"]');
     const icon=symbolIconUrl(info);
     const chartIcon=[...host.querySelectorAll('img')].some(image=>image.getAttribute('src')===icon);
-    const controller={watchlists:ref([{id:'one',name:'我的自选'}]),watchlist:ref({id:'one',name:'我的自选'}),watchlistId:ref('one'),
+    const {watchlistSettings}=await import('/src/modules/chartWorkspace/watchlistModel.ts');
+    const controller={settings:ref(watchlistSettings()),watchlists:ref([{id:'one',name:'我的自选'}]),watchlist:ref({id:'one',name:'我的自选'}),watchlistId:ref('one'),
       watchSymbols:ref([info.id]),pendingWatch:ref([]),quotes:ref({[info.id]:(await chartApi.quotes())[0]}),dragIndex:ref(-1),managing:ref(false)};
     const aside=document.createElement('div');document.body.append(aside);
     const app=createApp({render:()=>h(Watchlist,{controller,symbols:[info],activeSymbolId:info.id,visible:true,compact:false,width:380,embedded:true})});app.use(i18n);app.mount(aside);
@@ -107,7 +108,7 @@ test('VIX has localized identity, a consistent icon, points and all nine periods
     }
     await nextTick();
     return {header:document.querySelector('.cw-symbol')?.textContent,
-      tradingUnit:document.querySelector('.cw-replay-quick')?.textContent,
+      tradingUnit:document.querySelector('.cw-ticket-quick')?.textContent,
       footer:document.querySelector('.cw-feed')?.parentElement.textContent};
   `)
   assert.match(preview.header,/恐慌指数/)

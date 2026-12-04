@@ -8,6 +8,7 @@ from typing import Any, Callable
 
 from config.market_data import MarketDataConfig
 from app.infra.market_data.http import HttpTransport
+from app.infra.executor import check_external_cancellation
 from app.infra.persistence.market.history.snapshots import RawSnapshotStore
 from app.domain.market.history.coverage import coverage_report
 from app.contracts.market_data import empty_coverage
@@ -106,6 +107,7 @@ class PriceAcquirer:
 
         candidates: list[tuple[PriceSnapshot, dict[str, Any], list[dict[str, Any]]]] = []
         for name in provider_order(instrument, explicit_provider):
+            check_external_cancellation()
             try:
                 mapped_symbol = provider_symbol(self._database, instrument, name)
                 LOGGER.info(
@@ -121,6 +123,7 @@ class PriceAcquirer:
                     transport=self.transport,
                 )
                 fetched = adapter.fetch(instrument, mapped_symbol, start, end)
+                check_external_cancellation()
                 raw = RawSnapshotStore(self._database, self.config).save(
                     name,
                     f"prices-{instrument.canonical_code}-1d",
@@ -187,6 +190,7 @@ class PriceAcquirer:
             snapshot,
             metadata={**snapshot.metadata, "source_attempts": list(attempts)},
         )
+        check_external_cancellation()
         self._prices.save_price_snapshot(snapshot, coverage_issues=issues)
         warnings.extend(coverage.get("method_notes", []))
         return snapshot, coverage, attempts, list(dict.fromkeys(warnings))

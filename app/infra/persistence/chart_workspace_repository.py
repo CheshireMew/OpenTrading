@@ -27,6 +27,9 @@ class ChartWorkspaceStore:
                 CREATE TABLE IF NOT EXISTS revisions (
                     kind TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
                     payload TEXT NOT NULL, PRIMARY KEY(kind,id,version));
+                CREATE INDEX IF NOT EXISTS workspace_run_created ON documents
+                    (CAST(json_extract(data,'$.created_at') AS INTEGER) DESC, id)
+                    WHERE kind='runs' AND archived=0;
             """)
 
     @contextmanager
@@ -49,6 +52,33 @@ class ChartWorkspaceStore:
         with self.connect() as db:
             return [self.document(r) for r in db.execute(
                 "SELECT * FROM documents WHERE kind=? AND archived=0 ORDER BY updated_at DESC,id", (kind,))]
+
+    def run_page(self, *, query='', status=None, symbol=None, offset=0, limit=20):
+        clauses, values = ["kind='runs'", 'archived=0'], []
+        if query:
+            escaped = query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+            clauses.append("(name LIKE ? ESCAPE '\\' OR json_extract(data,'$.request.symbol') LIKE ? ESCAPE '\\')")
+            values.extend(['%' + escaped + '%'] * 2)
+        if status:
+            clauses.append("json_extract(data,'$.status')=?")
+            values.append(status)
+        if symbol:
+            clauses.append("json_extract(data,'$.request.symbol')=?")
+            values.append(symbol)
+        where = ' AND '.join(clauses)
+        with self.connect() as db:
+            db.execute('BEGIN')
+            total = db.execute('SELECT COUNT(*) FROM documents WHERE ' + where, values).fetchone()[0]
+            rows = db.execute('SELECT * FROM documents WHERE ' + where +
+                " ORDER BY CAST(json_extract(data,'$.created_at') AS INTEGER) DESC,id LIMIT ? OFFSET ?", [*values, limit, offset]).fetchall()
+            return [self.document(row) for row in rows], total
+
+    def remove_runs(self, keys):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            for key in keys:
+                db.execute("DELETE FROM revisions WHERE kind='runs' AND id=?", (key,))
+                db.execute("DELETE FROM documents WHERE kind='runs' AND id=?", (key,))
 
     def get(self, kind: str, key: str, version: int | None = None) -> WorkspaceDocument:
         with self.connect() as db:

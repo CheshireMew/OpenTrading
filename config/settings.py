@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -40,6 +40,9 @@ class AppSettings(BaseSettings):
     DATABASE_CONNECT_TIMEOUT: int = 3
     TIINGO_API_TOKEN: str = ""
     FRED_API_KEY: str = ""
+    SEC_USER_AGENT: str = ""
+    PINE_SEEDS_REPOSITORIES: dict[str,str] = Field(default_factory=dict)
+    PINE_SEEDS_GITHUB_TOKEN: str = ""
     MARKET_DATA_MAX_MANAGED_BYTES: int = Field(
         default=50 * 1024**3, gt=0,
         validation_alias=AliasChoices("MARKET_DATA_MAX_MANAGED_BYTES", "SIGNAL_LAB_MAX_MANAGED_BYTES"),
@@ -152,6 +155,8 @@ class AppSettings(BaseSettings):
     BINANCE_BREAKOUT_MAX_CONCURRENCY: int = 8
     BINANCE_CONTRACT_OI_CANDIDATE_LIMIT: int = 30
     INDEX_HISTORY_REQUEST_TIMEOUT: int = 15
+    MARKET_SDK_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=120)
+    MARKET_REQUEST_TIMEOUT_SECONDS: float = Field(default=90.0, gt=0, le=120)
 
     CURRENCY_RATES_URL: str = "https://open.er-api.com/v6/latest/USD"
     CURRENCY_RATES_TIMEOUT: float = 5.0
@@ -188,6 +193,18 @@ class AppSettings(BaseSettings):
     PINE_RUN_QUEUE_LIMIT: int = Field(default=8, ge=0, le=100)
     PINE_RUN_TIMEOUT_SECONDS: float = Field(default=300, gt=0, le=3600)
     PINE_RUN_QUEUE_TIMEOUT_SECONDS: float = Field(default=600, gt=0, le=7200)
+    WEB_PUSH_SUBJECT: str = ''
+    WEB_PUSH_MAX_SYMBOLS: int = Field(default=128, ge=1, le=1000)
+    PERSONAL_SYNC_MAX_VAULT_BYTES:int=Field(default=256*1024*1024,ge=1024*1024)
+    PERSONAL_SYNC_MAX_TOTAL_BYTES:int=Field(default=2*1024**3,ge=1024*1024)
+    PERSONAL_SYNC_MAX_VAULTS:int=Field(default=128,ge=1)
+    ALERT_SMTP_HOST:str=''
+    ALERT_SMTP_PORT:int=Field(default=587,ge=1,le=65535)
+    ALERT_SMTP_MODE:Literal['starttls','ssl','plain']='starttls'
+    ALERT_SMTP_USERNAME:str=Field(default='',exclude=True,repr=False)
+    ALERT_SMTP_PASSWORD:str=Field(default='',exclude=True,repr=False)
+    ALERT_SMTP_FROM:str=''
+    ALERT_EMAIL_VERIFICATION_LIMIT:int=Field(default=20,ge=1,le=1000)
 
     @model_validator(mode="after")
     def derive_runtime_paths(self):
@@ -207,7 +224,7 @@ class AppSettings(BaseSettings):
     BLOCKING_BACKGROUND_MAX_WORKERS: int = 4
     BLOCKING_TOOL_MAX_WORKERS: int = 4
 
-    @field_validator("TIINGO_API_TOKEN", "FRED_API_KEY", mode="before")
+    @field_validator("TIINGO_API_TOKEN", "FRED_API_KEY", "PINE_SEEDS_GITHUB_TOKEN", mode="before")
     @classmethod
     def strip_market_data_credentials(cls, value: Any) -> str:
         return str(value or "").strip()

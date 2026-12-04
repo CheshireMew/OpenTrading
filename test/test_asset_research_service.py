@@ -96,6 +96,11 @@ class _MarketQuery:
     async def get_realtime(self, **_kwargs):
         return SimpleNamespace(current_price=100, indicators=None, kline_data=[], status="fresh")
 
+    async def get_full_history(self, **kwargs):
+        from app.contracts.dto.market_history import MarketHistoryResponse
+        realtime = await self.get_realtime()
+        return MarketHistoryResponse(symbol=kwargs['symbol'], timeframe=kwargs['timeframe'], items=realtime.kline_data)
+
 
 class _Snapshot:
     async def get_market_page_snapshot_data(self):
@@ -125,6 +130,36 @@ class _PairCompare:
 
 
 @pytest.mark.asyncio
+async def test_requested_research_history_is_segmented_without_truncating_days(monkeypatch):
+    from datetime import date, datetime, timedelta, timezone
+    from app.contracts.dto.market_history import MarketHistoryResponse, OhlcvPointResponse, build_market_history_coverage
+    from config import settings
+    monkeypatch.setattr(settings, 'FULL_HISTORY_MAX_POINTS', 100)
+    calls = []
+    class Query:
+        async def get_full_history(self, **query):
+            calls.append(query)
+            first = date.fromisoformat(query['start_date'])
+            last = date.fromisoformat(query['end_date'])
+            assert (last - first).days <= 2  # Each hourly acquisition remains below 100 points.
+            point = OhlcvPointResponse(timestamp=int(datetime.fromisoformat(query['start_date']).replace(tzinfo=timezone.utc).timestamp()*1000),
+                open=100, high=101, low=99, close=100, volume=1)
+            return MarketHistoryResponse(symbol=query['symbol'], timeframe=query['timeframe'], items=[point],
+                coverage=build_market_history_coverage([(point.timestamp, point.timestamp+3600000)]) if len(calls)==2 else build_market_history_coverage())
+    service = AssetResearchService(research_repository=object(), signal_repository=object(), market_query_service=Query(),
+        index_data_service=object(), binance_market_service=object(), binance_web3_heat_rank_service=object(),
+        binance_web3_token_service=object(), pair_compare_service=object())
+    for days in [30, 365]:
+        calls.clear()
+        history = await service._load_crypto_history('ETH/USDT', '1h', days)
+        assert date.fromisoformat(calls[0]['start_date']) == datetime.now(timezone.utc).date() - timedelta(days=days)
+        assert date.fromisoformat(calls[-1]['end_date']) == datetime.now(timezone.utc).date()
+        assert len(history.items) == len(calls) and len(calls)>1
+        assert all(date.fromisoformat(right['start_date'])-date.fromisoformat(left['end_date']) == timedelta(days=1) for left,right in zip(calls,calls[1:]))
+        assert not history.coverage.complete and len(history.coverage.missing_ranges)==1
+
+
+@pytest.mark.asyncio
 async def test_unified_crypto_asset_exposes_breakout_and_benchmark_statistics():
     service = AssetResearchService(
         research_repository=_Research(),
@@ -149,7 +184,7 @@ async def test_unified_crypto_asset_exposes_breakout_and_benchmark_statistics():
 async def test_asset_research_preserves_history_but_does_not_present_invalid_live_values(status):
     from app.contracts.dto.market_history import IndicatorSummaryResponse, OhlcvPointResponse, RealtimeResponse
 
-    class Query:
+    class Query(_MarketQuery):
         async def get_realtime(self, **_kwargs):
             return RealtimeResponse(symbol="ETH/USDT", timestamp="2026-01-01T00:00:00Z", current_price=100,
                 status=status, source="incomplete_history" if status == "unavailable" else "fixture",

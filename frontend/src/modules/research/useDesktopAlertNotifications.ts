@@ -11,15 +11,19 @@ import { PUBLIC_SITE } from '@/app/publicSite'
 import { evaluateBrowserAlerts } from './browserResearch'
 import { browserNotificationStore } from '@/modules/personal/browserStore'
 import { createBrowserPriceAlerts } from './browserPriceAlerts'
+import { startWebPush } from './webPush'
+import {evaluateBrowserTechnicalAlerts} from './browserTechnicalAlerts'
 
 const POLL_INTERVAL_MS = 3_000
 
 export const useDesktopAlertNotifications = () => {
   let timer: number | undefined
+  let technicalTimer:number|undefined
   let running = false
   let deliveryRequested = false
   let disposed = false
   let prices: ReturnType<typeof createBrowserPriceAlerts> | undefined
+  let stopPush: (() => void) | undefined
   const controller = new AbortController()
   const memoryDelivered = new Set<string>(), pendingReceipts = new Set<string>()
   let memoryCursor: string | null = null, migrated = false, pendingState = false
@@ -96,6 +100,7 @@ export const useDesktopAlertNotifications = () => {
       if (result.triggeredCount) void poll()
     }).catch(() => {})
   }
+  const checkTechnical=()=>{if(PUBLIC_SITE)void evaluateBrowserTechnicalAlerts(controller.signal,()=>void poll()).catch(()=>{})}
 
   const unlockAudio = () => {
     if (prices?.soundEnabled() || alertDeliveryStatus.value === 'alertSoundBlocked') void prepareAlertAudio().then(ready => {
@@ -104,12 +109,14 @@ export const useDesktopAlertNotifications = () => {
   }
 
   const pollWhenVisible = () => {
-    if (document.visibilityState === 'visible') check()
+    if (document.visibilityState === 'visible') {check();checkTechnical()}
   }
 
   onMounted(() => {
+    stopPush = startWebPush(() => void poll())
     if (PUBLIC_SITE) prices = createBrowserPriceAlerts(() => void poll())
     check()
+    if(PUBLIC_SITE){checkTechnical();technicalTimer=window.setInterval(checkTechnical,1000)}
     timer = window.setInterval(check, POLL_INTERVAL_MS)
     window.addEventListener('pointerdown', unlockAudio, true)
     window.addEventListener('keydown', unlockAudio, true)
@@ -121,8 +128,10 @@ export const useDesktopAlertNotifications = () => {
   onBeforeUnmount(() => {
     disposed = true
     prices?.dispose()
+    stopPush?.()
     controller.abort()
     if (timer !== undefined) window.clearInterval(timer)
+    if(technicalTimer!==undefined)window.clearInterval(technicalTimer)
     window.removeEventListener('focus', pollWhenVisible)
     document.removeEventListener('visibilitychange', pollWhenVisible)
     window.removeEventListener('opentrading:notification-permission', pollWhenVisible)

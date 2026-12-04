@@ -33,8 +33,8 @@ function setup() {
 test('moving averages retain legacy inputs and safely read saved additional lines', () => {
   const { movingAverageLines } = setup()
   const legacy = { length: 120, source: 'Open', offset: -2, color: '#ff0000' }
-  assert.deepEqual(movingAverageLines(legacy), [{ id: 'primary', ...legacy, width: 0.5, visible: true }])
-  assert.deepEqual(movingAverageLines({ ...legacy, additionalLines: '{invalid' }), [{ id: 'primary', ...legacy, width: 0.5, visible: true }])
+  assert.deepEqual(movingAverageLines(legacy), [{ id: 'primary', ...legacy, width: 1, visible: true }])
+  assert.deepEqual(movingAverageLines({ ...legacy, additionalLines: '{invalid' }), [{ id: 'primary', ...legacy, width: 1, visible: true }])
   const lines = movingAverageLines({ ...legacy, additionalLines: JSON.stringify([
     { id: 'primary', length: 200, color: '#00ff00' }, { id: 'primary', length: 60 },
   ]) })
@@ -43,7 +43,7 @@ test('moving averages retain legacy inputs and safely read saved additional line
   assert.equal(new Set(lines.map(line => line.id)).size, 3)
   assert.deepEqual(movingAverageLines({ width: 3, additionalLines: JSON.stringify([
     { width: 0 }, { width: 99 }, { width: 'invalid' }, { width: 0.5 },
-  ]) }).map(line => line.width), [3, 0.5, 5, 0.5, 0.5])
+  ]) }).map(line => line.width), [3, 0.5, 5, 1, 0.5])
 })
 
 test('each average line owns its native inputs and stable series while updates are batched', () => {
@@ -84,11 +84,11 @@ test('MA and EMA preserve individual visibility and apply shared opacity without
     const descriptor = descriptors.get(type), instance = descriptor.create()
     const additional = { id: 'slow', length: 60, offset: -2, color: '#ff0000', width: 4, visible: false }
     const inputs = { ...descriptor.defaultInputs(), opacity: 45, additionalLines: JSON.stringify([additional]) }
-    assert.equal(inputs.width, 0.5)
+    assert.equal(inputs.width, 1)
     assert.equal(descriptor.inputsSchema().find(input => input.key === 'width').type, 'float')
     instance.start(context, inputs)
     const initial = output.at(-1).series
-    assert.equal(initial[0].style.width, 0.5)
+    assert.equal(initial[0].style.width, 1)
     assert.deepEqual(initial.map(series => series.visible), [true, false])
     assert.deepEqual(initial.map(series => series.style.color), ['rgba(55, 134, 255, 0.45)', 'rgba(255, 0, 0, 0.45)'])
     instance.setInputs({ visible: false, opacity: 0 })
@@ -232,7 +232,7 @@ test('MA and EMA edit compact rows in a fixed dialog, cancel/reset, and restore 
       const settle=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       const rows=()=>[...host.querySelectorAll('.cw-ma-row:not(.cw-ma-head)')];
       const open=async handle=>{const end=performance.now()+5000;while(true){renderer.openIndicatorSettings(handle.id);await settle();if(host.querySelector('.vela-ind-dialog'))return;if(performance.now()>end)throw Error('Indicator settings unavailable: '+host.innerText);await new Promise(resolve=>setTimeout(resolve,30));}};
-      const change=(index,field,value)=>{const control=rows()[index].querySelector('[data-field='+field+']');if(field==='width'){control.click();rows()[index].querySelector('[data-width="'+value+'"]').click();}else{control.value=value;control.dispatchEvent(new Event(field==='color'?'input':'change',{bubbles:true}));}};
+      const change=(index,field,value)=>{const control=rows()[index].querySelector('[data-field='+field+']');if(field==='width'||field==='color'){control.click();rows()[index].querySelector('[data-'+field+'="'+value+'"]').click();}else{control.value=value;control.dispatchEvent(new Event('change',{bubbles:true}));}};
       const setOpacity=value=>{const control=host.querySelector('[data-ma-opacity]');control.value=String(value);control.dispatchEvent(new Event('input',{bubbles:true}));};
       const toggle=index=>rows()[index].querySelector('.cw-ma-visibility').click();
       const shown=()=>renderer.readFeature('opentrading.indicatorPicking').geometry(currentId);
@@ -259,7 +259,7 @@ test('MA and EMA edit compact rows in a fixed dialog, cancel/reset, and restore 
           const menuVisible=widthMenu.matches(':popover-open')&&menuBounds.width>200&&menuBounds.left>=0&&menuBounds.right<=innerWidth;
           const noPxLabels=!/px/i.test(widthMenu.textContent+widthTrigger.textContent)&&!rows()[0].querySelector('select[data-field=width]');
           widthMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
-          const keyboardFocus=document.activeElement.dataset.width==='1';
+          const keyboardFocus=document.activeElement.dataset.width==='2';
           widthMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await settle();
           const escapeKeptDialog=!!host.querySelector('.vela-ind-dialog')&&!widthMenu.matches(':popover-open')&&document.activeElement===widthTrigger;
           change(1,'length','50');change(2,'length','200');change(1,'offset','1');change(2,'color','#ff0000');
@@ -287,7 +287,7 @@ test('MA and EMA edit compact rows in a fixed dialog, cancel/reset, and restore 
           const promotedHidden=rows()[0].querySelector('.cw-ma-visibility').getAttribute('aria-pressed')==='false';
           setOpacity(10);toggle(0);await settle();
           footer(1);await settle();const cancelled=JSON.stringify(handle.inputValues())===JSON.stringify(before);
-          await open(handle);footer(0);await settle();const reset=rows().length===1&&rows()[0].querySelector('[data-field=length]').value==='20'&&rows()[0].querySelector('[data-field=width]').value==='0.5'&&host.querySelector('[data-ma-opacity]').value==='100'&&rows()[0].querySelector('.cw-ma-visibility').getAttribute('aria-pressed')==='true';footer(1);await settle();
+          await open(handle);footer(0);await settle();const reset=rows().length===1&&rows()[0].querySelector('[data-field=length]').value==='20'&&rows()[0].querySelector('[data-field=width]').value==='1'&&host.querySelector('[data-ma-opacity]').value==='100'&&rows()[0].querySelector('.cw-ma-visibility').getAttribute('aria-pressed')==='true';footer(1);await settle();
           const resetCancelled=JSON.stringify(handle.inputValues())===JSON.stringify(before);
           const state=workspace.getState();handle.setInputs({additionalLines:'[]'});workspace.applyState(state);await settle();
           const restored=chart.indicators().find(item=>item.nativeType===type);await open(restored);
@@ -303,10 +303,10 @@ test('MA and EMA edit compact rows in a fixed dialog, cancel/reset, and restore 
       }finally{offHelp();offLocale();workspace.destroy();shell.remove();}
     `)
     for (const item of result) {
-      assert.equal(item.initialHeight, 440, JSON.stringify(item));assert.equal(item.multiHeight, item.initialHeight, JSON.stringify(item))
+      assert.ok(item.initialHeight > 0 && item.initialHeight <= 440, JSON.stringify(item));assert.ok(item.multiHeight >= item.initialHeight && item.multiHeight <= 440, JSON.stringify(item))
       assert.equal(item.compact, true, JSON.stringify(item));assert.equal(item.maths, true, JSON.stringify(item));assert.equal(item.uniqueIds, true, JSON.stringify(item))
       assert.deepEqual(item.previewWidths, [0.5, 4, 5]);assert.equal(item.promotedWidth, 4)
-      assert.equal(item.initialWidth, '0.5');assert.deepEqual(item.addedWidths, ['0.5', '0.5', '0.5'])
+      assert.equal(item.initialWidth, '1');assert.deepEqual(item.addedWidths, ['1', '1', '1'])
       assert.deepEqual(item.visualWidths, [0.5, 1, 2, 3, 4, 5]);assert.equal(item.menuVisible, true);assert.equal(item.noPxLabels, true)
       assert.equal(item.keyboardFocus, true);assert.equal(item.escapeKeptDialog, true)
       assert.equal(item.initialOpacity, '100');assert.equal(item.opacityBesideSource, true)

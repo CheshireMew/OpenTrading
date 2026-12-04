@@ -7,6 +7,7 @@ import httpx
 from app.domain.market.index_fetch import IndexFetchResult
 from app.domain.market.index_history_policy import live_index_rows, live_start_ms, utc_datetime
 from config import settings
+from app.infra.executor import check_external_cancellation
 
 
 class NasdaqIndexHistoryProvider:
@@ -22,6 +23,7 @@ class NasdaqIndexHistoryProvider:
             # field (which may contain the previous close). It has no actual
             # opening prices, so retain its published closing levels explicitly.
             while lower <= end_dt:
+                check_external_cancellation()
                 upper = min(lower+timedelta(days=5*365), end_dt)
                 response = client.post("https://indexes.nasdaqomx.com/Index/HistoryData",
                     data={"id":ticker,"startDate":lower.date().isoformat(),
@@ -57,6 +59,7 @@ class DowJonesHistoryProvider:
         with httpx.Client(timeout=settings.INDEX_HISTORY_REQUEST_TIMEOUT,
             headers={"User-Agent":"Mozilla/5.0"}) as client:
             for year,next_year in self.FILES:
+                check_external_cancellation()
                 if first.year >= next_year or end_dt.year < year:
                     continue
                 response=client.get(f"https://qrc.depaul.edu/Excel_Files/DowData/DJIA{year}.xls")

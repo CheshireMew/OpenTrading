@@ -3,17 +3,26 @@ import i18n from '@/i18n'
 import { cw, messageText, workspaceMarketLabel, symbolName } from './locale'
 import type { ChartSymbol } from './api'
 import { decorateContextMenuItem } from './contextMenuIcons'
+import { BUILTIN_STUDIES } from './builtinStudies.mjs'
 
 // Vela 0.7.6 exposes English chrome but no locale option. Keep the translation
 // boundary outside its renderer; scripts, prices and the attribution stay intact.
 const vocabulary:Record<string,string>={
+  'Volume source':'成交量来源','Maximum trades':'最多成交笔数','candles':'K 线估算','trades':'真实主动成交','Candles (estimated)':'K 线估算','Trades (aggressor)':'真实主动成交',
+  ...Object.fromEntries(BUILTIN_STUDIES.map(study => [study.en, study.zh])),
+  'Pivot type':'枢轴算法','Anchor timeframe':'锚定周期','Developing':'动态计算','Traditional':'传统','Woodie':'伍迪','Classic':'经典','DM':'德马克','Camarilla':'卡玛利拉',
+  'ALMA offset':'ALMA 偏移系数','Sigma':'宽度系数','Fast length':'快速周期','Slow length':'慢速周期',
+  'Short length':'短周期','Long length':'长周期','Signal length':'信号周期','Maximum':'上限',
+  'Conversion length':'转换线周期','Base length':'基准线周期','Leading span length':'先行跨度周期','Displacement':'位移',
+  'Envelope percent':'包络百分比','K smoothing':'K 平滑周期','D smoothing':'D 平滑周期','RSI length':'RSI 周期','Smoothing':'平滑周期',
+  'Conversion':'转换线','Base':'基准线','Leading span A':'先行跨度 A','Leading span B':'先行跨度 B','Lagging span':'迟行跨度','Trigger':'触发线',
   'Reset chart view':'重置图表视图','Reset view (all history)':'重置视图（全部历史）','Remove indicators':'移除指标','Settings…':'设置…','More settings…':'更多设置…',
   'Show chart':'显示图表','Hide chart':'隐藏图表','Symbol logo':'品种图标','Symbol name':'品种名称','Market status':'市场状态','OHLC values':'开高低收','Bar change values':'K 线涨跌','Indicator values':'指标数值',
   'Titles':'名称','Values':'数值','Open':'开盘','High':'最高','Low':'最低','Price':'价格','Date':'日期','Time':'时间','Interval':'周期','Session':'交易时段',
   'Layout':'布局','Single':'单图','Sync':'同步','Timeframes':'周期','Change timeframe':'切换周期','Extended hours':'延长交易时段','Trading session':'交易时段','Pre-market':'盘前','Post-market':'盘后',
   'Session — regular (RTH) vs extended (ETH) hours':'交易时段：常规时段（RTH）或延长时段（ETH）','Bars to fetch':'历史根数',
   'Auto (fits data to screen)':'自动（适应屏幕）','Toggle logarithmic scale':'切换对数坐标','Toggle percent scale':'切换百分比坐标','Price axis labels':'价格轴标签',
-  'Reset price scale':'重置价格轴','Scale price chart only':'仅按价格走势缩放',
+  'Reset price scale':'重置价格轴','Scale price chart only':'仅按价格走势缩放','Invert chart':'反转图表',
   'Last Price Line':'最新价线','Last price label':'最新价标签','Countdown to bar close':'K 线收盘倒计时','Labels':'标签','Levels':'水平','Mode':'模式','Percent':'百分比','Indexed to 100':'以 100 为基准',
   'Line color':'线条颜色','Top fill':'顶部填充','Bottom fill':'底部填充','Top line':'上方线条','Bottom line':'下方线条','Fill top area':'填充上方区域','Fill bottom area':'填充下方区域','Base level %':'基准位置 %',
   'Pane separator color':'副图分隔线颜色','Vertical':'垂直','Horizontal':'水平','Theme':'主题','Color theme':'颜色主题','Dark':'深色','Light':'浅色','Events':'事件','Visible events':'显示事件',
@@ -52,12 +61,54 @@ const vocabulary:Record<string,string>={
   'Dhaka':'达卡','Yangon':'仰光','Bangkok':'曼谷','Eucla':'尤克拉','Adelaide':'阿德莱德','Lord Howe Island':'豪勋爵岛','Nouméa':'努美阿','Auckland':'奥克兰','Chatham Islands':'查塔姆群岛','Apia':'阿皮亚','Kiritimati':'圣诞岛',
   'Maximize pane':'最大化副图','Restore pane':'还原副图','Move pane up':'上移副图','Move pane down':'下移副图','Collapse pane':'收起副图','Expand pane':'展开副图','LINES':'线条','CHANNELS':'通道','Add to favorites':'加入收藏','Remove from favorites':'取消收藏','Main chart':'主图',
   'Group the selected drawings':'将选中绘图分组','Duplicate the selected drawings':'复制选中的绘图','Drag to change what draws in front':'拖动调整图层顺序','Drag to restack, or onto another pane to move it there':'拖动调整顺序或移到另一副图','Drag to another pane, or between panes for a new one':'拖动到其他副图，或拖到副图之间新建',
-  'Chart settings':'图表设置','Chart style':'图表类型','Candles':'K 线','Bars':'美国线','Line':'线图','Area':'面积图','Baseline':'基线图','Heikin Ashi':'平均 K 线',
+  'Chart settings':'设置','Paper trading':'模拟交易','Chart style':'图表类型','Candles':'K 线','Bars':'美国线','Line':'线图','Area':'面积图','Baseline':'基线图','Heikin Ashi':'平均 K 线',
   'Undo':'撤销','Redo':'重做','Data window':'数据窗口','Object tree':'对象列表','Cursor':'光标','Crosshair':'十字线','Dot':'圆点','Arrow':'箭头','Eraser':'橡皮擦',
   'Lines':'线条','Lines — more':'更多线条','Trend line':'趋势线','Trend Line':'趋势线','Ray':'射线','Horizontal line':'水平线','Horizontal Line':'水平线','Horizontal ray':'水平射线',
   'Vertical line':'垂直线','Vertical Line':'垂直线','Extended line':'延长线','Parallel channel':'平行通道','Parallel Channel':'平行通道',
   'Fibonacci':'斐波那契','Fib retracement':'斐波那契回撤','Fib Retracement':'斐波那契回撤','Measurements':'测量','Date and price range':'日期与价格范围','Date Range':'日期范围','Price Range':'价格范围',
   'Shapes':'形状','Shapes — more':'更多形状','Rectangle':'矩形','Brush':'画笔','Freehand':'自由画笔','Text':'文字','Measure':'测量',
+  'Fixed Range Volume Profile':'固定范围成交量分布','Volume profile':'成交量分布',
+  'Long Position':'多头仓位','Short Position':'空头仓位',
+  'Click the starting point, then the ending point':'先点击起点，再点击终点',
+  'Midline':'中线','Midline color':'中线颜色','Midline width':'中线粗细','Midline style':'中线线型',
+  'Middle line':'中线','Middle line style':'中线样式','Border':'边框','Border style':'边框样式','Template':'模板','Bar':'K线',
+  'Extend':'延伸',"Don't extend":'不延伸','Extend left':'向左延伸','Extend right':'向右延伸','Extend both':'向两侧延伸','Price offset':'价格偏移',
+  '(price, bar)':'（价格，K线）','(price)':'（价格）','(bar)':'（K线）',
+  'Add level':'添加比例线','Remove level':'移除比例线','Level font size':'数值字号','Label font size':'标签字号',
+  'Line width':'线宽','Small':'小','Normal':'标准','Large':'大','Huge':'特大',
+  'Account':'账户','Display':'显示','Risk %':'风险比例 %','Account balance':'账户余额','Position size':'仓位数量','Target':'止盈',
+  'Profit zone':'止盈区域','Loss zone':'止损区域','Show text':'显示文字','Show direction & ratio':'显示方向与盈亏比',
+  'Show loss & size':'显示风险金额与数量','Show target label':'显示止盈标签','Show stop label':'显示止损标签','Show level prices':'显示价位',
+  'Template name':'模板名称','Save as…':'另存为…','Apply template':'应用模板','Remove template':'移除模板',
+  'Could not save template':'暂时无法保存模板','Could not remove template':'暂时无法移除模板',
+  'Ticks':'逐笔','Seconds':'秒','Minutes':'分钟','Hours':'小时','Days':'天','Months':'月','Ranges':'价格范围图','Level':'比例线',
+  'Trend tools':'趋势线工具','Trend tools — more':'更多趋势线工具',
+  'Info Line':'信息线','Extended Line':'延长线','Trend Angle':'趋势角度','Horizontal Ray':'水平射线','Cross Line':'十字线',
+  'Linear Regression':'线性回归通道','Flat Top/Bottom':'平顶／平底通道','Disjoint Channel':'不相交通道',
+  'Pitchfork':'干草叉','Schiff Pitchfork':'希夫干草叉','Modified Schiff Pitchfork':'修正希夫干草叉','Inside Pitchfork':'内部干草叉',
+  'Trend-Based Fib Extension':'斐波那契趋势扩展','Fib Channel':'斐波那契通道','Fib Time Zones':'斐波那契时间周期',
+  'Fib Speed Resistance Fan':'斐波那契速度阻力扇','Trend-Based Fib Time':'斐波那契趋势时间','Fib Circles':'斐波那契圆',
+  'Fib Spiral':'斐波那契螺旋','Fib Speed Resistance Arcs':'斐波那契速度阻力弧','Fib Wedge':'斐波那契楔形',
+  'Gann Box':'江恩盒子','Gann Square':'江恩正方形','Gann Fan':'江恩角度线',
+  'Channels':'通道','Pitchforks':'干草叉','Gann':'江恩','Patterns':'形态','Patterns — more':'更多形态',
+  'Elliott Waves':'艾略特波浪','Brushes':'画笔','Arrows':'箭头','Icons':'图标','Icons — more':'更多图标',
+  'XABCD Pattern':'XABCD 形态','Cypher':'Cypher 形态','Head & Shoulders':'头肩形态','ABCD Pattern':'ABCD 形态',
+  'Elliott Impulse Wave (1-5)':'艾略特推动浪（1—5）','Elliott Correction Wave (ABC)':'艾略特调整浪（ABC）',
+  'Anchored VWAP':'锚定成交量加权均价','Date & Price Range':'日期与价格范围','Highlighter':'荧光笔',
+  'Arrow Mark Up':'向上箭头标记','Arrow Mark Down':'向下箭头标记','Rotated Rectangle':'旋转矩形','Path':'路径',
+  'Circle':'圆','Ellipse':'椭圆','Polyline':'折线','Triangle':'三角形','Arc':'圆弧','Curve':'曲线',
+  'Note':'便签','Price Note':'价格便签','Callout':'标注','Comment':'注释','Price Label':'价格标签','Signpost':'路标','Icon':'图标','Flag':'旗标',
+  'Gann and Fibonacci tools':'江恩和斐波那契工具','Gann and Fibonacci tools — more':'更多江恩和斐波那契工具',
+  'Forecasting and measurement tools':'预测和测量工具','Forecasting and measurement tools — more':'更多预测和测量工具',
+  'Geometric shapes':'几何图形','Geometric shapes — more':'更多几何图形','Annotation tools':'注释工具','Annotation tools — more':'更多注释工具',
+  'Projection':'预测','Volume-based':'基于成交量','Measurer':'测量工具','Text & Notes':'文字与注释',
+  'Hide options':'隐藏选项','Remove objects':'移除对象','Remove drawings & indicators':'移除画线和指标',
+  'Hide drawings':'隐藏绘图','Hide indicators':'隐藏指标','Hide all':'全部隐藏',
+  'Always remove locked drawings':'始终移除锁定的画线',
+  'Value Area':'价值区域比例','Up Volume':'上涨成交量','Down Volume':'下跌成交量',
+  'Value Area Up':'价值区域上涨颜色','Value Area Down':'价值区域下跌颜色','POC':'最大成交量价位','POC color':'POC 颜色','POC style':'POC 线型',
+  'VAH':'价值区域上沿','VAL':'价值区域下沿','VAH color':'上沿颜色','VAL color':'下沿颜色','VAH style':'上沿线型','VAL style':'下沿线型',
+  'Developing POC':'动态 POC','Developing VA':'动态价值区域','Developing POC color':'动态 POC 颜色','Developing VA color':'动态价值区域颜色',
   'Eraser (click/drag to delete)':'橡皮擦（点击或拖动移除）','Magnet snap':'磁吸','Magnet snap — more':'磁吸强度','Off':'关闭','Weak':'弱','Strong':'强',
   'Stay in drawing mode':'保持绘图模式','Collapse toolbar':'收起工具栏','Expand toolbar':'展开工具栏',
   'Hide indicator legend':'隐藏指标图例','Show indicator legend':'显示指标图例','Volume':'成交量','Market Open':'市场开市','Market Closed':'市场休市',
@@ -84,7 +135,7 @@ const vocabulary:Record<string,string>={
 }
 const entries=Object.entries(vocabulary),keys=new Map(entries.map(([en,zh],i)=>[en,{key:'v'+i,en,zh}]))
 i18n.global.mergeLocaleMessage('zh-CN',{chartNative:Object.fromEntries(entries.map(([,zh],i)=>['v'+i,zh]))})
-i18n.global.mergeLocaleMessage('en',{chartNative:Object.fromEntries(entries.map(([en],i)=>['v'+i,en]))})
+i18n.global.mergeLocaleMessage('en',{chartNative:Object.fromEntries(entries.map(([en],i)=>['v'+i,en==='Chart settings'?'Settings':en]))})
 export function localizeChart(host:HTMLElement, symbols: () => ChartSymbol[] = () => []){
   // Retain each original string so ambiguous translations such as Close/closed
   // never change an English label when the user switches back to English.
@@ -119,7 +170,9 @@ export function localizeChart(host:HTMLElement, symbols: () => ChartSymbol[] = (
     const trimmed = source.trim()
     const sourceOption = field === 'text' && node.parentElement?.closest('option,.vela-select-trigger,.vela-select-item')
       && node.parentElement.closest('.vela-dialog--form,.vela-select-list')
-    const translated = i18n.global.locale.value !== 'en' && trimmed === 'Close' &&
+    const translated = trimmed === 'Line' && node.parentElement?.closest('.cw-drawing-field-label')
+      ? (i18n.global.locale.value.startsWith('zh') ? '线条' : 'Line')
+      : i18n.global.locale.value !== 'en' && trimmed === 'Close' &&
       (sourceOption || node.parentElement?.matches('.vela-dw-label')) ? sourceOption ? '收盘价' : '收盘' : translate(trimmed)
     const rendered = translated === trimmed ? source : source.replace(trimmed, translated)
     fields.set(field, { source, rendered })
@@ -131,7 +184,7 @@ export function localizeChart(host:HTMLElement, symbols: () => ChartSymbol[] = (
       return
     }
     if(!(root instanceof Element))return
-    if(root.matches('script,style,textarea,.monaco-editor,[contenteditable="true"]'))return
+    if(root.matches('script,style,textarea,.monaco-editor,[contenteditable="true"],[data-cw-user-text]'))return
     decorateContextMenuItem(root)
     if(root.getAttribute('aria-label')==='Sync drawings on all charts')root.classList.add('cw-no-drawing-sync')
     for(const attr of ['aria-label','title','placeholder']){const value=root.getAttribute(attr);if(value)update(root,attr,value,next=>root.setAttribute(attr,next))}

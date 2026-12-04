@@ -4,6 +4,7 @@ import type { DataControl, InputValue, NativeIndicatorContext, OHLCV, SeriesPoin
 import { chartApi } from './api'
 import { fromVela, timeframes, type OpenTradingProvider } from './provider'
 import { periodEnd, periodStart } from './replayModel'
+import {isTickTimeframe} from './intervals.mjs'
 
 export const COMPARISON_TYPE = 'opentrading-comparison'
 export const COMPARISON_COLORS = ['#3786ff', '#c47b10', '#9b6dff', '#168d82', '#e85d75', '#1395a5', '#af57cf', '#958000']
@@ -26,7 +27,7 @@ export type ComparisonMode = typeof COMPARISON_MODES[number]
 export const comparisonMode = (value: unknown): ComparisonMode => COMPARISON_MODES.includes(value as ComparisonMode) ? value as ComparisonMode : 'percent'
 export const comparisonModeLabel = (mode: ComparisonMode) => ({ percent: 'comparisonPercent', price: 'comparisonPriceScale', pane: 'comparisonPane' }[mode])
 export type ComparisonState = { status: 'loading' | 'ready' | 'empty' | 'error' | 'same'; error?: string; change?: number; price?: number; time?: number }
-type Runtime = { state: ShallowRef<Record<string, ComparisonState>>; paused: boolean; replayTime?: () => number | undefined; visibleRange?: () => VisibleRange | null; actions: Map<string, { refresh: () => void; activity: () => void }> }
+type Runtime = { state: ShallowRef<Record<string, ComparisonState>>; paused: boolean; replayTime?: () => number | undefined; visibleRange?: () => VisibleRange | null; visibleLogicalRange?:()=>VisibleRange|undefined; actions: Map<string, { refresh: () => void; activity: () => void }> }
 const runtimes = new WeakMap<DataControl, Runtime>()
 export function comparisonRuntime(data: DataControl): Runtime {
   let runtime = runtimes.get(data)
@@ -40,12 +41,23 @@ export function comparisonBarEnd(bar: OHLCV, timeframe: string) {
 }
 
 /** Adopt observations into the containing chart candle, without filling missing sessions. */
-export function comparisonPoints(main: readonly OHLCV[], other: readonly OHLCV[], from?: number, timeframe = '1h', mode: ComparisonMode = 'percent', to = Infinity) {
+export function comparisonPoints(main: readonly OHLCV[], other: readonly OHLCV[], from?: number, timeframe = '1h', mode: ComparisonMode = 'percent', to = Infinity,logical?:VisibleRange) {
+  const tick=isTickTimeframe(timeframe)
   const valid = other.filter(bar => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.close > 0)
-    .sort((left, right) => left.time - right.time)
+    .sort((left, right) => tick?comparisonBarEnd(left,timeframe)-comparisonBarEnd(right,timeframe):left.time-right.time)
   const aligned: (OHLCV | undefined)[] = []
   let cursor = 0
   for (const bar of main) {
+    if(tick){
+      // Trade IDs belong to one symbol. Align different symbols only by the
+      // actual last-trade time, without pairing their unrelated Nth trades.
+      let low=0,high=valid.length
+      const end=comparisonBarEnd(bar,timeframe)
+      while(low<high){const middle=(low+high)>>>1;if(comparisonBarEnd(valid[middle]!,timeframe)<=end)low=middle+1;else high=middle}
+      const candidate=valid[low-1]
+      aligned.push(candidate&&comparisonBarEnd(candidate,timeframe)>=bar.time?candidate:undefined)
+      continue
+    }
     while (cursor < valid.length && valid[cursor]!.time < bar.time) cursor++
     const end = comparisonBarEnd(bar, timeframe)
     let value: OHLCV | undefined
@@ -53,7 +65,8 @@ export function comparisonPoints(main: readonly OHLCV[], other: readonly OHLCV[]
     aligned.push(value)
   }
   let anchor = 0
-  while (anchor + 1 < main.length && main[anchor + 1]!.time <= (from ?? main[0]!.time)) anchor++
+  if(tick)anchor=Math.max(0,Math.min(main.length-1,Math.ceil(logical?.from??0)))
+  else while (anchor + 1 < main.length && main[anchor + 1]!.time <= (from ?? main[0]!.time)) anchor++
   // Each symbol starts at 0% at its own first visible observation. Its price
   // transform must use the MAIN visible baseline, even if its session opens later.
   let shared = anchor
@@ -63,7 +76,7 @@ export function comparisonPoints(main: readonly OHLCV[], other: readonly OHLCV[]
     value: aligned[index] ? mode !== 'percent' ? aligned[index]!.close : baseline && reference && reference > 0
       ? aligned[index]!.close / baseline * reference : null : null }))
   const last = [...aligned].reverse().find(bar => bar !== undefined), price = last?.close
-  const visible = aligned.some((bar, index) => bar && index >= anchor && main[index]!.time <= to)
+  const visible = aligned.some((bar, index) => bar && index >= anchor && (tick?index<=(logical?.to??Infinity):main[index]!.time<=to))
   return { points, price, time: last?.time, visible, change: baseline && price ? (price / baseline - 1) * 100 : undefined }
 }
 
@@ -80,7 +93,7 @@ registerNativeIndicator({
   create() {
     let ctx: NativeIndicatorContext | undefined, inputs: Record<string, InputValue> = {}
     let bars: OHLCV[] = [], viewport: VisibleRange | undefined, suspended = false, stopped = false
-    const liveBars = new Map<number, OHLCV>()
+    const liveBars = new Map<number|string, OHLCV>()
     let covered: { from: number; to: number } | undefined, pending: AbortController | undefined
     let unsubscribe: (() => void) | undefined, queued = false, failed = false
     const update = (state: ComparisonState) => {
@@ -91,6 +104,8 @@ registerNativeIndicator({
     const active = () => !!ctx && !stopped && !suspended && !comparisonRuntime(ctx.data).paused
     const replaying = () => /^replay\d*:/.test(ctx?.symbol ?? '')
     const timeframe = () => timeframes[ctx!.timeframe] ?? ctx!.timeframe
+    const barKey=(bar:OHLCV)=>isTickTimeframe(timeframe())?(bar as OHLCV&{key:string}).key:bar.time
+    const order=(left:OHLCV,right:OHLCV)=>isTickTimeframe(timeframe())?(BigInt((left as OHLCV&{firstTradeId:string}).firstTradeId)<BigInt((right as OHLCV&{firstTradeId:string}).firstTradeId)?-1:1):left.time-right.time
     const replayCutoff = () => comparisonRuntime(ctx!.data).replayTime?.() ??
       Math.max(0, ...ctx!.bars().filter(bar => (bar as OHLCV & { closed?: boolean }).closed !== false).map(bar => comparisonBarEnd(bar, timeframe())))
     const cancel = () => { pending?.abort(); pending = undefined; unsubscribe?.(); unsubscribe = undefined }
@@ -100,7 +115,7 @@ registerNativeIndicator({
       const range = comparisonRuntime(ctx.data).visibleRange?.() ?? viewport
       const cutoff = replaying() ? replayCutoff() : Infinity
       const known = replaying() ? bars.filter(bar => (bar as OHLCV & { closed?: boolean }).closed !== false && comparisonBarEnd(bar, timeframe()) <= cutoff) : bars
-      const { points, price, change, time, visible } = comparisonPoints(ctx.bars(), known, range?.from, timeframe(), comparisonMode(inputs.mode), range?.to)
+      const { points, price, change, time, visible } = comparisonPoints(ctx.bars(), known, range?.from, timeframe(), comparisonMode(inputs.mode), range?.to,comparisonRuntime(ctx.data).visibleLogicalRange?.())
       ctx.emit({ series: [{ id: 'comparison', title: String(inputs.name || inputs.symbol), paneId: 'price', kind: 'line',
         points, style: { color: String(inputs.color), width: 2, lineStyle: 'solid' },
         display: { legend: false, dataWindow: false } }] })
@@ -112,10 +127,10 @@ registerNativeIndicator({
       const provider = ctx.data.providerInstance('opentrading') as OpenTradingProvider | undefined
       unsubscribe = provider?.subscribe(String(inputs.symbol), ctx.timeframe, bar => {
         if (!active()) return
-        liveBars.set(bar.time, bar)
-        const index = bars.findIndex(item => item.time === bar.time)
+        liveBars.set(barKey(bar), bar)
+        const index = bars.findIndex(item => barKey(item) === barKey(bar))
         if (index >= 0) bars[index] = bar
-        else { bars.push(bar); bars.sort((a, b) => a.time - b.time) }
+        else { bars.push(bar); bars.sort(order);if(isTickTimeframe(timeframe())&&bars.length>40000)bars=bars.slice(-40000) }
         paint()
       })
     }
@@ -132,7 +147,7 @@ registerNativeIndicator({
       const tf = timeframe(), main = ctx.bars()
       const first = main[0], last = main[main.length - 1]
       if (!first || !last) return
-      const upper = Math.min(comparisonBarEnd(last, tf), replaying() ? replayCutoff() : Infinity) - 1
+      const upper = Math.min(comparisonBarEnd(last, tf), replaying() ? replayCutoff() : Infinity) - (isTickTimeframe(tf)?0:1)
       if (upper < first.time) { paint(); return }
       if (covered && covered.from <= first.time && covered.to >= upper) { paint(); subscribe(); return }
       const abort = pending = new AbortController()
@@ -147,7 +162,20 @@ registerNativeIndicator({
       update({ ...comparisonRuntime(ctx.data).state.value[ctx.id], status: 'loading', error: undefined })
       try {
         let start = from
-        while (start <= to && !abort.signal.aborted) {
+        if(isTickTimeframe(tf)){
+          let before:string|undefined,received=0
+          while(received<40000&&!abort.signal.aborted){
+            const result=await chartApi.tickBars({symbol:String(inputs.symbol),timeframe:tf,limit:Math.min(Number(tf.slice(0,-1))>=1000?64:1000,40000-received),...(before?{before}:{end:to+1})},abort.signal)
+            if(abort.signal.aborted||!active()||ctx!==current)return
+            received+=result.bars.length
+            const page=result.bars.filter(bar=>bar.time<=to&&bar.closeTime>=from)
+            bars=[...new Map([...bars,...page,...liveBars.values()].map(bar=>[barKey(bar),bar])).values()].sort(order).slice(-40000)
+            paint()
+            if(!result.bars.length||result.history_exhausted||!result.next_before||result.bars[0]!.closeTime<from)break
+            if(before&&BigInt(result.next_before)>=BigInt(before))throw Error('Individual-trade comparison cursor did not advance')
+            before=result.next_before
+          }
+        }else while (start <= to && !abort.signal.aborted) {
           const result = await (replaying() ? chartApi.replayBars : chartApi.bars)({
             symbol: String(inputs.symbol), timeframe: tf,
             start, end, limit: 1000,

@@ -4,6 +4,13 @@
 // each connected, same-color run once, preserving gaps and color changes.
 import fs from 'node:fs'
 import crypto from 'node:crypto'
+import { patchChartFeedback } from './vela-feedback.mjs'
+import { patchWorkspaceNavigation } from './vela-navigation.mjs'
+import { patchPriceCharts } from './vela-price-charts.mjs'
+import { patchPinePriceCharts } from './vela-pine-price-charts.mjs'
+import { patchSecondIntervals } from './vela-second-intervals.mjs'
+import { patchTickCharts } from './vela-tick-charts.mjs'
+import { patchPresetColors } from './vela-preset-colors.mjs'
 
 const root = new URL('../node_modules/@luxalgo/vela/', import.meta.url)
 const meta = JSON.parse(fs.readFileSync(new URL('package.json', root), 'utf8'))
@@ -13,6 +20,7 @@ const signature = '  drawPolyline(ctx, s, pane, coords, i0, i1, step, off = 0) {
 const expected = '4a25c0179b6444967369c25acc7c0e00a5453b493ea25d763349d08cc7b067af'
 const candleSignature = 'var CANDLE_BODY_MIN_SPACING = 3;'
 const candleExpected = '5f9512c4853e610b3676e0fc21a1f3f04d979cfa22c963b79dfce2ea8e406f7a'
+const candlePrevious = 'b8efbf9169bbecdb98e5b4264bc84d57ff8801f8d37c687c19685ae8f68a28f0'
 const candleReplacement = `${candleSignature}
 var CANDLE_WICK_W = 1;
 var CANDLE_AGG_MAX_SPACING = 1;
@@ -33,7 +41,7 @@ function candleGeometry(xCss, spacing, dpr, bodyScale = 1) {
   const wickDev = Math.max(1, Math.floor(wickWidth(spacing) * dpr));
   const wickLeftDev = Math.round(xCss * dpr - wickDev / 2);
   const maximum = Math.max(wickDev, Math.floor(spacing * dpr) - 1);
-  let bodyDev = Math.max(wickDev, Math.min(maximum, Math.round(spacing * 0.7 * bodyScale * dpr)));
+  let bodyDev = Math.max(wickDev, Math.min(maximum, Math.round(spacing * 0.85 * bodyScale * dpr)));
   if ((bodyDev - wickDev) % 2 !== 0) bodyDev -= 1;
   const sideDev = (bodyDev - wickDev) / 2;
   return {
@@ -309,7 +317,7 @@ for (const name of files) {
   if (candleStart < 0 || candleEnd < 0) throw new Error(`Unexpected Vela candle geometry: ${name}`)
   const geometry = source.slice(candleStart, candleEnd)
   if (geometry !== candleReplacement) {
-    if (crypto.createHash('sha256').update(geometry).digest('hex') !== candleExpected) throw new Error(`Unexpected upstream Vela candle bytes: ${name}`)
+    if (![candleExpected, candlePrevious].includes(crypto.createHash('sha256').update(geometry).digest('hex'))) throw new Error(`Unexpected upstream Vela candle bytes: ${name}`)
     source = source.slice(0, candleStart) + candleReplacement + source.slice(candleEnd)
   }
   // All four native price paths use the same physical-pixel detail thresholds.
@@ -317,6 +325,19 @@ for (const name of files) {
   if (!source.includes(crispWick)) {
     if (!source.includes(strokedWick)) throw new Error(`Unexpected Vela candle wick: ${name}`)
     source = source.replace(strokedWick, crispWick)
+  }
+  // On an inverted scale the high is below the low. Normalize screen bounds
+  // before splitting wicks around the body in both Canvas and WebGL.
+  for (const bar of ['b', 'bar']) {
+    const before = `        const hY = snapY(coords.priceToY(${bar}.high, pane.scale, pane.bounds), coords.dpr);
+        const lY = snapY(coords.priceToY(${bar}.low, pane.scale, pane.bounds), coords.dpr);`
+    const after = `        const highY = snapY(coords.priceToY(${bar}.high, pane.scale, pane.bounds), coords.dpr);
+        const lowY = snapY(coords.priceToY(${bar}.low, pane.scale, pane.bounds), coords.dpr);
+        const hY = Math.min(highY, lowY);
+        const lY = Math.max(highY, lowY);`
+    if (source.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela candle wick bounds: ${name}`)
+    source = source.replace(before, after)
   }
   // Every Vela constructor registers its built-ins. Keep the app's extended
   // MA/EMA descriptors when another chart is created in the same session.
@@ -499,8 +520,9 @@ for (const name of files) {
     ['    this.rowMenuId = id;\n    const items = [{', '    this.rowMenuId = id;\n    const items = [{ id: "settings", label: "Settings\u2026" }, {'],
     ['          if (itemId !== "values" || !this.rowMenuId) return;', '          if (itemId === "settings" && this.rowMenuId) { this.openDialog(this.rowMenuId); return; }\n          if (itemId !== "values" || !this.rowMenuId) return;'],
   ]) {
-    if (source.includes(after)) continue
-    if (!source.includes(before)) throw new Error(`Unexpected Vela indicator menu: ${name}`)
+    const menuSource = source.replace('    this.customCancel = help.onCancel;\n    this.customReset = help.onReset;\n', '')
+    if (menuSource.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela indicator menu: ${name}: ${before.slice(0, 120)}`)
     source = source.replace(before, after)
   }
   // Keep the menu chevron at the outer edge instead of reserving a second
@@ -509,6 +531,8 @@ for (const name of files) {
     'var TOOLBAR_WIDTH = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 88 : 68;',
     'var TOOLBAR_WIDTH = 44;',
   )
+  source = source.replace('var TOOLBAR_WIDTH = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 56 : 44;', 'var TOOLBAR_WIDTH = 44;')
+  source = source.replace('var TOOLBAR_WIDTH = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 56 : 52;', 'var TOOLBAR_WIDTH = 44;')
   for (const [before, after] of [
     ['var TOOLBAR_WIDTH = 44;', 'var TOOLBAR_WIDTH = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 56 : 44;'],
     ['var TOOLBAR_COLLAPSED_WIDTH = 16;', 'var TOOLBAR_COLLAPSED_WIDTH = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 44 : 32;'],
@@ -531,7 +555,8 @@ for (const name of files) {
   }
   if (source !== original) updates.push({ file, source, name })
 }
-// Place price alerts in the menu model, so pointer and keyboard order agree.
+// Keep chart inversion and price alerts in the menu model so keyboard and
+// pointer order agree. Reuse the native invert action and its checked state.
 for (const name of ['chunk-EMB53WNQ.js', 'widget.cjs', 'workspace.cjs']) {
   const file = new URL('dist/' + name, root)
   const queued = updates.find(update => update.name === name)
@@ -544,7 +569,7 @@ for (const name of ['chunk-EMB53WNQ.js', 'widget.cjs', 'workspace.cjs']) {
       }),
       ...this.contributed("body")
     ];`
-  const after = `    const chart = this.chart;
+  const previous = `    const chart = this.chart;
     const contributed = this.contributed("body");
     const alerts = contributed.filter(item => item.id.startsWith("action:opentrading-price-alert-"));
     const remaining = contributed.filter(item => !alerts.includes(item));
@@ -555,9 +580,15 @@ for (const name of ['chunk-EMB53WNQ.js', 'widget.cjs', 'workspace.cjs']) {
     });
     items.splice(1, 0, ...alerts.map(item => ({ ...item, separatorBefore: false })));
     return [...items, ...remaining];`
+  const after = previous.replace('    items.splice(1, 0, ...alerts',
+    '    items.splice(1, 0, { id: "invert", label: "Invert chart", checked: this.flag("invertScale") }, ...alerts')
+  const priorOrder = previous.replace('    items.splice(1, 0, ...alerts.map(item => ({ ...item, separatorBefore: false })));',
+    `    items.splice(1, 0, ...alerts.map(item => ({ ...item, separatorBefore: false })),
+      { id: "invert", label: "Invert chart", checked: this.flag("invertScale") });`)
   if (original.includes(after)) continue
-  if (!original.includes(before)) throw new Error(`Unexpected Vela chart context menu: ${name}`)
-  const source = original.replace(before, after)
+  const target = [priorOrder, previous, before].find(value => original.includes(value))
+  if (!target) throw new Error(`Unexpected Vela chart context menu: ${name}`)
+  const source = original.replace(target, after)
   if (queued) queued.source = source
   else updates.push({ file, source, name })
 }
@@ -595,7 +626,109 @@ if (!moveTypes.includes(moveTypeAfter)) {
   if (!moveTypes.includes(moveTypeBefore)) throw new Error('Unexpected Vela MoveTarget declaration')
   updates.push({ file: moveTypesFile, source: moveTypes.replace(moveTypeBefore, moveTypeAfter), name: 'MoveTarget types' })
 }
+for (const name of ['chunk-BFA32GOU.js', 'chunk-EMB53WNQ.js', ...files]) {
+  const file = new URL('dist/' + name, root), queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  const source = patchChartFeedback(original, name)
+  if (source !== original) {
+    if (queued) queued.source = source
+    else updates.push({ file, source, name })
+  }
+}
+for (const name of ['chunk-EMB53WNQ.js', 'widget.cjs', 'workspace.cjs']) {
+  const file = new URL('dist/' + name, root), queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  const source = patchWorkspaceNavigation(original, name)
+  if (source !== original) {
+    if (queued) queued.source = source
+    else updates.push({ file, source, name })
+  }
+}
+for (const name of files) {
+  const file = new URL('dist/' + name, root), queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  const marker = '      case "opentrading.exportSeries":'
+  if (original.includes(marker)) continue
+  if (!original.includes(pickingMarker)) throw new Error(`Unexpected Vela data export bridge: ${name}`)
+  const source = original.replace(pickingMarker, `${marker}
+        return [...this.scene.indicators.values()].flatMap(model => model.series.flatMap(series => {
+          const title = model.title + " / " + (series.title || series.id);
+          if ("points" in series) return [{ id: model.id + ":" + series.id, title, points: series.points.map(p => ({ time: p.time, value: p.value })) }];
+          if ("bars" in series) return ["open", "high", "low", "close"].map(field => ({ id: model.id + ":" + series.id + ":" + field, title: title + " / " + field, points: series.bars.map(p => ({ time: p.time, value: p[field] })) }));
+          return [];
+        }));
+${pickingMarker}`)
+  if (queued) queued.source = source
+  else updates.push({ file, source, name })
+}
+// Drawing subclasses serialize only their declared tool props. Preserve the
+// host's two link fields at the base boundary so edits survive undo, templates,
+// market dictionaries and a fresh browser session without leaking into tool UI.
+for (const name of ['chunk-BFA32GOU.js', 'index.cjs', 'widget.cjs', 'workspace.cjs']) {
+  const file = new URL('dist/' + name, root), queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  let source = original
+  for (const [before, after] of [
+    ['    if (init.props) this.readProps(init.props);', '    if (init.props) this.applyProps(init.props);'],
+    ['  applyProps(props) {\n    this.readProps(props);\n  }',
+      '  applyProps(props) {\n    if (props && ("__opentradingSync" in props || "__opentradingRevision" in props)) this.openTradingIdentity = { ...this.openTradingIdentity, ...Object.fromEntries(Object.entries(props).filter(([key]) => key === "__opentradingSync" || key === "__opentradingRevision")) };\n    this.readProps(props);\n  }'],
+    ['      props: this.writeProps()\n    };', '      props: this.openTradingIdentity ? { ...this.writeProps(), ...this.openTradingIdentity } : this.writeProps()\n    };'],
+  ]) {
+    if (source.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela drawing identity: ${name}`)
+    source = source.replace(before, after)
+  }
+  if (source !== original) {
+    if (queued) queued.source = source
+    else updates.push({ file, source, name })
+  }
+}
+for (const name of ['chunk-BFA32GOU.js', ...files]) {
+  const file = new URL('dist/' + name, root), queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  const source = patchTickCharts(patchSecondIntervals(patchPriceCharts(original, name), name), name)
+  if (source !== original) {
+    if (queued) queued.source = source
+    else updates.push({ file, source, name })
+  }
+}
+for(const name of ['chunk-EMB53WNQ.js']){
+  const file=new URL('dist/'+name,root),queued=updates.find(update=>update.name===name),original=queued?.source??fs.readFileSync(file,'utf8'),source=patchTickCharts(original,name)
+  if(source!==original){if(queued)queued.source=source;else updates.push({file,source,name})}
+}
+const priceTypesFile = new URL('dist/options-D1AJKsn_.d.ts', root)
+const priceTypesQueued=updates.find(update=>update.file.href===priceTypesFile.href)
+let priceTypes=priceTypesQueued?.source??fs.readFileSync(priceTypesFile,'utf8')
+for(const [before,after] of [
+  ['interface DrawingPoint {','interface DrawingPoint {\n    /** Stable identity on a price-based timeline; the time remains a real epoch value. */\n    barKey?: string;\n    barOffset?: number;\n    barBlend?: [DrawingPoint, DrawingPoint, number];'],
+  ['xOf(time: number): number;','xOf(time: number, point?: DrawingPoint): number;'],
+  ['barsBetween?(t1: number, t2: number): number;','barsBetween?(t1: number, t2: number, a?: DrawingPoint, b?: DrawingPoint): number;'],
+  ['barsInRange?(from: number, to: number):','barsInRange?(from: number, to: number, a?: DrawingPoint, b?: DrawingPoint):'],
+]){
+  if(priceTypes.includes(after))continue
+  if(!priceTypes.includes(before))throw new Error('Unexpected Vela keyed drawing types')
+  priceTypes=priceTypes.replace(before,after)
+}
+if(priceTypesQueued)priceTypesQueued.source=priceTypes
+else if(priceTypes!==fs.readFileSync(priceTypesFile,'utf8'))updates.push({file:priceTypesFile,source:priceTypes,name:'keyed drawing types'})
+const pineRoot=new URL('../node_modules/@luxalgo/vela-pinets/',import.meta.url)
+if(JSON.parse(fs.readFileSync(new URL('package.json',pineRoot),'utf8')).version!=='0.2.12')throw new Error('Revalidate Vela Pine price-chart integration before upgrading')
+for(const name of ['index.js','index.cjs']){
+  const file=new URL('dist/'+name,pineRoot),original=fs.readFileSync(file,'utf8'),source=patchPinePriceCharts(original,name)
+  if(source!==original)updates.push({file,source,name:'vela-pinets/'+name})
+}
+for (const name of ['chunk-BKHSQ4YM.js', 'ui.cjs', 'index.cjs', 'widget.cjs', 'workspace.cjs']) {
+  const file = new URL('dist/' + name, root), queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8'), source = patchPresetColors(original, name)
+  if (source !== original) {
+    if (queued) queued.source = source
+    else updates.push({ file, source, name })
+  }
+}
 for (const { file, source, name } of updates) {
+  // Later validated extensions can restore bytes normalized by an earlier
+  // pass. Preserve the file timestamp when the final result is unchanged.
+  if (fs.readFileSync(file, 'utf8') === source) continue
   fs.writeFileSync(file, source)
   console.log('Applied OpenTrading Vela corrections:', name)
 }

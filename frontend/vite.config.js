@@ -4,11 +4,22 @@ import path from 'path'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import './scripts/patch-vela.mjs'
+import './scripts/patch-pinets.mjs'
 import { chartWorkspaceNotices } from './scripts/chart-workspace-notices.mjs'
 import { searchPages } from './scripts/search-pages.mjs'
 
 const velaPatchRevision = createHash('sha256')
   .update(readFileSync(path.resolve(__dirname, 'scripts/patch-vela.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'scripts/vela-feedback.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'scripts/vela-navigation.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'scripts/vela-price-charts.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'src/modules/chartWorkspace/tickCoordinates.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'scripts/vela-pine-price-charts.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'scripts/vela-second-intervals.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'scripts/vela-tick-charts.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'scripts/vela-preset-colors.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'src/modules/chartWorkspace/presetColors.mjs')))
+  .update(readFileSync(path.resolve(__dirname, 'scripts/patch-pinets.mjs')))
   .digest('hex')
 
 const DEV_FRONTEND_HOST = process.env.OPENTRADING_FRONTEND_HOST ?? '127.0.0.1'
@@ -32,6 +43,7 @@ export default defineConfig(({ mode }) => ({
   plugins: [vue(), chartWorkspaceNotices(), searchPages(searchOptions(mode))],
   // Re-optimize the chart runtime when a local Vela correction changes.
   optimizeDeps: {
+    include: ['@luxalgo/vela-pinets'],
     esbuildOptions: {
       define: { __OPENTRADING_VELA_PATCH_REVISION__: JSON.stringify(velaPatchRevision) },
     },

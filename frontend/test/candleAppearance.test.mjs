@@ -32,19 +32,24 @@ test('Canvas and WebGL candle bodies and wicks use identical square geometry wit
   const draw = method('drawCandles', '\n  /**'), emit = method('emitCandles', '\n  /**')
   const bars = [{ time: 1, open: 100, high: 111, low: 92, close: 104 }, { time: 2, open: 104, high: 110, low: 90, close: 99 }]
   const before = structuredClone(bars)
-  for (const dpr of [1, 1.25, 2]) for (const spacing of [3, 5, 14]) {
-    const canvas = [], webgl = [], coords = { dpr, bodySpacing: () => spacing, logicalToX: i => 30.35 + i * spacing, priceToY: price => (120 - price) * 1.37 }
+  for (const inverted of [false, true]) for (const dpr of [1, 1.25, 2]) for (const spacing of [2, 3, 5, 14]) {
+    const canvas = [], webgl = [], coords = { dpr, bodySpacing: () => spacing, logicalToX: i => 30.35 + i * spacing,
+      priceToY: price => (inverted ? price - 80 : 120 - price) * 1.37 }
     const ctx = { fillRect(x, y, w, h) { canvas.push({ x, y, w, h, color: this.fillStyle }) } }
     const mesh = { rect(x, y, w, h, color) { webgl.push({ x, y, w, h, color }) } }
     const backend = { candleStructureAlpha: 1, candleBodyAlpha: 1, candleBodyScale: 1 }, scene = { style: { candle: {} } }, pane = { scale: {}, bounds: {} }
     draw.call(backend, ctx, scene, bars, 0, 1, coords, pane, {}, new Map())
     emit.call(backend, mesh, scene, bars, 0, 1, coords, pane, {}, new Map())
     assert.deepEqual(canvas, webgl)
-    assert.equal(canvas.length, 6)
+    const full = candleTier(spacing, dpr) === 'full', stride = full ? 3 : 1
+    assert.equal(canvas.length, bars.length * stride)
     bars.forEach((bar, index) => {
-      close(canvas[index * 3].y, snapY(coords.priceToY(bar.high), dpr))
-      const lower = canvas[index * 3 + 1]
-      close(lower.y + lower.h, snapY(coords.priceToY(bar.low), dpr))
+      const top = snapY(Math.min(coords.priceToY(bar.high), coords.priceToY(bar.low)), dpr)
+      const bottom = snapY(Math.max(coords.priceToY(bar.high), coords.priceToY(bar.low)), dpr)
+      close(canvas[index * stride].y, top)
+      const lower = canvas[index * stride + (full ? 1 : 0)]
+      close(lower.y + lower.h, bottom)
+      assert.ok(canvas.slice(index * stride, (index + 1) * stride).every(rect => rect.h >= 0))
     })
   }
   assert.deepEqual(bars, before)

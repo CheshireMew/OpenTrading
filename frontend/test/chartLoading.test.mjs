@@ -48,6 +48,10 @@ test('live candles retain right padding through saved layouts and multi-chart ch
       await first.chart.ready();await first.chart.historyComplete();await settle();
       const initial=read(first),saved=control.snapshot();control.restore({state:saved});await settle();const restored=read(first);
       const live=await stream(first,24);
+      control.restore({state:saved});await settle();const reopened=read(first);
+      const legacyState=JSON.parse(JSON.stringify(saved));
+      for(const cell of legacyState.charts){const viewport=cell.ext?.['opentrading.viewport'];if(viewport){delete viewport.followLatest;delete viewport.viewport}}
+      control.restore({state:legacyState});await settle();const legacyReopened=read(first);
       await control.setLayout('2h');const second=workspace.cells()[1];await second.chart.ready();await second.chart.historyComplete();
       workspace.setActiveCell(second.id);await control.setPeriod('15');await second.chart.historyComplete();await settle();
       const dual=[await stream(first,12),await stream(second,12)];
@@ -57,13 +61,15 @@ test('live candles retain right padding through saved layouts and multi-chart ch
       const bars=r.priceBars;cell.chart.setVisibleRange({from:bars.at(-90).time,to:bars.at(-30).time});await settle();
       const historical=read(cell),historyState=control.snapshot();control.restore({state:historyState});await settle();
       const historicalRestored=read(cell);
-      return {initial,restored,live,dual,multi,legacy,historical,historicalRestored,errors};
+      return {initial,restored,live,reopened,legacyReopened,dual,multi,legacy,historical,historicalRestored,errors};
     } finally {control.dispose();host.remove()}
   `)
   assert.deepEqual(result.errors, [])
   assert.deepEqual(result.restored.range, result.initial.range)
   assert.equal(result.restored.spacing, result.initial.spacing)
-  for (const view of [result.initial,result.restored,result.live,...result.dual,...result.multi,result.legacy]) {
+  assert.equal(result.reopened.spacing,result.live.spacing,'reopening a live view retains its zoom')
+  assert.deepEqual(result.reopened.range,result.live.range,'reopening follows the newly arrived candles')
+  for (const view of [result.initial,result.restored,result.live,result.reopened,result.legacyReopened,...result.dual,...result.multi,result.legacy]) {
     assert.ok(Math.abs(view.offset-6)<1e-6, JSON.stringify(view))
     assert.ok(view.margin>=view.spacing*5.9, 'the complete newest candle must stay inside the plot with right padding')
   }

@@ -79,12 +79,14 @@ async def test_intraday_pages_use_real_provider_and_obey_limits_and_retention(mo
     class Client:
         def history(self, interval, start, end):
             calls.append((interval,start,end))
-            return [[start+i*60_000,20,24,18,22,0] for i in range(1500)]
+            # Use three real sessions before Thanksgiving, not an unbroken
+            # sequence crossing the holiday and the nightly market closure.
+            return [[start+day*DAY+i*60_000,20,24,18,22,0] for day in range(3) for i in range(500)]
 
     market=ChartVixMarket(None, client=Client())
-    result=await market.bars('1m',1000,now-2*DAY,now)
+    result=await market.bars('1m',1000,now-4*DAY,now)
     assert len(result.bars)==1000 and result.source=='yahoo-finance'
-    assert result.bars[0].time==now-2*DAY
+    assert result.bars[0].time==now-4*DAY
     assert all(bar.closeTime==bar.time+60_000 for bar in result.bars)
     assert (await market.bars('1m',1000,stamp('2024-01-01'),stamp('2024-01-08'))).bars==[]
     assert len(calls)==1

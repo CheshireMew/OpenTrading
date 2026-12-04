@@ -1,32 +1,56 @@
 // Host compatibility extension for the pinned PineTS 0.9.34 runtime.
-// The upstream transpiler maps both var and varip to Context.var. Preserve only
-// global scalar varip values across its existing rollback; history and drawings
-// still use the upstream rollback. Stored Pine source stays unchanged; supported
+// Preserve scoped varip bindings across rollback, and restore ordinary mutable
+// Pine collections and fields in place. Stored Pine source stays unchanged; supported
 // imports are linked only while compiling or scanning their metadata.
 import { PineTS, Indicator } from 'pinets'
 import { codeOnly, linkPine } from './pineCompatibility.mjs'
-export const PINE_ADAPTER_VERSION='opentrading-4'
-let primaryIdentity='',primaryBars=new Map()
+import {withPineLibraryScope} from './pineLibraries.mjs'
+import {periodEnd,periodStart,periodDuration,velaTimeframe,isTickTimeframe} from './intervals.mjs'
+import { installPineBrokerCompat } from './pineBrokerCompat.mjs'
+import { installPineCurrencyCompat, preparePineCurrency } from './pineCurrencyCompat.mjs'
+import { installPineDataCompat } from './pineDataCompat.mjs'
+import { installPineSeedCompat } from './pineSeedCompat.mjs'
+import {pineVaripKeys,retainPineVarip,capturePineObjects,restorePineObjects,lowerPineVaripFields,bindPineVaripFields} from './pineVaripCompat.mjs'
+import {runPineOrderedTicks} from './pineTickRuntime.mjs'
+import {installPineTickRequests} from './pineTickRequests.mjs'
+import {installPineFootprintCompat,installPineFootprintCompiler} from './pineFootprintCompat.mjs'
+import {installPineTaCompat,capturePineTaState,restorePineTaState} from './pineTaCompat.mjs'
+import {installPineRiskCompiler} from './pineRiskAst.mjs'
+export const PINE_ADAPTER_VERSION='opentrading-25'
+let primaryIdentity='',primaryBars=new Map(),primarySequence=[],primaryStyle='standard'
 let symbolCatalog=[]
 let replayTime
 export function setPineReplayTime(time){replayTime=Number.isFinite(time)?time:undefined}
 const observationTime=()=>replayTime??Date.now()
 export function setPineSymbolCatalog(catalog){symbolCatalog=catalog}
-export function setPinePrimaryBars(symbol,timeframe,bars){primaryIdentity=`${symbol}|${timeframe}`;primaryBars=new Map(bars.map(b=>[b.time,b]))}
+export function setPinePrimaryBars(symbol,timeframe,bars,style='standard'){primaryIdentity=`${symbol}|${timeframe}`;primarySequence=bars;primaryStyle=style;primaryBars=new Map(bars.map(b=>[b.time,b]))}
 function closingTime(bar,timeframe){
   if(Number.isFinite(bar?.closeTime))return bar.closeTime
   const open=bar?.openTime??bar?.time
   if(!Number.isFinite(open))return NaN
-  if(/^(?:1)?M$/.test(timeframe)){const date=new Date(open);date.setUTCMonth(date.getUTCMonth()+1,1);return date.getTime()}
-  const match=String(timeframe).match(/^(\d+)?([mhdwDWH]?)$/)
-  return match?open+Number(match[1]||1)*({m:60000,h:3600000,H:3600000,d:86400000,D:86400000,w:604800000,W:604800000,'':60000}[match[2]]):NaN
+  return periodEnd(open,timeframe,0,bar?.sessionStart,bar?.sessionEnd)
 }
 const installed=Symbol.for('opentrading.pinets.0.9.34.compat')
 export function installPineRuntimeCompat(){
+  installPineRiskCompiler()
+  installPineFootprintCompiler()
+  // request.* uses this value only to compare interval ranks. Tick counts
+  // have their own ordering; this never becomes a timestamp or wall duration.
+  globalThis[Symbol.for('opentrading.pine.intervals')]={normalize:velaTimeframe,start:periodStart,duration(value){if(isTickTimeframe(value))return Number(value.slice(0,-1))/1000000;try{return periodDuration(value)}catch{return -1}}}
+  globalThis[Symbol.for('opentrading.pine.orderedTicks')]=runPineOrderedTicks
   if(Indicator.prototype[installed])return
   const prepare=Indicator.prototype.prepare,restore=PineTS.prototype._restoreVarState,initialize=PineTS.prototype._initializeContext
+  const snapshot=PineTS.prototype._snapshotVarState,objectSnapshots=new WeakMap(),taSnapshots=new WeakMap()
   if(typeof restore!=='function')throw new Error('Pine 引擎回滚接口改变，需要重新验证兼容层')
   const preparedObjects=new WeakSet(),keysByContext=new WeakMap(),states=new WeakMap()
+  const libraryScopes=new WeakMap()
+  const libraryScope=(indicator,source)=>{
+    if(typeof source!=='string')return null
+    if(!/\bimport\b/.test(codeOnly(source)))return linkPine(source)
+    const cached=libraryScopes.get(indicator)
+    if(cached?.source===source)return cached.linked
+    const linked=linkPine(source);libraryScopes.set(indicator,{source,linked});return linked
+  }
   const load=PineTS.prototype.loadMarketData,ready=PineTS.prototype.ready,loadErrors=new WeakMap()
   if(typeof load!=='function'||typeof ready!=='function')throw new Error('Pine 引擎行情加载接口改变，需要重新验证兼容层')
   // Upstream's constructor never rejects its readiness promise on a failed
@@ -44,15 +68,31 @@ export function installPineRuntimeCompat(){
   for(const method of ['getInputsMeta','getPropsMeta','getDeclarationType']){
     const read=Indicator.prototype[method]
     Indicator.prototype[method]=function(...args){
-      const source=this.source,linked=typeof source==='string'?linkPine(source):null
-      try {if(linked?.imports.length)this.source=linked.source;return read.apply(this,args)}
-      finally {if(linked?.imports.length)this.source=source}
+      const source=this.source,linked=libraryScope(this,source)
+      try {if(typeof source==='string')this.source=lowerPineVaripFields(linked?.source??source).source;return withPineLibraryScope(linked,()=>read.apply(this,args))}
+      finally {this.source=source}
     }
   }
   // The Vela adapter invents generic USD metadata for request.security symbols.
   // Use the same verified catalog as the primary feed for every Pine context.
   PineTS.prototype._initializeContext=function(...args){
     const context=initialize.apply(this,args)
+    installPineTaCompat(context)
+    Object.defineProperty(context.pine.timeframe,'isticks',{configurable:true,get:()=>isTickTimeframe(velaTimeframe(context.timeframe))})
+    const intraday=context.pine.timeframe.isintraday
+    Object.defineProperty(context.pine.timeframe,'isintraday',{configurable:true,get:()=>isTickTimeframe(velaTimeframe(context.timeframe))||intraday})
+    const inSeconds=context.pine.timeframe.in_seconds.bind(context.pine.timeframe),change=context.pine.timeframe.change.bind(context.pine.timeframe)
+    context.pine.timeframe.in_seconds=value=>isTickTimeframe(velaTimeframe(value==null?context.timeframe:context.get(value,0)))?NaN:inSeconds(value)
+    context.pine.timeframe.change=value=>{
+      const target=typeof value==='function'?value():context.get(value,0),tf=velaTimeframe(target||context.timeframe)
+      if(!isTickTimeframe(tf))return change(value)
+      if(tf!==velaTimeframe(context.timeframe))throw Error('不同逐笔周期需要独立的真实成交序列')
+      return context.idx>0
+    }
+    const chartStyle=()=>primaryIdentity===`${context.tickerId}|${context.timeframe}`?primaryStyle:String(context.tickerId).split(';')[1]??'standard'
+    for(const kind of ['renko','range','linebreak','kagi','pnf','heikinashi','standard'])Object.defineProperty(context.pine.chart,'is_'+kind,{configurable:true,get:()=>kind==='standard'?!['renko','range','linebreak','kagi','pnf','heikinashi'].includes(chartStyle()):chartStyle()===kind})
+    context.__opentradingRequestIndicator=source=>new Indicator(source,context.inputs)
+    if(this.source?.__opentradingSeedFallback)context.__opentradingSeedFallback=this.source.__opentradingSeedFallback
     if(replayTime!==undefined)Object.defineProperty(context.pine,'timenow',{get:observationTime,configurable:true})
     const createLine=context.pine.line.new.bind(context.pine.line)
     context.pine.line.new=(...args)=>{
@@ -65,23 +105,36 @@ export function installPineRuntimeCompat(){
       }
       return createLine(...args)
     }
-    if(symbolCatalog.length){
+    if(this.source?.__opentradingSeedSymbol)context.pine.syminfo=this.source.__opentradingSeedSymbol
+    else if(symbolCatalog.length){
       const ticker=String(context.tickerId).split(';')[0].replace(/^(?:opentrading|heimdall|replay\d*):/i,'')
       const parts=ticker.split(':'),code=parts.at(-1).replace(/\.P$/,'')
-      const info=symbolCatalog.find(s=>s.id===ticker)||symbolCatalog.find(s=>s.symbol===code&&s.exchange===(parts.length>1?parts[0].toLowerCase():'binance')&&s.market===(ticker.endsWith('.P')?'usdm':'spot'))
+      const equities=symbolCatalog.filter(s=>['stock','etf'].includes(s.market))
+      const aliases=equities.filter(s=>s.aliases?.some(alias=>alias.toLowerCase()===ticker.toLowerCase())||parts.length===1&&s.symbol.toLowerCase()===ticker.toLowerCase())
+      const info=symbolCatalog.find(s=>s.id===ticker)||(aliases.length===1?aliases[0]:undefined)||symbolCatalog.find(s=>s.symbol===code&&s.exchange.toLowerCase()===(parts.length>1?parts[0].toLowerCase():'binance')&&(ticker.endsWith('.P')?s.market==='usdm':s.market!=='usdm'))
       if(!info)throw new Error(`没有 ${ticker} 的真实品种元数据`)
-      context.pine.syminfo={...info.metadata,ticker:info.symbol,tickerid:context.tickerId,prefix:info.exchange,currency:info.currency,timezone:info.timezone,session:info.session,type:info.market==='usdm'?'futures':info.market==='index'?'index':'crypto',description:info.name}
+      context.pine.syminfo={...info.metadata,ticker:info.symbol,tickerid:context.tickerId,prefix:info.exchange,currency:info.currency,timezone:info.timezone,session:info.session,type:({usdm:'futures',index:'index',fx:'forex',commodity:'futures',stock:'stock',etf:'fund'})[info.market]??'crypto',description:info.name}
     }
+    installPineBrokerCompat(context)
+    installPineCurrencyCompat(context,observationTime,bar=>closingTime(bar,context.timeframe))
+    installPineDataCompat(context,observationTime,bar=>closingTime(bar,context.timeframe))
+    installPineSeedCompat(context,observationTime,bar=>closingTime(bar,context.timeframe))
+    installPineTickRequests(context,observationTime)
+    installPineFootprintCompat(context,observationTime,symbolCatalog.find(info=>info.symbol===context.pine.syminfo.ticker&&info.exchange.toLowerCase()===String(context.pine.syminfo.prefix).toLowerCase()&&(String(context.tickerId).includes('.P')?info.market==='usdm':info.market!=='usdm'))??{},()=>replayTime!==undefined)
     return context
   }
   Indicator.prototype.prepare=function(...args){
     const originalSource=this.source
-    const linked=typeof originalSource==='string'?linkPine(originalSource):null
+    const linked=libraryScope(this,originalSource)
+    const lowered=typeof originalSource==='string'?lowerPineVaripFields(linked?.source??originalSource):undefined
     let prepared
     try {
-      if(linked?.imports.length)this.source=linked.source
-      prepared=prepare.apply(this,args)
-      if(linked?.imports.length){this.getInputsMeta();this.getPropsMeta()}
+      if(lowered)this.source=lowered.source
+      prepared=withPineLibraryScope(linked,()=>{
+        const value=prepare.apply(this,args)
+        if(linked?.imports.length){this.getInputsMeta();this.getPropsMeta()}
+        return value
+      })
     } catch(error) {
       if(linked?.imports.length){
         const location=String(error.message).match(/at (\d+):(\d+)/)
@@ -92,18 +145,17 @@ export function installPineRuntimeCompat(){
         }
       }
       throw error
-    } finally { if(linked?.imports.length)this.source=originalSource }
+    } finally { this.source=originalSource }
     if(preparedObjects.has(prepared)||typeof this.source!=='string')return prepared
     preparedObjects.add(prepared)
-    const names=[...codeOnly(this.source).matchAll(/^varip\s+(?:(?:int|float|bool|string|color)\s+)?([A-Za-z_]\w*)\s*=/gm)].map(m=>m[1])
-    const original=prepared.fn,generated=original.toString(),keys=[]
-    for(const name of names){
-      const matches=[...generated.matchAll(new RegExp('\\.var\\.(glb\\d+_'+name+')\\b','g'))]
-      const unique=[...new Set(matches.map(m=>m[1]))]
-      if(unique.length!==1)throw new Error(`无法明确识别 varip ${name} 的作用域`)
-      keys.push(unique[0])
-    }
-    prepared.fn=function(context){
+    const original=prepared.fn,generated=original.toString(),keys=pineVaripKeys(generated)
+    const varipFields=new Map([...(lowered?.fields??[]),...(linked?.varipFields??[])])
+    if(/\bvarip\b/.test(codeOnly(lowered?.source??this.source))&&!keys.length)throw new Error('Pine 引擎缺少 varip 作用域标记，请重新应用依赖补丁')
+    const owner=this
+    const wrap=body=>async function(context){
+      context.__opentradingSeedFallback=original
+      context.__opentradingSliceRunner=wrap
+      await preparePineCurrency(context,owner.prop?.currency)
       keysByContext.set(context,keys)
       let state=states.get(context)
       if(!state){
@@ -111,33 +163,63 @@ export function installPineRuntimeCompat(){
         states.set(context,state)
         const originalBarstate=context.pine.barstate
         context.pine.barstate={setLive:()=>originalBarstate.setLive(),
-          get isfirst(){return context.idx===0},get islast(){return context.idx===context.length-1},
+          get isfirst(){return context.idx===0},get islast(){return context.idx===context.length-1||(context.__opentradingAlertAfter!=null||context.__opentradingTickLiveFrom!=null)&&state.live.has(state.time)},
           get isnew(){return state.isnew},get isconfirmed(){return state.confirmed},
           get isrealtime(){return state.live.has(state.time)},get ishistory(){return !state.live.has(state.time)},
-          get islastconfirmedhistory(){const last=context.marketData[context.length-1];const lastClosed=closingTime(last,context.timeframe)<=observationTime();return context.idx===context.length-(lastClosed?1:2)&&!state.live.has(state.time)},
+          get islastconfirmedhistory(){
+            if(context.__opentradingTickLiveFrom!=null)return context.idx===context.__opentradingTickLiveFrom-1&&!state.live.has(state.time)
+            if(context.__opentradingAlertAfter!=null)return !state.live.has(state.time)&&(context.idx===context.length-1||context.marketData[context.idx+1]?.closed===false||closingTime(context.marketData[context.idx+1],context.timeframe)>context.__opentradingAlertAfter)
+            const last=context.marketData[context.length-1],lastClosed=typeof last?.closed==='boolean'?last.closed:closingTime(last,context.timeframe)<=observationTime();return context.idx===context.length-(lastClosed?1:2)&&!state.live.has(state.time)
+          },
         }
       }
       const raw=context.marketData[context.idx]
-      const bar=primaryIdentity===`${context.tickerId}|${context.timeframe}`?(primaryBars.get(raw?.openTime)??raw):raw
-      state.time=bar?.openTime??bar?.time
+      const ordered=primarySequence[context.idx]
+      const bar=typeof raw?.closed==='boolean'||raw?.key?raw:primaryIdentity===`${context.tickerId}|${context.timeframe}`?(ordered?.time===raw?.openTime?ordered:primaryBars.get(raw?.openTime)??raw):raw
+      context.__opentradingPriceChart=typeof bar?.key==='string'
+      if(context.__opentradingPriceChart)context.__opentradingPrimarySequence=context.marketData
+      state.time=bar?.key??bar?.openTime??bar?.time
       state.confirmed=typeof bar?.closed==='boolean'?bar.closed:closingTime(bar,context.timeframe)<=observationTime()
+      if(context.__opentradingPriceChart&&!state.confirmed)context.data.closeTime.data[context.data.closeTime.data.length-1]=NaN
       state.isnew=!state.seen.has(state.time)
-      if(!state.confirmed)state.live.add(state.time)
+      if(!state.confirmed||context.__opentradingAlertAfter!=null&&closingTime(bar,context.timeframe)>context.__opentradingAlertAfter||context.__opentradingTickLiveFrom!=null&&context.idx>=context.__opentradingTickLiveFrom)state.live.add(state.time)
       state.seen.add(state.time)
-      return original(context)
+      try{
+        const value=await body(context)
+        if(context.strategy?.config.process_orders_on_close&&state.confirmed)context.__opentradingBroker?.afterClose(closingTime(bar,context.timeframe))
+        return value
+      }finally{if(varipFields.size)bindPineVaripFields(context,varipFields,generated)}
     }
+    prepared.fn=wrap(original)
     return prepared
   }
-  PineTS.prototype._restoreVarState=function(context,snapshot){
-    const retained=(keysByContext.get(context)??[]).map(key=>{
-      const series=context.var[key],value=series?.data?.at(-1)
-      if(value!==null&&typeof value==='object')throw new Error(`varip ${key} 暂只支持标量，不支持数组或对象`)
-      return {key,value}
-    })
-    restore.call(this,context,snapshot)
-    for(const {key,value} of retained){
-      const series=context.var[key],length=snapshot?.main?.var?.[key]?.len
-      if(series?.data&&length>0)series.data[length-1]=value
+  PineTS.prototype._snapshotVarState=function(context){
+    const value=snapshot.call(this,context)
+    taSnapshots.set(value,capturePineTaState(context))
+    if(context.__opentradingOrderedTicks)value.tickPlots=new Map(Object.entries(context.plots).map(([key,plot])=>[key,plot.data?.length??0]))
+    objectSnapshots.set(value,capturePineObjects(context));return value
+  }
+  PineTS.prototype._restoreVarState=function(context,value){
+    const {retained,exempt}=retainPineVarip(context,keysByContext.get(context)??[])
+    restore.call(this,context,value)
+    restorePineTaState(context,taSnapshots.get(value))
+    context.__opentradingBroker?.rollback?.()
+    if(context.__opentradingOrderedTicks&&value){
+      const holders=[context,...(context.lctx?.values?.()??[])],snapshots=[value.main,...(value.lctx??[])]
+      for(const [index,holder] of holders.entries())for(const kind of ['var','let','const','params'])for(const key of Object.keys(holder[kind]??{})){
+        if(snapshots[index]?.[kind]?.[key])continue
+        if(retained.some(item=>item.holder===holder&&item.key===key))holder[kind][key].data.length=value.dataLength+1
+        else delete holder[kind][key]
+      }
+      for(const [key,plot] of Object.entries(context.plots)){
+        if(value.tickPlots?.has(key)){if(Array.isArray(plot.data))plot.data.length=value.tickPlots.get(key)}
+        else delete context.plots[key]
+      }
+    }
+    restorePineObjects(objectSnapshots.get(value),exempt)
+    for(const {holder,key,value:retainedValue} of retained){
+      const series=holder.var[key]
+      if(series?.data?.length)series.data[series.data.length-1]=retainedValue
     }
   }
   Object.defineProperty(Indicator.prototype,installed,{value:true})

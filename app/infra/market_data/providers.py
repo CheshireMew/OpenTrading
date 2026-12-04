@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from contextlib import redirect_stdout
 from datetime import date, datetime, time, timedelta, timezone
 import math
@@ -37,10 +37,22 @@ class PriceProvider(Protocol):
     def fetch(self, instrument: Instrument, provider_symbol: str, start: date, end: date) -> ProviderFetch: ...
 
 
-class YFinanceProvider:
+class _IsolatedPriceProvider:
+    def fetch(self, instrument: Instrument, provider_symbol: str, start: date, end: date) -> ProviderFetch:
+        from app.infra.market_data.sdk_process import sdk_request
+
+        result = sdk_request("price", {"provider": self.name, "instrument": asdict(instrument),
+            "symbol": provider_symbol, "start": start.isoformat(), "end": end.isoformat()})
+        bars = tuple(PriceBar(**{**bar, "observed_at": datetime.fromisoformat(bar["observed_at"])})
+                     for bar in result["bars"])
+        return ProviderFetch(result["provider"], result["provider_symbol"], result["payload"], bars,
+                             tuple(result.get("warnings", ())))
+
+
+class YFinanceProvider(_IsolatedPriceProvider):
     name = "yfinance"
 
-    def fetch(self, instrument: Instrument, provider_symbol: str, start: date, end: date) -> ProviderFetch:
+    def _fetch(self, instrument: Instrument, provider_symbol: str, start: date, end: date) -> ProviderFetch:
         import yfinance as yf
 
         frame = yf.Ticker(provider_symbol).history(
@@ -94,16 +106,18 @@ class YFinanceProvider:
         )
 
 
-class AkShareProvider:
+class AkShareProvider(_IsolatedPriceProvider):
     name = "akshare"
 
-    def fetch(self, instrument: Instrument, provider_symbol: str, start: date, end: date) -> ProviderFetch:
-        import akshare as ak
+    def _fetch(self, instrument: Instrument, provider_symbol: str, start: date, end: date) -> ProviderFetch:
+        if instrument.asset_class != "commodity":
+            import akshare as ak
 
         start_text = start.strftime("%Y%m%d")
         end_text = end.strftime("%Y%m%d")
         if instrument.asset_class == "commodity":
-            raw = ak.futures_foreign_hist(symbol=provider_symbol)
+            from app.infra.market_data.sina_futures import SinaFuturesHistoryClient
+            raw = pd.DataFrame(SinaFuturesHistoryClient().history(provider_symbol))
             raw = _filter_frame_dates(raw, start, end)
             adjusted = raw.copy()
         elif instrument.market == "CN" and instrument.asset_class == "etf":
@@ -141,18 +155,23 @@ class AkShareProvider:
             raise ValueError(f"AKShare does not support {instrument.canonical_code}")
         if raw.empty:
             raise ValueError(f"AKShare returned no data for {provider_symbol}")
-        bars = _bars_from_chinese_frame(raw, adjusted)
+        excluded = [] if instrument.asset_class == "commodity" else None
+        bars = _bars_from_chinese_frame(raw, adjusted, excluded=excluded)
+        if not bars:
+            raise ValueError(f"AKShare returned no valid OHLC data for {provider_symbol}")
+        warnings = (f"excluded {len(excluded)} invalid provider OHLC rows on "
+                    + ", ".join(sorted(set(excluded))),) if excluded else ()
         return ProviderFetch(
             self.name, provider_symbol,
             {"raw": _frame_payload(raw), "adjusted": _frame_payload(adjusted)},
-            bars,
+            bars, warnings,
         )
 
 
-class BaoStockProvider:
+class BaoStockProvider(_IsolatedPriceProvider):
     name = "baostock"
 
-    def fetch(self, instrument: Instrument, provider_symbol: str, start: date, end: date) -> ProviderFetch:
+    def _fetch(self, instrument: Instrument, provider_symbol: str, start: date, end: date) -> ProviderFetch:
         if instrument.market != "CN":
             raise ValueError("BaoStock is used only for mainland China instruments")
         import baostock as bs
@@ -341,20 +360,25 @@ def provider_symbol(database: MarketHistoryDatabase, instrument: Instrument, pro
     return mapped
 
 
-def _bars_from_chinese_frame(raw: pd.DataFrame, adjusted: pd.DataFrame) -> tuple[PriceBar, ...]:
+def _bars_from_chinese_frame(raw: pd.DataFrame, adjusted: pd.DataFrame, *, excluded=None) -> tuple[PriceBar, ...]:
     raw_records = _standardize_chinese_records(raw)
     adjusted_records = {item["date"]: item for item in _standardize_chinese_records(adjusted)}
     bars = []
     for item in raw_records:
         adjusted_item = adjusted_records.get(item["date"], item)
-        bars.append(
-            PriceBar(
+        try:
+            bar = PriceBar(
                 observed_at=_utc_midnight(date.fromisoformat(item["date"])),
                 open=float(item["open"]), high=float(item["high"]), low=float(item["low"]),
                 close=float(item["close"]), adjusted_close=float(adjusted_item["close"]),
                 volume=_number(item.get("volume")),
             )
-        )
+        except (ValueError, TypeError, OverflowError):
+            if excluded is None:
+                raise
+            excluded.append(item["date"])
+            continue
+        bars.append(bar)
     return tuple(sorted(bars, key=lambda item: item.observed_at))
 
 

@@ -1,6 +1,6 @@
 <template>
   <WorkspacePopover ref="popover" class="cw-comparisons" :label="cw('compareSymbols')">
-    <template #trigger><PlusCircleIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('compareSymbols') }}</span><small v-if="activeItems.length">{{ activeItems.length }}</small><ChevronDownIcon class="comparison-chevron" aria-hidden="true" /></template>
+    <template #trigger><PlusCircleIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('compareSymbols') }}</span><small v-if="activeItems.length">{{ activeItems.length }}</small></template>
     <div class="cw-comparison-menu">
       <div class="comparison-menu-top"><button type="button" :disabled="disabled" @click="add"><PlusIcon class="cw-icon" aria-hidden="true" />{{ cw('addComparison') }}</button><select v-model="addMode" :aria-label="cw('comparisonAddMode')"><option v-for="mode in COMPARISON_MODES" :key="mode" :value="mode">{{ cw(comparisonModeLabel(mode)) }}</option></select></div>
       <WorkspaceComparisonRows v-if="activeItems.length" :items="activeItems" editable-mode @edit="(id, action, value) => controller.edit(activeCell, id, action, value)" />
@@ -18,7 +18,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { PlusCircleIcon, PlusIcon, ChevronDownIcon } from '@heroicons/vue/24/outline'
+import { PlusCircleIcon, PlusIcon } from '@heroicons/vue/24/outline'
 import WorkspacePopover from './WorkspacePopover.vue'
 import WorkspaceComparisonRows from './WorkspaceComparisonRows.vue'
 import { cw } from '@/modules/chartWorkspace/locale'
@@ -37,7 +37,6 @@ function add() { popover.value?.close(); emit('add') }
 .cw-comparisons :deep(summary::-webkit-details-marker) { display: none; }
 .cw-comparisons :deep(summary:hover) { background: var(--cw-hover); }
 .cw-comparisons :deep(summary small) { min-width: 16px; padding: 0 3px; border-radius: 3px; background: var(--cw-hover); text-align: center; font-size: 11px; }
-.comparison-chevron { width: 12px; height: 12px; }
 .cw-comparison-menu { width: min(440px, calc(100vw - 24px)); padding: 8px; background: var(--cw-panel); color: var(--cw-text); border: 1px solid var(--cw-border); border-radius: 6px; box-shadow: 0 8px 30px #0003; }
 .comparison-menu-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 3px 6px; }
 .comparison-menu-top button { display: inline-flex; align-items: center; gap: 5px; }

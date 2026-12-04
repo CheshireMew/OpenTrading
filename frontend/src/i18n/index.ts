@@ -1,7 +1,7 @@
 import { createI18n } from 'vue-i18n'
 import zh from './zh-CN.json'
 import en from './en.json'
-import { FALLBACK_LOCALE, resolveInitialLocale } from './config'
+import { FALLBACK_LOCALE, resolveInitialLocale,readStoredLocale } from './config'
 
 const i18n = createI18n({
   legacy: false,
@@ -14,4 +14,5 @@ const i18n = createI18n({
   }
 })
 
+if(typeof window!=='undefined')window.addEventListener('storage',event=>{if(event.key==='locale')i18n.global.locale.value=readStoredLocale()})
 export default i18n

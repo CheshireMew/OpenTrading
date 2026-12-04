@@ -23,6 +23,7 @@ test('notification delivery drains more than one batch and stays deduplicated af
   session = await browserSession()
   const context = await session.context()
   let page = await session.page(context)
+  await page.command('Page.bringToFront')
   const first = await page.evaluate(`
     const { createBrowserResearchApi, evaluateBrowserAlerts } = await import('/src/modules/research/browserResearch.ts');
     const api = createBrowserResearchApi({});
@@ -35,16 +36,17 @@ test('notification delivery drains more than one batch and stays deduplicated af
     if (produced.triggeredCount !== 605) throw new Error('Trigger fixture is incomplete');
     ${mount}
     // One poll is bounded; further focus polls must eventually reach the tail.
-    for (let i = 0; i < 3; i++) { window.dispatchEvent(new Event('focus')); await navigator.locks.request('opentrading:alert-delivery', () => {}) }
+    for (let i = 0; i < 3; i++) { window.dispatchEvent(new Event('focus')); await navigator.locks.request('opentrading:alert-delivery', () => {}); await new Promise(requestAnimationFrame) }
     app.unmount();
     return { delivered: delivered.length, unique: new Set(delivered).size, pending: (await api.listEvents('alert_triggered', true, 500)).total };
   `)
   assert.deepEqual(first, { delivered: 605, unique: 605, pending: 605 })
   await page.close()
   page = await session.page(context)
+  await page.command('Page.bringToFront')
   const reopened = await page.evaluate(`
     ${mount}
-    for (let i = 0; i < 3; i++) { window.dispatchEvent(new Event('focus')); await navigator.locks.request('opentrading:alert-delivery', () => {}) }
+    for (let i = 0; i < 3; i++) { window.dispatchEvent(new Event('focus')); await navigator.locks.request('opentrading:alert-delivery', () => {}); await new Promise(requestAnimationFrame) }
     app.unmount(); return delivered.length;
   `)
   assert.equal(reopened, 0)

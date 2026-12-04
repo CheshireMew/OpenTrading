@@ -22,6 +22,9 @@ import { registerWorkspaceIndicatorDefinitions } from '@/modules/chartWorkspace/
 import { registerMovingAverageDefinitions } from '@/modules/chartWorkspace/movingAverages'
 import { registerWorkspaceDrawingDefaults } from '@/modules/chartWorkspace/drawingDefaults'
 import { installDrawingToolbarIcons } from '@/modules/chartWorkspace/drawingToolbarIcons'
+import { workspaceDrawingOptions } from '@/modules/chartWorkspace/drawingToolCatalog'
+import { installDrawingSettings } from '@/modules/chartWorkspace/drawingSettings'
+import { installDrawingToolbarUtilities } from '@/modules/chartWorkspace/drawingToolbarUtilities'
 import { installIndicatorHelp } from '@/modules/chartWorkspace/indicatorHelp'
 import { localizeChart } from '@/modules/chartWorkspace/localize'
 import { installChartHistory } from '@/modules/chartWorkspace/chartHistory'
@@ -115,7 +118,7 @@ onMounted(async () => {
     animations: { zoom: false, pan: false, autoscale: false, scroll: false },
     layoutMode: 'desktop', persist: false, autofocus: false, bottombar: false,
     topbar: { left: ['style', 'indicators', 'undo-redo'], right: [] },
-    drawings: { tools: ['trendline', 'ray', 'hline', 'vline', 'parallelchannel', 'box', 'fibretracement', 'text', 'arrow', 'freehand', 'datepricerange'] },
+    drawings: workspaceDrawingOptions(),
     ...(props.data === undefined ? { providers: { opentrading: () => provider! } } : {}),
   })
   registerWorkspaceIndicatorDefinitions(); registerMovingAverageDefinitions(); registerWorkspaceDrawingDefaults()
@@ -137,7 +140,8 @@ onMounted(async () => {
   renderer?.bindIndicatorInteraction({ activate: () => {}, enabled: () => !current.drawings.getTool() && !current.drawings.getMode() })
   cell.resetView = () => { current.renderer.set('autoScale', true); renderer?.frameRecentCandles() }
   locale = localizeChart(host.value, () => provider?.catalog ?? [])
-  disposers.push(locale, installDrawingToolbarIcons(host.value), installIndicatorHelp(host.value, () => workspace.value))
+  disposers.push(locale, installDrawingToolbarIcons(host.value), installIndicatorHelp(host.value, () => workspace.value), installDrawingSettings(host.value, () => workspace.value))
+  disposers.push(installDrawingToolbarUtilities(host.value, () => workspace.value))
   const onRange = (range: VisibleRange) => {
     // Vela can paint its resized inner canvas before this host's observer runs.
     // That intermediate frame must not replace the user's remembered range or

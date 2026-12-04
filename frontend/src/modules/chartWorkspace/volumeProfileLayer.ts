@@ -1,6 +1,8 @@
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 import { buildVolumeProfile, profileBarEnd, volumeProfileWindow, VOLUME_PROFILE_DEFAULTS, type VolumeProfile, type VolumeProfileSource } from './volumeProfile'
 import { periodDuration } from './replayModel'
+import {isTickTimeframe} from './intervals.mjs'
+import {cw} from './locale'
 
 export const VOLUME_PROFILE_LAYER = 'opentrading-volume-profile'
 
@@ -13,21 +15,30 @@ registerRendererLayer({
     let canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D | null, memoKey = '', memoSource: VolumeProfileSource | undefined, profile: VolumeProfile | undefined
     return {
       mount(element) { canvas = element; ctx = element.getContext('2d') },
-      render({ data, bars, coords, scale, bounds }) {
+      render({ data, bars, coords, scale, bounds, theme }) {
         if (!ctx) return
         ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height)
         const source = data as VolumeProfileSource | null
         if (!source || bounds.height <= 0 || !bars.length) { memoKey = ''; profile = undefined; return }
         const viewport = coords.visibleTimeRange()
         source.onViewport(viewport)
-        const range = volumeProfileWindow(bars, viewport, source.timeframe, source.cutoff())
+        const tick=isTickTimeframe(source.timeframe),logical=coords.visibleLogicalRange()
+        const range = tick?{from:logical.from,to:logical.to}:volumeProfileWindow(bars, viewport, source.timeframe, source.cutoff())
         if (!range) return
         const inputs = { ...VOLUME_PROFILE_DEFAULTS, ...source.inputs }
         const rows = Math.max(2, Math.min(400, Number(inputs.rows) || VOLUME_PROFILE_DEFAULTS.rows))
-        const key = `${source.revision}:${range.from}:${Math.ceil(range.to / periodDuration(source.dataTimeframe))}:${rows}:${inputs.valueAreaPct}`
-        if (key !== memoKey || source !== memoSource) {
+        const actual=inputs.profileSource==='trades'
+        const drawNote=(message:string)=>{if(!ctx)return;ctx.save();ctx.scale(coords.dpr,coords.dpr);ctx.font=`11px ${theme.fontFamily}`;ctx.fillStyle=theme.textColor;ctx.fillText(message,8,bounds.top+bounds.height-8);ctx.restore()}
+        if(actual){
+          const selected=tick?source.bars.slice(Math.max(0,Math.ceil(logical.from)),Math.floor(logical.to)+1):source.bars.filter(bar=>bar.time>=range.from&&bar.time<range.to)
+          if(!selected.length){source.profileFor?.([]);drawNote(cw('profileTradesempty'));return}
+          try{profile=source.profileFor?.(selected)}catch{profile=undefined;drawNote(cw('profileTradesRangeTooLarge'));return}
+          if(!profile){drawNote(cw('profileTrades'+(source.tradeState?.()??'loading')));return}
+        }
+        const key = `${source.revision}:${range.from}:${tick?range.to:Math.ceil(range.to / periodDuration(source.dataTimeframe))}:${rows}:${inputs.valueAreaPct}`
+        if (!actual&&(key !== memoKey || source !== memoSource)) {
           memoKey = key; memoSource = source
-          profile = buildVolumeProfile(source.bars.filter(bar => bar.time >= range.from && bar.time < range.to &&
+          profile = buildVolumeProfile(tick?source.bars.slice(Math.max(0,Math.ceil(logical.from)),Math.floor(logical.to)+1):source.bars.filter(bar => bar.time >= range.from && bar.time < range.to &&
             (!source.replay || profileBarEnd(bar, source.dataTimeframe) <= range.to)), rows, Number(inputs.valueAreaPct) / 100)
         }
         if (!profile || profile.maxVolume <= 0) return
@@ -52,6 +63,7 @@ registerRendererLayer({
           ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(left + maxWidth + 8, y); ctx.stroke()
         }
         ctx.restore()
+        drawNote(cw(actual?'profileTrades':'profileCandles'))
       },
     }
   },

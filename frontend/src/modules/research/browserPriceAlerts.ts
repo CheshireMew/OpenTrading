@@ -36,7 +36,7 @@ export function createBrowserPriceAlerts(triggered: () => void) {
         refreshAgain = false
         const current = await researchTransaction('readonly', tx => researchAll(tx, 'alerts', 'enabled', 1))
         if (disposed) return
-        rules = current.filter(rule => rule.configuration?.chartSymbolId)
+        rules = current.filter(rule => rule.configuration?.chartSymbolId&&!rule.configuration?.technical)
         const symbols = new Set(rules.map(rule => String(rule.configuration!.chartSymbolId)))
         for (const [symbol, release] of subscriptions) if (!symbols.has(symbol)) {
           release(); subscriptions.delete(symbol); previous.delete(symbol)

@@ -7,6 +7,7 @@ import { COMPARISON_TYPE, COMPARISON_MODES, comparisonMode, comparisonRuntime, n
 import { fromVela, timeframes } from './provider'
 import { cw, symbolName } from './locale'
 import { WorkspaceRenderer } from './chartPresentation'
+import {supportsTimeframe} from './intervals.mjs'
 
 type Scale = ChartConfig['priceScale']
 const previousScales = new WeakMap<Vela, Pick<Scale, 'mode' | 'log'>>()
@@ -87,6 +88,7 @@ export function createWorkspaceComparisons(deps: { workspace: Ref<VelaWorkspace 
       comparisonRuntime(chart.data).paused = paused
       comparisonRuntime(chart.data).replayTime = deps.replayTime
       comparisonRuntime(chart.data).visibleRange = () => WorkspaceRenderer.forHost(cell.host)?.visibleCandleRange() ?? chart.getVisibleRange()
+      comparisonRuntime(chart.data).visibleLogicalRange = () => (chart.renderer.get('opentrading.priceTimeline') as {logicalRange?:{from:number;to:number}}|undefined)?.logicalRange
       for (const action of comparisonRuntime(chart.data).actions.values()) action.activity()
       const changed = () => { syncComparisonChart(chart); revision.value++ }
       const off = [chart.on('indicator:added', changed), chart.on('indicator:removed', changed), chart.on('indicator:visibility', changed),
@@ -122,7 +124,7 @@ export function createWorkspaceComparisons(deps: { workspace: Ref<VelaWorkspace 
     const info = deps.symbols.value.find(item => item.id === id)
     if (!info) return
     const timeframe = timeframes[chart.market.timeframe ?? '60'] ?? chart.market.timeframe ?? '1h'
-    if (!info.timeframes.includes(timeframe)) { deps.onError(new Error(cw('unsupportedTimeframe', { symbol: symbolName(info), timeframe }))); return }
+    if (!supportsTimeframe(info,timeframe)) { deps.onError(new Error(cw('unsupportedTimeframe', { symbol: symbolName(info), timeframe }))); return }
     const color = nextComparisonColor(handles(chart).map(item => String(item.inputValues().color)))
     chart.addNativeIndicator(COMPARISON_TYPE, { inputs: { symbol: info.id, name: symbolName(info), color, mode } })
     syncComparisonChart(chart); revision.value++; deps.dirty()

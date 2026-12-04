@@ -1,0 +1,232 @@
+"""Use the chart's pinned Pine engine; no second RSI/EMA implementation."""
+
+from __future__ import annotations
+import asyncio
+import json
+import subprocess
+import time
+
+from app.contracts.chart_alerts import TechnicalSpec, TechnicalPreview
+from app.contracts.chart_tpo import TpoCheckpoint
+from app.infra.executor import run_workspace
+from app.infra.node_runtime import resolve_node
+from app.infra.worker_process import start_worker
+from app.services.chart_history_validation import validate_chart_history_page
+from app.services.chart_custom_intervals import supports_timeframe
+from app.domain.market.chart_intervals import has_trading_sessions
+from app.services.chart_workspace_market import close_boundary
+from config import settings
+from config.settings import BASE_DIR
+
+
+class ChartTechnicalAlerts:
+    def __init__(self, market, *, slots=None, timeout=None):
+        self.market = market
+        self.slots = slots if slots is not None else asyncio.Semaphore(settings.PINE_RUN_CONCURRENCY)
+        self.timeout = timeout or settings.PINE_RUN_TIMEOUT_SECONDS
+        self.processes = set()
+        self.closed = False
+
+    async def history(self, symbol, spec, end, *, after=None):
+        info = await self.market.resolve(symbol)
+        if not supports_timeframe(info, spec.timeframe):
+            raise ValueError(f"{info.name} 不支持 {spec.timeframe}")
+        if info.metadata.get("data_status") == "delayed":
+            latest = await self.market.replay_bars(symbol, spec.timeframe, limit=1, start=None, end=end)
+            if latest.bars:
+                end = min(end, latest.bars[-1].closeTime)
+        minimum = max(
+            [2, getattr(spec.chart, "atrLength", 14) if getattr(spec.chart, "method", None) == "atr" else 2]
+            + [
+                max(
+                    condition.period + 2 if condition.left in {"rsi", "sma", "ema"} else 2,
+                    condition.right_period + 2 if condition.right in {"rsi", "sma", "ema"} else 2,
+                )
+                for condition in spec.conditions
+            ]
+        )
+        if spec.kind == "footprint":
+            minimum = max(minimum, max((condition.lookback or 1) + 1 for condition in spec.conditions))
+            if info.metadata.get("has_volume") is False or info.close_only:
+                raise ValueError("该品种没有足迹警报需要的 OHLC 和真实成交量")
+            if spec.footprint.calculation == "ticks" and (
+                info.exchange != "binance" or info.market != "spot" or close_boundary(0, spec.timeframe) > 86400000
+            ):
+                raise ValueError("交易所主动方向足迹警报只支持 Binance 现货的日内和日线周期")
+        needed = max(spec.initial_bars, minimum)
+        incremental_start = None
+        if spec.kind == "tpo" and after is not None:
+            previous = await self.market.replay_bars(symbol, spec.timeframe, limit=1, start=None, end=after)
+            if not previous.bars or not previous.bars[-1].closed or previous.bars[-1].closeTime > after:
+                raise ValueError("TPO 警报的衔接行情不可用")
+            incremental_start = previous.bars[-1].time
+        if incremental_start is not None:
+            start = incremental_start
+        elif spec.seed_start is None:
+            bars, before = [], end
+            while len(bars) < needed:
+                data = await self.market.replay_bars(
+                    symbol, spec.timeframe, limit=min(1000, needed - len(bars)), start=None, end=before
+                )
+                batch = [bar for bar in data.bars if bar.closed and bar.closeTime <= before]
+                if not batch:
+                    break
+                if bars and batch[-1].time >= bars[0].time:
+                    raise ValueError("技术警报历史分页没有前进")
+                bars = batch + bars
+                before = batch[0].time
+            if len(bars) < minimum:
+                raise ValueError("所选区间没有足够的已收盘历史")
+            start = bars[0].time
+        else:
+            start = spec.seed_start
+        bars, cursor = [], start
+        while cursor < end:
+            data = await self.market.replay_bars(symbol, spec.timeframe, limit=1000, start=cursor, end=end)
+            needs_ohlc = (
+                spec.kind in {"strategy", "footprint", "tpo"}
+                or spec.chart is not None
+                and (
+                    spec.chart.type == "heikinashi"
+                    or getattr(spec.chart, "method", None) == "atr"
+                    or getattr(spec.chart, "source", None) == "ohlc"
+                )
+            )
+            batch = validate_chart_history_page(data, cursor, end, bars[-1] if bars else None, require_ohlc=needs_ohlc)
+            info = data.symbol
+            if not batch:
+                next_start = data.replay_coverage.next_start if data.replay_coverage else None
+                if next_start is not None and cursor < next_start < end:
+                    cursor = next_start
+                    continue
+                break
+            bars.extend(batch)
+            cursor = batch[-1].closeTime
+        if len(bars) < 2:
+            raise ValueError("技术警报至少需要两根已收盘 K 线")
+        if (
+            not has_trading_sessions(info)
+            and info.market not in {"alpha", "web3"}
+            and (
+                bars[0].time >= close_boundary(start, spec.timeframe)
+                or close_boundary(bars[-1].closeTime, spec.timeframe) <= end
+            )
+        ):
+            raise ValueError("技术警报的历史行情不完整")
+        if (
+            any(condition.left == "volume" for condition in spec.conditions)
+            and info.metadata.get("has_volume") is False
+        ):
+            raise ValueError("该品种没有真实成交量，不能创建成交量条件")
+        return info, bars
+
+    async def compute(self, symbol, spec: TechnicalSpec, *, after=None, end=None, adopt=False, checkpoint=None):
+        if self.closed:
+            raise ValueError("技术警报计算服务已关闭")
+        async with self.slots:
+            if self.closed:
+                raise ValueError("技术警报计算服务已关闭")
+            if adopt:
+                checkpoint = None
+            if checkpoint is not None:
+                checkpoint = TpoCheckpoint.model_validate(checkpoint)
+                if spec.kind != "tpo" or checkpoint.symbol != symbol or checkpoint.through != after:
+                    raise ValueError("TPO 参数或检查进度已改变，请重新保存警报")
+            info, bars = await self.history(
+                symbol,
+                spec,
+                end if end is not None else int(time.time() * 1000),
+                after=after if checkpoint is not None else None,
+            )
+            if self.closed:
+                raise ValueError("技术警报计算服务已关闭")
+            host = settings.API_HOST if settings.API_HOST not in {"0.0.0.0", "::"} else "127.0.0.1"
+            if ":" in host:
+                host = "[" + host + "]"
+            payload = {
+                "spec": spec.model_dump(exclude_none=True),
+                "symbol": info.model_dump(),
+                "bars": [bar.model_dump() for bar in bars],
+                "after": after if after is not None else 9_007_199_254_740_991,
+                "checkpoint": checkpoint.model_dump(exclude_none=True) if checkpoint is not None else None,
+                "api": f"http://{host}:{settings.API_PORT}/api/v1/chart-workspace",
+            }
+
+            def spawn():
+                process, job = start_worker(
+                    [resolve_node(), str(BASE_DIR / "frontend/scripts/pine-alert-worker.mjs")],
+                    input_payload=json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8"),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    cwd=BASE_DIR,
+                )
+                # start_worker has finished and closed the ownership/input pipe.
+                process.stdin = None
+                return process, job
+
+            spawning = asyncio.create_task(run_workspace(spawn))
+            process = job = None
+            try:
+                try:
+                    process, job = await asyncio.shield(spawning)
+                except asyncio.CancelledError:
+                    process, job = await spawning
+                    raise
+                self.processes.add(process)
+                stdout, stderr = await asyncio.to_thread(process.communicate, timeout=self.timeout)
+                frames = [
+                    json.loads(line.split(b"\t", 1)[1])
+                    for line in stdout.splitlines()
+                    if line.startswith(b"OPENTRADING_ALERT\t")
+                ]
+                if not frames:
+                    raise ValueError("技术警报引擎没有返回结果：" + stderr.decode("utf-8", "replace")[-1200:])
+                result = frames[-1]
+                if process.returncode or result.get("error"):
+                    raise ValueError(result.get("error") or "技术警报计算失败")
+                engine = f"{result['engine']}/{result['adapter']}"
+                if spec.engine and spec.engine != engine and not adopt:
+                    raise ValueError("技术警报的计算引擎已改变，请重新保存并核验此警报")
+                updated = spec.model_copy(
+                    update={
+                        "seed_start": result["seed_start"],
+                        "initial_through": result["through"] if adopt else spec.initial_through,
+                        "engine": engine,
+                    }
+                )
+                return TechnicalPreview(
+                    spec=updated,
+                    symbol=info,
+                    through=result["through"],
+                    barCount=result["barCount"],
+                    sourceBarCount=result["sourceBarCount"],
+                    alerts=result["alerts"],
+                    warnings=[str(row.get("message", "")) for row in result.get("warnings", [])],
+                    checkpoint=result.get("checkpoint"),
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ValueError("技术警报计算超时，已终止对应进程") from exc
+            finally:
+                if process:
+                    if process.poll() is None:
+                        process.terminate()
+                    try:
+                        await asyncio.to_thread(process.wait, timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        await asyncio.to_thread(process.wait)
+                    self.processes.discard(process)
+                    for stream in (process.stdout, process.stderr):
+                        if stream:
+                            stream.close()
+                if job:
+                    job.close()
+
+    async def preview(self, symbol, spec):
+        return await self.compute(symbol, spec, adopt=True)
+
+    async def close(self):
+        self.closed = True
+        for process in self.processes.copy():
+            if process.poll() is None:
+                process.terminate()

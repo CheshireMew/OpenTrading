@@ -1,4 +1,5 @@
 """Chart pattern search jobs share the chart's venue routing and candle store."""
+
 from __future__ import annotations
 
 import asyncio
@@ -18,6 +19,8 @@ from app.contracts.chart_workspace import ChartBar, ChartSymbol
 from app.domain.chart_patterns import PatternMatcher, PatternSearchCancelled, chart_bars
 from app.domain.market.candles import candle_end_ms, current_candle_open_ms
 from app.domain.market.constants import timeframe_to_milliseconds
+from app.domain.market.chart_intervals import interval_bounds, shift_interval
+from app.services.chart_custom_intervals import supports_timeframe
 from app.infra.executor import run_compute
 from app.infra.market_calendar import session_dates
 from utils.logger import logger
@@ -36,23 +39,37 @@ class HistoryBlock:
 
 
 def advance(stamp: int, timeframe: str, count: int) -> int:
-    if timeframe.endswith("M"):
-        for _ in range(count):
-            stamp = candle_end_ms(stamp, timeframe)
-        return stamp
+    if timeframe.endswith("M") or timeframe.endswith(("m", "h")) and DAY % timeframe_to_milliseconds(timeframe):
+        return shift_interval(stamp, timeframe, count)
     return stamp + count * timeframe_to_milliseconds(timeframe)
 
 
 def valid_bar(bar: ChartBar, cutoff: int) -> bool:
-    return bar.closed and bar.closeTime <= cutoff and bar.closeTime > bar.time and all(
-        math.isfinite(value) and value > 0 for value in (bar.open, bar.high, bar.low, bar.close))
+    return (
+        bar.closed
+        and bar.closeTime <= cutoff
+        and bar.closeTime > bar.time
+        and all(math.isfinite(value) and value > 0 for value in (bar.open, bar.high, bar.low, bar.close))
+    )
 
 
 def discontinuities(bars: list[ChartBar], info: ChartSymbol, timeframe: str) -> list[bool]:
     """Closed sessions aren't holes. Missing candles inside sessions are holes."""
     if len(bars) < 2:
         return []
-    gaps = [right.time != candle_end_ms(left.time, timeframe) for left, right in zip(bars, bars[1:])]
+    gaps = [right.time != left.closeTime for left, right in zip(bars, bars[1:])]
+    if info.market in {"stock", "etf", "fx", "commodity"}:
+        from app.services.chart_replay_coverage import daily_replay_coverage, index_replay_coverage
+
+        for index, (left, right) in enumerate(zip(bars, bars[1:])):
+            if not gaps[index]:
+                continue
+            if timeframe.endswith(("d", "w", "M")):
+                coverage = daily_replay_coverage(info, timeframe, left.closeTime, right.time, [], 1000)
+            else:
+                coverage = index_replay_coverage(info, left.closeTime, right.time, [], 1000)
+            gaps[index] = not coverage.complete
+        return gaps
     if not any(gaps) or info.market not in {"index", "fx", "commodity"} or timeframe.endswith(("w", "M")):
         return gaps
     zone = ZoneInfo(info.timezone)
@@ -61,6 +78,7 @@ def discontinuities(bars: list[ChartBar], info: ChartSymbol, timeframe: str) -> 
     calendar_market = "US"
     if info.market == "index":
         from app.domain.market.index_catalog import INDEX_CATALOG
+
         instrument = INDEX_CATALOG.get(info.symbol)
         calendar_market = instrument.market if instrument else "US"
         if info.symbol == "US_DXY":
@@ -91,6 +109,7 @@ def discontinuities(bars: list[ChartBar], info: ChartSymbol, timeframe: str) -> 
     trading_spans.sort()
     span_ends = [right for _, right in trading_spans]
     import bisect
+
     for index, (left, right) in enumerate(zip(bars, bars[1:])):
         if gaps[index]:
             following = candle_end_ms(left.time, timeframe)
@@ -133,9 +152,16 @@ class ChartPatternSearch:
         # without another history read or CPU scan, including a fresh job id
         # so cancelling this request cannot affect another visitor's job.
         now = int(time.time() * 1000)
-        previous = next((job for job in reversed(self.jobs.values())
-            if job.status == "completed" and job.request == request
-            and self.reuse_until.get(job.id, 0) > time.monotonic()), None)
+        previous = next(
+            (
+                job
+                for job in reversed(self.jobs.values())
+                if job.status == "completed"
+                and job.request == request
+                and self.reuse_until.get(job.id, 0) > time.monotonic()
+            ),
+            None,
+        )
         if previous is not None:
             job = previous.model_copy(update={"id": uuid4().hex, "created_at": now})
             until = self.reuse_until[previous.id]
@@ -146,9 +172,12 @@ class ChartPatternSearch:
         if len(self.tasks) >= 2:
             raise PatternSearchCapacityError("已有两项走势搜索正在运行，请稍后重试")
         info = await self.market.resolve(request.symbol)
-        if info.market not in {"spot", "usdm"} or info.symbol.upper().replace("-", "").replace("/", "") != "BTC" + info.currency.upper():
+        if (
+            info.market not in {"spot", "usdm"}
+            or info.symbol.upper().replace("-", "").replace("/", "") != "BTC" + info.currency.upper()
+        ):
             raise ValueError("相似走势目前仅对 BTC 开放")
-        if request.timeframe not in info.timeframes:
+        if not supports_timeframe(info, request.timeframe):
             raise ValueError("当前品种不支持所选周期")
         # Resolve may await catalogue I/O; capacity must be checked again.
         if len(self.tasks) >= 2:
@@ -214,10 +243,16 @@ class ChartPatternSearch:
             source = info.exchange
             if values is None or not len(values):
                 page = await self.market.bars(info.id, timeframe, HISTORY_BATCH, fetch_start, end - 1)
-                values = await run_compute(lambda: np.asarray([
-                    [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime, bar.closeOnly]
-                    for bar in page.bars if fetch_start <= bar.time < end and valid_bar(bar, end)
-                ], dtype=np.float64).reshape(-1, 8))
+                values = await run_compute(
+                    lambda: np.asarray(
+                        [
+                            [bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume, bar.closeTime, bar.closeOnly]
+                            for bar in page.bars
+                            if fetch_start <= bar.time < end and valid_bar(bar, end)
+                        ],
+                        dtype=np.float64,
+                    ).reshape(-1, 8)
+                )
                 source = page.source
             if cached is not None:
                 values = np.concatenate((cached.rows, values))
@@ -241,12 +276,23 @@ class ChartPatternSearch:
         return HistoryBlock(rows, end, cached.source, cached.expires)
 
     async def _query(self, request, cutoff):
-        result = await self.market.replay_bars(request.symbol, request.timeframe, 501 if request.start is not None else request.bars + 2,
-            request.start, cutoff)
-        bars = sorted({bar.time: bar for bar in result.bars if valid_bar(bar, cutoff) and
-            (request.start is None or bar.time >= request.start)}.values(), key=lambda bar: bar.time)
+        result = await self.market.replay_bars(
+            request.symbol,
+            request.timeframe,
+            501 if request.start is not None else request.bars + 2,
+            request.start,
+            cutoff,
+        )
+        bars = sorted(
+            {
+                bar.time: bar
+                for bar in result.bars
+                if valid_bar(bar, cutoff) and (request.start is None or bar.time >= request.start)
+            }.values(),
+            key=lambda bar: bar.time,
+        )
         if request.start is None:
-            bars = bars[-request.bars:]
+            bars = bars[-request.bars :]
             if len(bars) != request.bars:
                 raise ValueError("所选时间之前没有足够的已收盘 K 线，请缩短走势长度")
         if not 12 <= len(bars) <= 500:
@@ -293,13 +339,14 @@ class ChartPatternSearch:
                 if months:
                     lower = max(lower, min(months))
             if info.session == "24x7":
-                aligned = current_candle_open_ms(lower, request.timeframe)
-                lower = aligned if aligned == lower else candle_end_ms(aligned, request.timeframe)
+                aligned, closing = interval_bounds(lower, request.timeframe)
+                lower = aligned if aligned == lower else closing
             if lower >= upper:
                 raise ValueError("搜索范围必须早于所选走势，且位于品种可用历史内")
             matcher = PatternMatcher(query, request.horizon, request.match_amplitude, stop)
-            result = PatternSearchResult(symbol=info, timeframe=request.timeframe, query=query,
-                matches=[], search_start=lower, search_end=upper)
+            result = PatternSearchResult(
+                symbol=info, timeframe=request.timeframe, query=query, matches=[], search_start=lower, search_end=upper
+            )
             job.progress.phase = "loading_history"
             job.progress.total = upper - lower
             cursor, next_cursor, carry = lower, lower, np.empty((0, 8), dtype=np.float64)
@@ -309,7 +356,13 @@ class ChartPatternSearch:
                 # Venue adapters retain their normal upstream page limits.
                 while len(pending) < 3 and next_cursor < upper:
                     end = min(advance(next_cursor, request.timeframe, HISTORY_BATCH), upper)
-                    pending.append((next_cursor, end, asyncio.create_task(self._history_page(info, request.timeframe, next_cursor, end))))
+                    pending.append(
+                        (
+                            next_cursor,
+                            end,
+                            asyncio.create_task(self._history_page(info, request.timeframe, next_cursor, end)),
+                        )
+                    )
                     next_cursor = end
                 cursor, end, task = pending.popleft()
                 page = await task
@@ -318,15 +371,19 @@ class ChartPatternSearch:
                     result.sources.append(page.source)
                 combined = np.concatenate((carry, rows)) if len(carry) else rows
                 breaks = combined[1:, 0] != combined[:-1, 6]
-                if breaks.any() and info.market in {"index", "fx", "commodity"}:
-                    breaks = await self._compute(job, lambda: discontinuities(chart_bars(combined), info, request.timeframe))
-                result.skipped_gaps += int(np.count_nonzero(breaks[max(0, len(carry) - 1):]))
+                if breaks.any() and info.market in {"index", "fx", "commodity", "stock", "etf"}:
+                    breaks = await self._compute(
+                        job, lambda: discontinuities(chart_bars(combined), info, request.timeframe)
+                    )
+                result.skipped_gaps += int(np.count_nonzero(breaks[max(0, len(carry) - 1) :]))
                 if len(rows):
-                    result.available_start = result.available_start if result.available_start is not None else int(rows[0, 0])
+                    result.available_start = (
+                        result.available_start if result.available_start is not None else int(rows[0, 0])
+                    )
                     result.available_end = int(rows[-1, 6])
                 result.examined_bars += len(rows)
                 await self._compute(job, lambda: matcher.scan_rows(combined, breaks, len(carry)))
-                carry = combined[-(len(query) + request.horizon - 1):].copy()
+                carry = combined[-(len(query) + request.horizon - 1) :].copy()
                 cursor = end
                 job.progress.completed = cursor - lower
                 job.progress.examined_bars = result.examined_bars
@@ -335,8 +392,12 @@ class ChartPatternSearch:
             result.matches = [PatternMatch.model_validate(match, from_attributes=True) for match in matches]
             matcher.check()
             result.examined_windows = matcher.examined_windows
-            result.partial = result.skipped_gaps > 0 or result.available_start is None or result.available_start > lower or (
-                info.session == "24x7" and (result.available_end or 0) < upper)
+            result.partial = (
+                result.skipped_gaps > 0
+                or result.available_start is None
+                or result.available_start > lower
+                or (info.session == "24x7" and (result.available_end or 0) < upper)
+            )
             job.result = result
             job.status = "completed"
             self.reuse_until[job.id] = time.monotonic() + RESULT_REUSE_SECONDS

@@ -13,6 +13,7 @@ from urllib.request import Request, urlopen
 import httpx
 
 from app.product import APP_VERSION
+from app.infra.executor import check_external_cancellation
 from app.infra.structured_data import StructuredDataError, dumps_json, load_json_response, read_bounded_response
 
 
@@ -83,9 +84,11 @@ class UrllibJsonTransport:
 class HttpxJsonTransport(UrllibJsonTransport):
     """Official data feeds with modern connection handling and bounded reads."""
 
-    def __init__(self, policy: HttpPolicy | None = None, *, transport: httpx.BaseTransport | None = None):
+    def __init__(self, policy: HttpPolicy | None = None, *, transport: httpx.BaseTransport | None = None,
+                 allow_compression: bool = False):
         super().__init__(policy)
         self.transport = transport
+        self.allow_compression = allow_compression
 
     def get_json(self, url: str, params: dict[str, str], headers: dict[str, str]) -> Any:
         request = Request(_url_with_query(url, params), headers=_request_headers(headers))
@@ -103,11 +106,12 @@ class HttpxJsonTransport(UrllibJsonTransport):
     def _open(self, request: Request, *, timeout: float):
         try:
             with httpx.Client(timeout=timeout, follow_redirects=True, transport=self.transport) as client:
-                headers = {"Accept-Encoding": "identity", **dict(request.header_items())}
+                headers = {**({} if self.allow_compression else {"Accept-Encoding": "identity"}),
+                           **dict(request.header_items())}
                 with client.stream("GET", request.full_url, headers=headers) as response:
                     if response.status_code >= 400:
                         raise HTTPError(request.full_url, response.status_code, response.reason_phrase, response.headers, None)
-                    if response.headers.get("Content-Encoding", "identity").lower() not in {"", "identity"}:
+                    if not self.allow_compression and response.headers.get("Content-Encoding", "identity").lower() not in {"", "identity"}:
                         raise StructuredDataError("response.unsupported_encoding", _safe_endpoint(request.full_url),
                             "feed must honor identity encoding so the byte budget applies before decompression")
                     yield _HttpxReader(response)
@@ -118,13 +122,14 @@ class HttpxJsonTransport(UrllibJsonTransport):
 class _HttpxReader:
     def __init__(self, response: httpx.Response):
         self.headers = response.headers
-        self.chunks = iter(response.iter_bytes(chunk_size=65536))
+        self.chunks = iter(response.iter_bytes())
         self.buffer = bytearray()
 
     def read(self, size: int) -> bytes:
         if size < 0:
             raise ValueError("A bounded response read is required")
         while len(self.buffer) < size:
+            check_external_cancellation()
             chunk = next(self.chunks, None)
             if chunk is None:
                 break
@@ -169,9 +174,10 @@ def read_request(
 def _request_with_retry(request: Request, policy: HttpPolicy, reader: Any, *, opener=None) -> Any:
     endpoint = _safe_endpoint(request.full_url)
     for attempt in range(1, policy.attempts + 1):
+        check_external_cancellation()
         try:
             with (opener or urlopen)(request, timeout=policy.timeout_seconds) as response:  # noqa: S310
-                return reader(response)
+                return reader(_CancellableReader(response))
         except HTTPError as exc:
             retryable = exc.code == 429 or exc.code >= 500
             if not retryable or attempt == policy.attempts:
@@ -183,8 +189,23 @@ def _request_with_retry(request: Request, policy: HttpPolicy, reader: Any, *, op
                 _log_failure(endpoint, attempt, policy.attempts, exc)
                 raise
             _log_retry(endpoint, attempt, policy.attempts, exc)
+        check_external_cancellation()
         sleep(policy.retry_delay_seconds * (2 ** (attempt - 1)))
     raise RuntimeError("HTTP retry loop ended without a result")
+
+
+class _CancellableReader:
+    def __init__(self, response):
+        self.response = response
+
+    def __getattr__(self, name):
+        return getattr(self.response, name)
+
+    def read(self, *args):
+        check_external_cancellation()
+        result = self.response.read(*args)
+        check_external_cancellation()
+        return result
 
 
 def _log_retry(endpoint: str, attempt: int, attempts: int, error: Exception) -> None:

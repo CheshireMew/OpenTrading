@@ -24,7 +24,7 @@ for (const missing of [null, 0, 3, 7]) test(missing === null ? 'complete Pine se
     assert.equal(result.equity.length, 40)
     assert.equal(result.provenance.bars, 40)
   } else {
-    await assert.rejects(pending, /缺口|不完整/)
+    await assert.rejects(pending, /缺口|不完整|Market history contains a gap/)
     assert.equal(outputs.includes('result.json'), false)
   }
 })

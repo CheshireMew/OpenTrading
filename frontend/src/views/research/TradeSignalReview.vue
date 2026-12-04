@@ -13,7 +13,7 @@
       <AppFeedback :message="error" />
       <AppFeedback :message="feedback" kind="success" />
 
-      <section class="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+      <section class="grid grid-cols-2 gap-3 xl:grid-cols-5">
         <article v-for="card in statCards" :key="card.label" class="app-panel p-5">
           <p class="text-xs font-semibold uppercase tracking-wider app-muted">{{ card.label }}</p>
           <p class="mt-2 text-2xl font-semibold text-stone-950 dark:text-white">{{ card.value }}</p>

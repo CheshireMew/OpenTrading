@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
 
 function load(name, modules = {}) {
   const exports = {}
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  new Function('require', 'exports', code)(id => id === 'vue' ? vue : id === './quoteFreshness' ? load('quoteFreshness') : modules[id], exports)
+  new Function('require', 'exports', code)(id => id === 'vue' ? vue : id==='./intervals.mjs'?intervals:['./quoteFreshness','./paperCapital','./paperJournalModel','./executionCosts','./fundingHistory','./replayPeers','./replaySession','./paperMargin'].includes(id) ? load(id.slice(2), modules) : modules[id], exports)
   return exports
 }
 const model = load('replayModel')
@@ -22,7 +23,304 @@ test('alert freshness allows the declared index delay but never reuses an earlie
 })
 const { formatQuantity, quantityAtPercent, quantityPercent, quantityForAmount } = sizing
 const { ReplayPacer, ReplayAccount, aggregateMinute, periodStart, periodEnd, replayDateTime, replayDateInput } = model
+
+test('corn contract budgets, partial exits and restored P&L settle in dollars while prices stay in cents',()=>{
+  const account=new ReplayAccount();account.pointValue=50;account.initialBalance=50000;account.reset(400)
+  const quantity=sizing.quantityForOrder(40000,1,'market',400,400,account.costs,account.margin,1,undefined,50)
+  assert.equal(quantity,2);assert.equal(sizing.quantityForAmount(20000,400,1,50),1)
+  assert.equal(account.place(1,'market',400,quantity,1),true)
+  assert.equal(account.used,40000);assert.equal(account.available,10000)
+  account.quote(400.25,2);assert.equal(account.unrealized,25)
+  assert.equal(account.close(3,'manual',400.25,1),true)
+  assert.equal(account.trades[0].grossProfit,12.5)
+  const restored=new ReplayAccount();restored.restore(account.snapshot())
+  assert.equal(restored.pointValue,50);assert.equal(restored.unrealized,12.5)
+  assert.equal(restored.close(4,'manual',401),true);assert.equal(restored.realized,62.5)
+  const legacy={...account.snapshot()};delete legacy.pointValue
+  const old=new ReplayAccount();old.pointValue=50;old.restore(legacy);assert.equal(old.pointValue,1)
+})
+
+test('futures fees, execution evidence and isolated and cross maintenance use contract notional',()=>{
+  const account=new ReplayAccount();account.pointValue=100;account.initialBalance=50000;account.reset(2000)
+  account.margin={mode:'isolated',leverage:10,maintenance:.01};account.costs={maker:0,taker:.001,funding:false,spread:.0002}
+  assert.equal(account.place(1,'market',2000,1,1),true)
+  near(account.position.entryFee,200.02);near(account.used,20002)
+  near(account.position.entryExecution.spreadCost,20)
+  const {validExecutionFill}=load('executionCosts')
+  assert.equal(validExecutionFill(account.position.entryExecution,1,1,2000.2,100),true)
+  assert.equal(validExecutionFill(account.position.entryExecution,1,1,2000.2),false)
+  const snapshot=account.snapshot(),restored=new ReplayAccount();restored.restore(snapshot)
+  near(restored.liquidationPrice,account.liquidationPrice)
+  account.quote(2001,2);near(account.unrealized,80)
+  assert.equal(account.close(3),true);near(account.trades[0].grossProfit,59.99);near(account.trades[0].exitFee,200.07999)
+  const cross=new ReplayAccount();cross.pointValue=50;cross.reset(400);cross.margin={mode:'cross',leverage:10,maintenance:.01}
+  assert.equal(cross.place(1,'market',400,2,1),true)
+  const {crossMarginPortfolio}=load('paperCapital')
+  near(crossMarginPortfolio([cross],100000).maintenance,400)
+})
 const minute = (time, open = 100, high = 104, low = 98, close = 102) => ({ time, closeTime: time + 60000, open, high, low, close, volume: 2, closed: true })
+
+test('equity replay closes a session-date candle at its actual early close',()=>{
+  const time=Date.UTC(2025,10,28),closeTime=time+18*3600000,bounds={time,closeTime}
+  const first=aggregateMinute(undefined,minute(time+14.5*3600000),'1d',0,bounds)
+  assert.equal(first.time,time);assert.equal(first.closeTime,closeTime);assert.equal(first.closed,false)
+  const last=aggregateMinute(first,minute(closeTime-60000,102,108,101,107),'1d',0,bounds)
+  assert.equal(last.closed,true);assert.equal(last.closeTime,closeTime);assert.equal(last.volume,4);assert.equal(last.high,108)
+  const {freshAlertQuote}=load('quoteFreshness')
+  assert.equal(freshAlertQuote({id:'yahoo:stock:AAPL',updated_at:time},time+15*60000),true)
+  assert.equal(freshAlertQuote({id:'yahoo:etf:SPY',updated_at:time},time+86400000),false)
+})
+
+const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<=Math.max(1,Math.abs(expected))*1e-9,`${actual} != ${expected}`)
+
+test('market price costs apply in both directions, remain separate from fees, and match the executable P&L',()=>{
+  const costs={maker:.001,taker:.002,funding:false,spread:.02,slippage:.01,impactDepth:10000},quantity=20
+  const impact=quantity*100/(99*10000+quantity*100),buy=101*1.01*(1+impact),sell=99*.99*(1-impact)
+  for(const side of [1,-1]){
+    const account=new ReplayAccount();account.reset(100);account.costs=costs
+    assert.equal(account.place(side,'market',100,quantity,1),true)
+    near(account.position.price,side===1?buy:sell);assert.equal(account.price,100)
+    const expected=(sell-buy)*quantity-(buy+sell)*quantity*.002
+    near(account.realized+account.executableUnrealized,expected)
+    const preview=account.estimateClose();assert.equal(account.close(2),true)
+    near(account.trades[0].profit,expected);near(preview.profit,expected)
+    near(account.fees,(buy+sell)*quantity*.002)
+    const priceCosts=account.priceCosts
+    near(priceCosts.spread+priceCosts.slippage+priceCosts.impact,(buy-sell)*quantity)
+    near(account.balance,100000+expected)
+    assert.ok(account.trades[0].exitExecution&&account.trades[0].entryExecution)
+  }
+})
+
+test('limits use executable bid/ask prices, keep their price protection and exclude market impact',()=>{
+  const account=new ReplayAccount();account.reset(100);account.costs={maker:.001,taker:.002,funding:false,spread:.02,slippage:.1,impactDepth:1}
+  account.place(1,'limit',90,2,0);near(account.reserved,180.18)
+  account.quote(90,1);assert.equal(account.position,undefined,'The chart touching a limit does not prove the ask reached it')
+  account.quote(89,2);near(account.position.price,89.89)
+  assert.equal(account.entries[0].execution.slippageCost,0);assert.equal(account.entries[0].execution.impactCost,0)
+  account.setProtection({takeProfit:100},3);account.quote(100.5,4);assert.ok(account.position)
+  account.quote(102,5);near(account.trades[0].exit,100.98);near(account.trades[0].exitFee,100.98*2*.001)
+  const marketable=new ReplayAccount();marketable.reset(100);marketable.costs=account.costs
+  marketable.place(1,'limit',100.5,1,0);assert.equal(marketable.position,undefined)
+  assert.equal(marketable.move('entry',103,1),true);near(marketable.position.price,101);near(marketable.entries[0].fee,101*.002)
+  assert.equal(marketable.place(-1,'limit',98,1,2),true);near(marketable.trades[0].exit,99)
+  assert.equal(marketable.trades[0].exitExecution.slippageCost,0)
+})
+
+test('stop triggers and historical touches use bid/ask once before adding slippage and size impact',()=>{
+  const {executionFill,executionReference}=load('executionCosts')
+  for(const side of [1,-1]){
+    const target=side===1?105:95,account=new ReplayAccount();account.reset(100);account.costs={maker:0,taker:0,funding:false,spread:.02,slippage:.01,impactDepth:10000}
+    assert.equal(account.place(side,'stop',target,2,0),true)
+    account.consume(minute(60000,100,side===1?104:101,side===1?99:95.5,100))
+    const expected=executionFill(executionReference(target,side,account.costs),side,2,account.costs)
+    near(account.position.price,expected.price);near(account.entries[0].execution.referencePrice,expected.referencePrice)
+    assert.ok(account.entries[0].execution.slippageCost>0)
+    const gap=new ReplayAccount();gap.reset(100);gap.costs=account.costs;gap.place(side,'stop',target,2,0)
+    const opening=side===1?110:90;gap.consume(minute(60000,opening,opening+1,opening-1,opening))
+    near(gap.position.price,executionFill(opening,side,2,gap.costs).price)
+  }
+})
+
+test('amount sizing and reservations include price costs without exceeding cash, isolated or cross budgets',()=>{
+  const {quantityForOrder}=sizing,{executionReference}=load('executionCosts')
+  for(const mode of ['cash','isolated','cross'])for(const side of [1,-1])for(const kind of ['market','limit','stop']){
+    const account=new ReplayAccount();account.initialBalance=1000;account.reset(100)
+    account.margin=mode==='cash'?{mode,leverage:1,maintenance:0}:{mode,leverage:10,maintenance:.005}
+    account.costs={maker:.001,taker:.002,funding:false,spread:.01,slippage:.005,impactDepth:100000}
+    const price=kind==='market'?100:kind==='limit'?(side===1?90:110):(side===1?110:90)
+    const quantity=quantityForOrder(1000,side,kind,price,100,account.costs,account.margin,.000001)
+    assert.ok(quantity>0);assert.equal(account.place(side,kind,price,quantity,0),true,`${mode}/${side}/${kind}: ${account.lastError}`)
+    assert.ok(account.available>=-1e-7)
+    if(account.pending){account.quote(executionReference(price,side,account.costs)+side*(kind==='limit'?-1:1)*1e-9,1);assert.ok(account.position,`${mode}/${side}/${kind}: ${account.lastError}`)}
+    assert.ok(account.available>=-1e-7,`${mode}/${side}/${kind}: ${account.available}`)
+    assert.equal(account.close(2),true)
+  }
+})
+
+test('price costs move liquidation thresholds and cannot open a book below its closing margin requirement',()=>{
+  const {executionFill}=load('executionCosts')
+  for(const mode of ['isolated','cross'])for(const side of [1,-1]){
+    const account=new ReplayAccount();account.initialBalance=1000;account.reset(100);account.margin={mode,leverage:10,maintenance:.005}
+    account.costs={maker:0,taker:.001,funding:false,spread:.02,slippage:.01,impactDepth:10000}
+    assert.equal(account.place(side,'market',100,20,0),true)
+    const level=account.liquidationPrice
+    assert.ok(Number.isFinite(level)&&level>0)
+    account.quote(level,1);assert.equal(account.position,undefined)
+    assert.equal(account.trades[0].reason,'liquidation');near(account.trades[0].exit,executionFill(level,-side,20,account.costs).price)
+    const invalid=new ReplayAccount();invalid.initialBalance=100;invalid.reset(100);invalid.margin={mode,leverage:100,maintenance:.005};invalid.costs={maker:0,taker:0,funding:false,spread:.04,slippage:.01}
+    const quantity=mode==='cross'?20:10
+    assert.equal(invalid.place(side,'market',100,quantity,0),false);assert.equal(invalid.position,undefined)
+    assert.equal(invalid.lastError,'paperInsufficientMargin')
+  }
+  const overflow=new ReplayAccount();overflow.reset(100);assert.equal(overflow.place(1,'market',100,Number.MAX_VALUE,0),false)
+})
+
+test('scale-ins, partial exits and checkpoint restore preserve execution evidence and allocate it only once',()=>{
+  const {readReplayCheckpoint}=load('replaySession'),{validExecutionFill}=load('executionCosts')
+  const account=new ReplayAccount();account.reset(100);account.costs={maker:.001,taker:.002,funding:false,spread:.01,slippage:.005,impactDepth:10000}
+  account.place(1,'market',100,2,0);account.quote(105,1);account.place(1,'market',105,3,2)
+  const original=account.position.entryExecution
+  account.close(3,'manual',110,1)
+  near(account.trades[0].entryExecution.spreadCost+account.position.entryExecution.spreadCost,original.spreadCost)
+  const checkpoint={version:1,symbol:'test',timeframe:'1m',cellId:'one',sessionId:'test',time:3,synchronized:false,speed:1,amount:1000,account:account.snapshot()}
+  const checked=readReplayCheckpoint(checkpoint);assert.ok(checked)
+  const restored=new ReplayAccount();restored.restore(checked.account);near(restored.position.entryExecution.spreadCost,account.position.entryExecution.spreadCost)
+  restored.close(4,'manual',112)
+  near(restored.trades.reduce((sum,trade)=>sum+trade.entryExecution.impactCost,0),original.impactCost)
+  const total=restored.priceCosts;near(total.impact,original.impactCost+restored.trades.reduce((sum,trade)=>sum+trade.exitExecution.impactCost,0))
+  for(const trade of restored.trades){assert.equal(validExecutionFill(trade.entryExecution,trade.quantity,trade.side,trade.entry),true);assert.equal(validExecutionFill(trade.exitExecution,trade.quantity,-trade.side,trade.exit),true)}
+  checkpoint.account.entries[0].execution.impactCost+=100
+  assert.equal(readReplayCheckpoint(checkpoint),undefined)
+})
+
+test('cross liquidation accounts for executable cash collateral while excluding isolated price gains and costs',()=>{
+  const {crossMarginPortfolio}=load('paperCapital'),{closingCost}=load('executionCosts')
+  const create=(mode,quantity)=>{
+    const account=new ReplayAccount();account.initialBalance=1000;account.reset(100)
+    account.margin=mode==='cash'?{mode,leverage:1,maintenance:0}:{mode,leverage:10,maintenance:.005}
+    account.costs={maker:0,taker:.001,funding:false,spread:.02,slippage:.01,impactDepth:10000}
+    assert.equal(account.place(1,'market',100,quantity,0),true)
+    return account
+  }
+  const cross=create('cross',20),cash=create('cash',1),isolated=create('isolated',1),accounts=[cross,cash,isolated]
+  cross.marginPortfolio=()=>crossMarginPortfolio(accounts,1000)
+  const level=cross.liquidationPrice;isolated.quote(200,1);near(cross.liquidationPrice,level)
+  cross.quote(level,2);assert.equal(cross.trades[0].reason,'liquidation')
+  const remaining=crossMarginPortfolio(accounts,1000)
+  near(remaining.equity-closingCost(1,1,100,cash.costs),level*20*.005)
+  assert.ok(cash.position&&isolated.position)
+})
+
+test('nonlinear closing liquidity checks both candle extremes, honors nearer profits and rechecks partial stops',()=>{
+  const create=(quantity=1,maintenance=.9)=>{
+    const account=new ReplayAccount();account.reset(100);account.margin={mode:'isolated',leverage:1,maintenance};account.costs={maker:0,taker:0,funding:false,impactDepth:100}
+    assert.equal(account.place(1,'market',100,quantity,0),true)
+    return account
+  }
+  const account=create();near(account.liquidationPrice,1100)
+  account.consume(minute(60000,100,1200,99,100))
+  assert.equal(account.trades[0].reason,'liquidation');near(account.trades[0].exitExecution.referencePrice,1100);near(account.trades[0].exit,990)
+  const nearTarget=create();nearTarget.setProtection({takeProfit:1000},1);nearTarget.consume(minute(60000,100,1200,99,100))
+  assert.equal(nearTarget.trades[0].reason,'tp');near(nearTarget.trades[0].exit,1000)
+  const lateTarget=create();lateTarget.setProtection({takeProfit:1150},1);lateTarget.consume(minute(60000,100,1200,99,100))
+  assert.equal(lateTarget.trades[0].reason,'liquidation');near(lateTarget.trades[0].exitExecution.referencePrice,1100)
+  const partial=create(2);partial.addExit(90,1,1);partial.consume(minute(60000,100,600,80,100))
+  assert.equal(partial.trades.length,1);assert.equal(partial.trades[0].reason,'sl');assert.equal(partial.position.quantity,1)
+  const unbounded=create(1,0);assert.equal(unbounded.liquidationPrice,undefined)
+})
+
+test('isolated leverage reserves collateral, keeps nominal fees, and restores partial books',()=>{
+  const account=new ReplayAccount();account.initialBalance=1000;account.reset(100);account.margin={mode:'isolated',leverage:10,maintenance:.005};account.costs={maker:.001,taker:.002,funding:false}
+  assert.equal(account.place(1,'market',100,20,1),true)
+  assert.equal(account.used,200);assert.equal(account.balance,996)
+  account.place(1,'limit',90,2,2);assert.ok(Math.abs(account.reserved-18.18)<1e-10)
+  account.cancelAll(3);account.close(4,'manual',110,5)
+  assert.equal(account.position.quantity,15);assert.equal(account.used,150)
+  const restored=new ReplayAccount();restored.restore(account.snapshot())
+  assert.equal(restored.used,150);assert.equal(restored.balance,account.balance);assert.equal(restored.liquidationPrice,account.liquidationPrice)
+  restored.close(5,'manual',105);assert.equal(restored.used,0);assert.equal(restored.trades.length,2)
+})
+
+test('long and short liquidations use maintenance and close fees, preserve better stops, and fill opening gaps',()=>{
+  for(const side of [1,-1]){
+    const make=()=>{const account=new ReplayAccount();account.reset(100);account.margin={mode:'isolated',leverage:10,maintenance:.005};account.costs={maker:0,taker:.001,funding:false};account.place(side,'market',100,2,0);return account}
+    const account=make(),liquidation=account.liquidationPrice
+    account.consume(minute(60000,100,side===-1?120:102,side===1?80:98,100))
+    assert.equal(account.trades[0].reason,'liquidation');assert.ok(Math.abs(account.trades[0].exit-liquidation)<1e-9)
+    const safe=make();safe.setProtection({stopLoss:side===1?95:105},1)
+    safe.consume(minute(60000,100,120,80,100));assert.equal(safe.trades[0].reason,'sl')
+    const gap=make(),opening=side===1?75:130;gap.consume(minute(60000,opening,opening+1,opening-1,opening))
+    assert.equal(gap.trades[0].reason,'liquidation');assert.equal(gap.trades[0].exit,opening)
+  }
+})
+
+test('liquidation wins ambiguous targets, supports partial stops, and cancels scale-ins',()=>{
+  const make=()=>{const account=new ReplayAccount();account.reset(100);account.margin={mode:'isolated',leverage:10,maintenance:.005};account.place(1,'market',100,2,0);return account}
+  const account=make();account.setProtection({takeProfit:110},1);account.place(1,'limit',70,1,2)
+  account.consume(minute(60000,100,115,85,105))
+  assert.equal(account.trades[0].reason,'liquidation');assert.equal(account.pendingOrders.length,0);assert.equal(account.position,undefined)
+  const partial=make();partial.addExit(95,1,1);partial.consume(minute(60000,100,105,85,100))
+  assert.deepEqual(partial.trades.map(trade=>[trade.reason,trade.quantity]),[['sl',1],['liquidation',1]])
+})
+
+test('late funding only reduces the collateral of exposure retained after intervening exits and additions',()=>{
+  const account=new ReplayAccount();account.reset(100);account.margin={mode:'isolated',leverage:10,maintenance:.005};account.costs={maker:0,taker:0,funding:true}
+  account.place(1,'market',100,2,10);account.close(30,'manual',100,1);account.place(1,'market',100,1,40)
+  account.applyFunding({time:20,rate:.01,markPrice:100})
+  assert.equal(account.position.margin.funding,1);assert.equal(account.funding[0].payment,2)
+  assert.equal(account.used,19);assert.equal(account.equity,account.available+account.marginEquity)
+  const before=account.liquidationPrice;account.applyFunding({time:20,rate:.01,markPrice:100});assert.equal(account.liquidationPrice,before)
+  const restored=new ReplayAccount();restored.restore(account.snapshot());assert.equal(restored.position.margin.funding,1)
+  restored.quote(90,50);assert.equal(restored.trades.at(-1).reason,'liquidation')
+})
+
+test('cross margin uses remaining account equity and current market value rather than isolated collateral',()=>{
+  const account=new ReplayAccount();account.initialBalance=1000;account.reset(100);account.margin={mode:'cross',leverage:10,maintenance:.005}
+  account.place(1,'market',100,20,0);account.quote(70,1)
+  assert.equal(account.used,140);assert.equal(account.equity,400);assert.equal(account.available,260);assert.equal(account.position.quantity,20)
+  assert.ok(Math.abs(account.liquidationPrice-1000/19.9)<1e-9)
+  const restored=new ReplayAccount();restored.restore(account.snapshot());restored.quote(50,2)
+  assert.equal(restored.trades[0].reason,'liquidation');assert.equal(restored.trades[0].exit,50)
+})
+
+test('cross fills cannot borrow the closing profit of an unrevealed candle',()=>{
+  const account=new ReplayAccount();account.initialBalance=1000;account.reset(100);account.margin={mode:'cross',leverage:10,maintenance:.005}
+  account.place(1,'market',100,90,0);assert.equal(account.place(1,'limit',90,1,1),true)
+  account.consume(minute(60000,100,111,90,110))
+  assert.equal(account.position.quantity,90);assert.equal(account.pendingOrders.length,0);assert.equal(account.lastError,'paperInsufficientFunds')
+})
+
+test('fees reserve cash, charge both sides and survive a partial-close restore without double charging',()=>{
+  const account=new ReplayAccount();account.initialBalance=1000;account.reset(100);account.costs={maker:.001,taker:.002,funding:false}
+  assert.equal(account.place(1,'market',100,2,0),true)
+  assert.ok(Math.abs(account.balance-999.6)<1e-10)
+  account.place(1,'limit',90,1,1);assert.ok(Math.abs(account.reserved-90.09)<1e-10);account.cancelAll(2)
+  account.close(3,'manual',110,1)
+  assert.ok(Math.abs(account.trades[0].profit-9.58)<1e-10)
+  assert.ok(Math.abs(account.balance-1009.38)<1e-10)
+  const restored=new ReplayAccount();restored.initialBalance=1000
+  restored.restore(JSON.parse(JSON.stringify({pendingOrders:account.pendingOrders,position:account.position,entries:account.entries,entryLedger:account.entryLedger,trades:account.trades,price:110,funding:account.funding})))
+  assert.equal(restored.balance,account.balance);restored.close(4,'tp',120,1,true)
+  assert.ok(Math.abs(restored.balance-1029.26)<1e-10);assert.ok(Math.abs(restored.fees-.74)<1e-10)
+  const poor=new ReplayAccount();poor.initialBalance=100;poor.costs={maker:0,taker:.01,funding:false};poor.reset(100)
+  assert.equal(poor.place(1,'market',100,1,0),false);assert.equal(poor.trades.length,0)
+})
+
+test('late funding settles the original long or short book once using settlement-time exposure',()=>{
+  for(const side of [1,-1]){
+    const account=new ReplayAccount();account.reset(100);account.costs={maker:0,taker:0,funding:true}
+    account.place(side,'market',100,2,10);const oldBook=account.position.bookId
+    account.close(30,'manual',100,1);account.close(50,'manual',100,1)
+    account.place(side,'market',100,4,60)
+    account.applyFunding({time:40,rate:.001,markPrice:120});account.applyFunding({time:40,rate:.001,markPrice:120})
+    assert.equal(account.funding.length,1);assert.equal(account.funding[0].bookId,oldBook)
+    assert.equal(account.funding[0].quantity,1);assert.equal(account.funding[0].payment,.12*side)
+    assert.equal(account.balance,account.initialBalance-.12*side)
+    account.applyFunding({time:60,rate:.001,markPrice:120});assert.equal(account.funding.length,1,'a newly opened book at settlement time has no prior exposure')
+    account.applyFunding({time:70,rate:-.001,markPrice:120});assert.equal(account.funding.length,2)
+    assert.equal(account.funding[1].payment,-.48*side)
+  }
+})
+
+test('restoring a legacy zero-fee position does not charge new rates during additions or its final exit',()=>{
+  const account=new ReplayAccount();account.costs={maker:.001,taker:.002,funding:true}
+  account.restore({price:100,trades:[],entries:[{orderId:'legacy',side:1,kind:'market',price:100,quantity:1,time:1}],
+    position:{side:1,price:100,quantity:1,enteredAt:1,exits:[]}})
+  assert.deepEqual(account.costs,{maker:0,taker:0,funding:false})
+  account.place(1,'market',100,1,2);account.close(3,'manual',110)
+  assert.equal(account.balance,account.initialBalance+20);assert.equal(account.fees,0)
+})
+
+test('funding history follows every page and refuses a page that does not advance',async()=>{
+  const info={id:'binance:usdm:BTCUSDT'},calls=[]
+  const {loadFundingHistory}=load('fundingHistory',{'./api':{chartApi:{funding:async(_id,start)=>{
+    calls.push(start);return start===10?{items:[{time:11,rate:.001,markPrice:100}],next_start:12}:{items:[{time:20,rate:-.001,markPrice:101}],next_start:null}
+  }}}})
+  assert.deepEqual((await loadFundingHistory(info,10,20)).map(row=>row.time),[11,20]);assert.deepEqual(calls,[10,12])
+  const broken=load('fundingHistory',{'./api':{chartApi:{funding:async()=>({items:[],next_start:10})}}})
+  await assert.rejects(()=>broken.loadFundingHistory(info,10,20),/advance/)
+})
 
 test('index hour aggregation keeps the half-hour boundary used by native history', () => {
   const start=Date.UTC(2026,10,25,14,30), offset=30*60000
@@ -96,6 +394,8 @@ test('date selection follows the chart timezone rather than the computer timezon
   assert.equal(replayDateTime('2026-11-20T12:00','America/New_York'), Date.UTC(2026,10,20,17))
   assert.equal(replayDateInput(Date.UTC(2026,6,20,16),'America/New_York'),'2026-07-20T12:00')
   assert.ok(Number.isNaN(replayDateTime('2026-03-08T02:30','America/New_York')))
+  assert.equal(replayDateTime('2026-11-20T12:00:17','Asia/Shanghai'),Date.UTC(2026,10,20,4,0,17))
+  assert.equal(replayDateInput(Date.UTC(2026,10,20,4,0,17),'Asia/Shanghai',true),'2026-11-20T12:00:17')
 })
 
 test('chart orders can be moved before entry; TP/SL can be repeatedly moved without moving the filled entry', () => {
@@ -116,13 +416,13 @@ test('chart orders can be moved before entry; TP/SL can be repeatedly moved with
   assert.equal(account.position, undefined)
 })
 
-test('one-click orders fill at market or enter the pending book without leaving an unsubmitted draft',()=>{
+test('one-click orders scale into the net position or enter the pending book without leaving a draft',()=>{
   for(const side of [1,-1]){
     const account=new ReplayAccount();account.reset(100)
     assert.equal(account.place(side,'market',100,2,0),true)
     assert.equal(account.draft,undefined);assert.equal(account.pending,undefined);assert.equal(account.position.quantity,2)
     const position=account.position
-    assert.equal(account.place(side,'market',100,3,0),false);assert.equal(account.position,position)
+    assert.equal(account.place(side,'market',100,3,0),true);assert.equal(account.position,position);assert.equal(position.quantity,5)
     account.close(1000)
     assert.equal(account.place(side,'limit',100-side*5,3,1000),true)
     assert.equal(account.draft,undefined);assert.equal(account.position,undefined);assert.equal(account.pending.quantity,3)
@@ -221,6 +521,7 @@ test('an intrabar entry does not reuse an earlier possible profit wick, while an
 test('buy and sell limits fill at equality or a better price on submission, amendment and new observations',()=>{
   for(const side of [1,-1])for(const better of [0,2])for(const path of ['submit','amend','quote','candle']){
     const account=new ReplayAccount(),price=60756.7,market=price-side*better
+    account.initialBalance=200000
     if(path==='submit'){account.reset(market);assert.equal(account.place(side,'limit',price,2,0),true)}
     else if(path==='amend'){
       account.reset(market);assert.equal(account.place(side,'limit',market-side*10,2,0),true)
@@ -345,14 +646,184 @@ test('partial exit edits are atomic and cannot retrospectively use an earlier wi
   account.consume(minute(180000,106,107,103,105));assert.equal(account.position,undefined)
 })
 
+test('scaling after partial exits uses remaining weighted cost and preserves full protection',()=>{
+  for(const side of [1,-1]){
+    const account=new ReplayAccount();account.initialBalance=10000;account.reset(100)
+    assert.equal(account.place(side,'market',100,10,0),true)
+    account.setProtection({takeProfit:100+side*50,stopLoss:side===1?50:200},0)
+    account.quote(120,1);assert.equal(account.place(side,'market',120,5,1),true)
+    assert.equal(account.position.quantity,15);assert.ok(Math.abs(account.position.price-1600/15)<1e-10)
+    assert.equal(account.used,1600);assert.equal(account.available,8400)
+    account.quote(130,2);account.close(2,'manual',130,5)
+    assert.ok(Math.abs(account.realized-(130-1600/15)*5*side)<1e-10)
+    account.quote(110,3);assert.equal(account.place(side,'market',110,5,3),true)
+    assert.ok(Math.abs(account.position.price-(1600/15*10+550)/15)<1e-10)
+    assert.equal(account.position.quantity,15);assert.equal(account.entries.length,3)
+    assert.ok(account.position.exits.every(exit=>exit.quantity===undefined))
+    account.close(4);assert.equal(account.position,undefined)
+    assert.equal(account.trades.reduce((sum,fill)=>sum+fill.quantity,0),20)
+    assert.ok(Math.abs(account.available-account.balance)<1e-10)
+  }
+})
+
+test('multiple limits and a stop reserve cash, amend independently and merge into one position',()=>{
+  const account=new ReplayAccount();account.initialBalance=1000;account.reset(100)
+  assert.equal(account.place(1,'limit',90,2,0),true)
+  assert.equal(account.place(1,'limit',80,3,0),true)
+  assert.equal(account.place(1,'stop',110,1,0),true)
+  assert.equal(account.pendingOrders.length,3);assert.equal(account.reserved,530);assert.equal(account.available,470)
+  account.quote(90,1);assert.equal(account.position.quantity,2);assert.equal(account.reserved,350)
+  const second=account.pending.id
+  assert.equal(account.move(`order:${second}`,85,2),true)
+  assert.equal(account.reserved,365);assert.equal(account.available,455)
+  account.quote(85,3);assert.equal(account.position.quantity,5);assert.equal(account.position.price,87)
+  account.quote(112,4);assert.equal(account.position.quantity,6);assert.equal(account.used,547)
+  assert.equal(account.available,453);assert.equal(account.reserved,0)
+  assert.deepEqual(account.entries.map(entry=>entry.kind),['limit','limit','stop'])
+  account.close(5);assert.equal(account.available,1125)
+})
+
+test('stops trigger in either direction, respect equality, gaps and the creation time',()=>{
+  for(const side of [1,-1])for(const path of ['equal','quote-gap','bar-gap','mid-minute']){
+    const account=new ReplayAccount();account.reset(100)
+    assert.equal(account.place(side,'stop',100-side*5,1,0),false)
+    assert.equal(account.place(side,'stop',100+side*5,1,path==='mid-minute'?30000:0),true)
+    if(path==='mid-minute'){
+      account.consume(minute(0,100,110,90,100));assert.equal(account.position,undefined)
+      account.consume(minute(60000,100,110,90,100));assert.equal(account.position.price,100+side*5)
+    }else if(path==='bar-gap'){
+      const open=100+side*8;account.consume(minute(60000,open,open+1,open-1,open));assert.equal(account.position.price,open)
+    }else{
+      const quote=100+side*(path==='equal'?5:8);account.quote(quote,60000);assert.equal(account.position.price,quote)
+    }
+    assert.equal(account.pendingOrders.length,0);assert.equal(account.entries[0].kind,'stop')
+  }
+})
+
+test('insufficient funds reject entries and release a stop reservation after an unaffordable gap',()=>{
+  const changes=[],account=new ReplayAccount();account.initialBalance=100;account.reset(100);account.onChange=change=>changes.push(change)
+  assert.equal(account.place(1,'market',100,2,0),false);assert.equal(account.lastError,'paperInsufficientFunds')
+  assert.equal(account.place(1,'stop',110,.9,0),true);assert.equal(account.reserved,99)
+  account.quote(120,1000)
+  assert.equal(account.position,undefined);assert.equal(account.pending,undefined);assert.equal(account.available,100)
+  assert.equal(account.entries.length,0);assert.equal(changes.at(-1).type,'rejected')
+})
+
+test('opposite market, limit and stop orders reduce exposure without reversing or borrowing',()=>{
+  for(const side of [1,-1]){
+    const account=new ReplayAccount();account.initialBalance=1000;account.reset(100);account.place(side,'market',100,2,0)
+    assert.equal(account.place(-side,'limit',100+side*10,.5,1),true)
+    assert.equal(account.place(-side,'stop',100-side*5,.5,1),true)
+    assert.deepEqual(account.position.exits.map(exit=>exit.kind),['tp','sl'])
+    assert.equal(account.reserved,0);account.quote(100-side*5,2)
+    assert.equal(account.position.quantity,1.5);assert.equal(account.trades[0].reason,'sl')
+    account.place(-side,'market',account.price,10,3)
+    assert.equal(account.position,undefined);assert.equal(account.entries.length,1)
+    assert.equal(account.trades.reduce((sum,fill)=>sum+fill.quantity,0),2)
+  }
+})
+
+test('an opening stop closes existing exposure and cancels unfilled additions before the candle wick',()=>{
+  const account=new ReplayAccount();account.reset(100);account.place(1,'market',100,1,0)
+  account.addExit(95,0);account.place(1,'limit',90,1,0)
+  account.consume(minute(60000,80,100,75,90))
+  assert.equal(account.position,undefined);assert.equal(account.pending,undefined);assert.equal(account.entries.length,1)
+  assert.equal(account.trades.length,1);assert.equal(account.trades[0].exit,80)
+})
+
 function paperFixture(quote,options={}){
   const btc={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',timeframes:['1m','5m'],metadata:{mintick:0.01}},eth={...btc,id:'binance:spot:ETHUSDT',symbol:'ETHUSDT'}
   const symbolId=vue.ref(btc.id),timeframe=vue.ref('5m'),subscriptions=new Map(),unsubscribed=[]
   const cell={},workspace=vue.shallowRef({active:cell})
   const {createWorkspacePaper}=load('workspacePaper',{'./replayModel':model,'./replayQuantity':sizing,'./locale':{cw:key=>key},'./api':{chartApi:{quotes:async ids=>(await (quote??(async keys=>[{id:keys[0],price:100}]))(ids)).map(row=>({...row,updated_at:row.updated_at??Date.now()}))}}})
-  const paper=createWorkspacePaper({workspace,symbols:vue.ref([btc,eth]),symbolId,timeframe,subscribe:(id,tf,callback)=>{subscriptions.set(id,{tf,callback});return()=>unsubscribed.push(id)},...options})
+  const paper=createWorkspacePaper({workspace,symbols:vue.ref([btc,eth]),symbolId,timeframe,subscribe:(id,tf,callback)=>{subscriptions.set(id,{tf,callback});return()=>{subscriptions.delete(id);unsubscribed.push(id)}},...options})
   return{paper,btc,eth,symbolId,timeframe,workspace,subscriptions,unsubscribed}
 }
+
+test('live cross collateral is shared across symbols, closes fresh losing books first, and excludes isolated profit',async()=>{
+  const previous=globalThis.localStorage,storage=new Map()
+  globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}
+  const state=paperFixture(),{paper,btc,eth,symbolId,subscriptions}=state
+  try{
+    paper.setInitialBalance(1000);assert.equal(paper.setMargin({mode:'cross',leverage:10,maintenance:.005}),true)
+    paper.amount.value=500;await paper.place(1,'market',100);const first=paper.account
+    symbolId.value=eth.id;paper.setMargin({mode:'cross',leverage:10,maintenance:.005});await paper.place(1,'market',100);const second=paper.account
+    subscriptions.get(btc.id).callback({price:80,observedAt:Date.now()})
+    assert.equal(first.position,undefined);assert.equal(second.position,undefined)
+    assert.equal(first.trades[0].reason,'liquidation');assert.equal(second.trades[0].reason,'liquidation');assert.equal(paper.capital.value.balance,0)
+  }finally{paper.dispose();globalThis.localStorage=previous}
+  const storage2=new Map();globalThis.localStorage={getItem:key=>storage2.get(key)??null,setItem:(key,value)=>storage2.set(key,value)}
+  const mixed=paperFixture()
+  try{
+    const p=mixed.paper;p.setInitialBalance(1000);p.setMargin({mode:'cross',leverage:10,maintenance:.005});p.amount.value=500;await p.place(1,'market',100);const cross=p.account
+    mixed.symbolId.value=mixed.eth.id;p.setMargin({mode:'isolated',leverage:10,maintenance:.005});p.amount.value=200;await p.place(1,'market',100);const isolated=p.account
+    mixed.subscriptions.get(mixed.eth.id).callback({price:200,observedAt:Date.now()});assert.equal(isolated.unrealized,2000)
+    mixed.subscriptions.get(mixed.btc.id).callback({price:84,observedAt:Date.now()})
+    assert.equal(cross.position,undefined);assert.equal(cross.trades[0].reason,'liquidation');assert.ok(isolated.position)
+    assert.ok(Math.abs(p.capital.value.available)<1e-8)
+  }finally{mixed.paper.dispose();globalThis.localStorage=previous}
+})
+
+test('a cross margin call waits for a fresh quote before liquidating another symbol',async()=>{
+  const previous=globalThis.localStorage,originalNow=Date.now,storage=new Map();let clock=originalNow()
+  Date.now=()=>clock;globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}
+  const {paper,btc,eth,symbolId,subscriptions}=paperFixture()
+  try{
+    paper.setInitialBalance(1000);paper.setMargin({mode:'cross',leverage:10,maintenance:.005});paper.amount.value=500;await paper.place(1,'market',100);const first=paper.account
+    symbolId.value=eth.id;paper.setMargin({mode:'cross',leverage:10,maintenance:.005});await paper.place(1,'market',100);const second=paper.account
+    clock+=180000;subscriptions.get(btc.id).callback({price:80,observedAt:clock})
+    assert.equal(first.position,undefined);assert.ok(second.position);assert.equal(second.trades.length,0)
+    subscriptions.get(eth.id).callback({price:100,observedAt:clock+1});assert.equal(second.position,undefined);assert.equal(second.trades[0].exit,100)
+  }finally{paper.dispose();globalThis.localStorage=previous;Date.now=originalNow}
+})
+
+test('the first cross order can use existing cash gains and its price costs fit that collateral budget',async()=>{
+  const previous=globalThis.localStorage,storage=new Map()
+  globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}
+  const {paper,btc,eth,symbolId,subscriptions}=paperFixture()
+  try{
+    paper.setInitialBalance(1000);paper.amount.value=1000;assert.equal(await paper.place(1,'market',100),true)
+    subscriptions.get(btc.id).callback({price:130,observedAt:Date.now()});near(paper.capital.value.available,0)
+    symbolId.value=eth.id;paper.setMargin({mode:'cross',leverage:10,maintenance:.005})
+    assert.equal(paper.setCosts({maker:.001,taker:.002,funding:false,spread:.01,slippage:.005,impactDepth:10000}),true)
+    near(paper.capital.value.available,300);paper.amount.value=300
+    assert.equal(await paper.place(1,'limit',95),true,paper.error.value)
+    const pending=paper.account,available=paper.capital.value.available;symbolId.value=btc.id
+    near(paper.capital.value.available,available);assert.ok(available>=0)
+    pending.cancelAll(Date.now());symbolId.value=eth.id
+    assert.equal(await paper.place(1,'market',100),true,paper.error.value)
+    assert.ok(paper.account.position.margin.mode==='cross'&&paper.capital.value.available>=-1e-7)
+    assert.ok(paper.account.position.quantity<30)
+    symbolId.value=btc.id;assert.ok(paper.capital.value.available>=-1e-7)
+  }finally{paper.dispose();globalThis.localStorage=previous}
+})
+
+test('closed and cancelled paper books release their quote feeds without stopping another open symbol',async()=>{
+  const {paper,btc,eth,symbolId,subscriptions}=paperFixture()
+  try{
+    await paper.place(1,'market',100)
+    symbolId.value=eth.id;await paper.place(1,'limit',90)
+    assert.equal(subscriptions.size,2)
+    paper.account.cancelAll(Date.now());await vue.nextTick()
+    assert.equal(subscriptions.has(eth.id),false);assert.equal(subscriptions.has(btc.id),true)
+    symbolId.value=btc.id;paper.account.addExit(110,Date.now())
+    subscriptions.get(btc.id).callback({price:111,observedAt:Date.now()})
+    assert.equal(paper.account.position,undefined);assert.equal(subscriptions.size,0)
+    for(let i=0;i<35;i++){await paper.place(1,'market',100);await paper.close();assert.equal(subscriptions.size,0)}
+  }finally{paper.dispose()}
+})
+
+test('gold price units never create a second cash balance for the same USDT currency',async()=>{
+  const {paper,btc,eth,symbolId}=paperFixture()
+  btc.currency=eth.currency='USDT';eth.metadata={...eth.metadata,quote_unit:'USDT/oz'}
+  try{
+    paper.amount.value=100000;assert.equal(await paper.place(1,'market',100),true)
+    symbolId.value=eth.id
+    assert.equal(paper.capital.value.available,0)
+    paper.amount.value=100;assert.equal(await paper.place(1,'market',100),false)
+    assert.equal(paper.error.value,'paperInsufficientFunds')
+  }finally{paper.dispose()}
+})
 
 test('live paper orders follow new quotes and never fill using earlier candle wicks',async()=>{
   const {paper,btc,subscriptions}=paperFixture()
@@ -367,6 +838,35 @@ test('live paper orders follow new quotes and never fill using earlier candle wi
     update(111);assert.equal(paper.account.position.quantity,1.5);assert.equal(paper.account.trades[0].exit,111)
     update(100);assert.equal(paper.account.position,undefined);assert.equal(paper.account.trades[1].quantity,1.5)
     assert.equal(paper.account.realized,17.5)
+  }finally{paper.dispose()}
+})
+
+test('live capital is shared across symbols in the same quote unit and excludes working reservations',async()=>{
+  const {paper,btc,eth,symbolId}=paperFixture()
+  try{
+    assert.equal(paper.setInitialBalance(1000),true)
+    paper.amount.value=600;assert.equal(await paper.place(1,'market',100),true)
+    assert.equal(paper.capital.value.available,400);assert.equal(paper.setInitialBalance(2000),false)
+    symbolId.value=eth.id;paper.amount.value=500
+    assert.equal(await paper.place(1,'limit',80),false)
+    paper.amount.value=400;assert.equal(await paper.place(1,'limit',80),true)
+    assert.equal(paper.capital.value.available,0);assert.equal(paper.capital.value.reserved,400)
+    paper.account.cancelAll();assert.equal(paper.capital.value.available,400)
+    symbolId.value=btc.id;assert.equal(await paper.close(),true)
+    assert.equal(paper.capital.value.available,1000);assert.equal(paper.capital.value.canConfigure,true)
+  }finally{paper.dispose()}
+})
+
+test('an exit triggered by the fresh quote cannot turn a pending reduction click into a new opposite position',async()=>{
+  let price=100
+  const {paper}=paperFixture(async ids=>[{id:ids[0],price}])
+  try{
+    paper.amount.value=100;assert.equal(await paper.place(1,'market',100),true)
+    paper.account.addExit(95,Date.now());price=90
+    assert.equal(await paper.place(-1,'market',100),false)
+    assert.equal(paper.account.position,undefined);assert.equal(paper.account.trades.length,1)
+    assert.equal(paper.account.trades[0].reason,'sl');assert.equal(paper.account.entries.length,1)
+    assert.equal(paper.error.value,'paperPositionChanged')
   }finally{paper.dispose()}
 })
 
@@ -445,7 +945,7 @@ test('live paper cannot duplicate an existing order or recreate it after disposa
   await paper.place(1,'limit',95)
   const order=paper.account.pending
   assert.equal(await paper.place(-1,'limit',110),false);assert.equal(paper.account.pending,order);assert.equal(requests,1)
-  paper.dispose();assert.equal(await paper.place(1,'limit',95),false);assert.equal(subscriptions.size,1)
+  paper.dispose();assert.equal(await paper.place(1,'limit',95),false);assert.equal(subscriptions.size,0)
 })
 
 test('one-click live market orders use the current quote and the quantity selected at click time',async()=>{
@@ -588,6 +1088,49 @@ function replayViewReply(query,_start,symbol){
   }
   return{symbol,bars:Array.from({length:Math.min(query.limit,Math.floor((query.end-query.start)/60000))},(_,i)=>minute(query.start+i*60000))}
 }
+
+test('larger replay steps consume every source minute and preserve intrastep protective fills',async()=>{
+  await replayFixture(async(r,start,messages)=>{
+    await r.start(start);r.account.prepare(1,'market',100,1,start);r.account.addExit(103,start);r.account.submit(start)
+    r.stepInterval.value='5m';await r.step()
+    assert.equal(r.now.value,start+300000);assert.equal(messages.length,5)
+    assert.equal(r.account.trades.length,1);assert.equal(r.account.trades[0].exitedAt,start+60000)
+    assert.equal(r.account.trades[0].exit,103);assert.equal(r.snapshot().stepInterval,'5m')
+  },replayViewReply,{timeframe:'60'})
+})
+
+test('index playback and interval changes cross only server-verified lunch closures',async()=>{
+  await replayFixture(async(r,start)=>{
+    await r.start(start);assert.equal(r.error.value,'')
+    await r.step();await r.step();assert.equal(r.now.value,start+2*60000)
+    await r.step();assert.equal(r.now.value,start+93*60000)
+    r.amount.value=100;assert.equal(r.place(1,'market'),true)
+    const position=r.account.position
+    await r.setTimeframe('5')
+    assert.equal(r.error.value,'');assert.equal(r.now.value,start+93*60000);assert.equal(r.account.position,position)
+  },(query,start,symbol)=>{
+    if(query.start===undefined)return replayViewReply(query,start,symbol)
+    const first=start+2*60000,last=start+92*60000
+    const bars=Array.from({length:query.limit},(_,i)=>minute(query.start+i*60000)).filter(bar=>bar.closeTime<=query.end&&(bar.time<first||bar.time>=last))
+    return{symbol,bars,replay_coverage:{complete:true,non_trading_ranges:[{start:Math.max(query.start,first),end:Math.min(query.end,last)}].filter(row=>row.start<row.end),missing_ranges:[],next_start:bars.at(-1)?.closeTime??last}}
+  },{timeframe:'1',symbol:{id:'index:index:CN_CSI300',symbol:'CN_CSI300',market:'index',timeframes:['1m','5m']}})
+})
+
+test('index date seeking jumps across a closed holiday window and never accepts a declared missing trading minute',async()=>{
+  let missing=false
+  await replayFixture(async(r,start)=>{
+    await r.start(start);assert.equal(r.error.value,'');assert.equal(r.now.value,start+3000*60000)
+    r.amount.value=100;r.place(1,'market');const position=r.account.position
+    missing=true;await r.start(start)
+    assert.equal(r.error.value,'replayGap');assert.equal(r.account.position,position)
+  },(query,start,symbol)=>{
+    if(query.start===undefined)return replayViewReply(query,start,symbol)
+    const opening=start+3000*60000
+    if(query.start<opening)return{symbol,bars:[],replay_coverage:{complete:true,non_trading_ranges:[{start:query.start,end:query.end}],missing_ranges:[],next_start:opening}}
+    const result=replayViewReply(query,start,symbol)
+    return{...result,replay_coverage:{complete:!missing,non_trading_ranges:[],missing_ranges:missing?[{start:opening,end:opening+60000}]:[],next_start:result.bars.at(-1).closeTime}}
+  },{timeframe:'1',symbol:{id:'index:index:US_SP500',symbol:'US_SP500',market:'index',timeframes:['1m']}})
+})
 
 test('the replay controller settles opening-entry profits on the first revealed minute of a larger chart candle',async()=>{
   for(const side of [1,-1])await replayFixture(async(r,start)=>{

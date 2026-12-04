@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import ts from 'typescript'
 import { browserSession } from './helpers/browserSession.mjs'
+import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
 
 const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/chartHistory.ts', import.meta.url), 'utf8')
 const exports = {}
-new Function('exports', ts.transpileModule(source, {
+new Function('exports','require', ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText)(exports)
+}).outputText)(exports,name=>{assert.equal(name,'./intervals.mjs');return intervals})
 const { installChartHistory } = exports
 const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve() }
 
@@ -95,6 +96,18 @@ test('a temporary history failure retries without another pan and stops after th
   f.finish(1000, 2000, 'genesis'); await settle()
   t.mock.timers.tick(60_000); await settle()
   assert.equal(f.requests.length, 4)
+})
+
+test('tick panning uses the logical viewport at equal timestamps and stops at 40,000 bars',async t=>{
+  const f=fixture(t),logical={from:39000,to:39100}
+  f.chart.market.timeframe='1T';f.chart.market.bars=39900
+  f.chart.getVisibleRange=()=>({from:1000,to:1000})
+  f.chart.renderer={get:()=>({logicalRange:logical})}
+  f.finish(1000,39900);await settle();assert.equal(f.requests.length,0)
+  Object.assign(logical,{from:10,to:110});f.loader.refresh({from:1000,to:1000});await settle()
+  assert.deepEqual(f.requests,[{bars:40000}])
+  f.finish(1000,40000);await settle();f.loader.refresh({from:1000,to:1000});await settle()
+  assert.equal(f.requests.length,1)
 })
 
 test('an initial failed page can recover even when there is no visible data yet', async t => {

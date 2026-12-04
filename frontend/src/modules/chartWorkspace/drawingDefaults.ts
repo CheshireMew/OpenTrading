@@ -1,4 +1,5 @@
 import { drawingTypes, registerDrawingType, type DrawingStyle } from '@luxalgo/vela'
+import { registerWorkspaceDrawingExtensions } from './drawingExtensions'
 
 const LINE_GROUPS = new Set(['lines', 'channels', 'pitchforks'])
 const SHAPES = new Set(['arrow', 'box', 'ellipse', 'triangle', 'polyline', 'freehand', 'circle', 'rotatedrect', 'path', 'arc', 'curve'])
@@ -40,4 +41,5 @@ export function registerWorkspaceDrawingDefaults() {
     // over this seed, and deserializes existing drawings with their own styles.
     registerDrawingType({ ...definition, defaultStyle })
   }
+  registerWorkspaceDrawingExtensions()
 }

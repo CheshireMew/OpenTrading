@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+from dataclasses import asdict
 import io
 import time
 from datetime import datetime, timedelta, timezone
@@ -12,6 +13,7 @@ from app.domain.market.index_fetch import IndexFetchResult
 from app.infra.market_data.index_history_parsing import IndexHistoryParsing
 from app.infra.market_data.index_source_catalog import IndexSourceBinding
 from config import settings
+from app.infra.executor import check_external_cancellation
 
 
 class EastmoneyIndexHistoryProvider(IndexHistoryParsing):
@@ -37,6 +39,7 @@ class EastmoneyIndexHistoryProvider(IndexHistoryParsing):
         response = None
         last_error: Exception | None = None
         for attempt in range(3):
+            check_external_cancellation()
             try:
                 response = requests.get(
                     "https://push2his.eastmoney.com/api/qt/stock/kline/get",
@@ -106,6 +109,12 @@ class BaostockIndexHistoryProvider(IndexHistoryParsing):
     ) -> IndexFetchResult:
         if not source.baostock_code:
             return IndexFetchResult(data=[], source="baostock")
+
+        from app.infra.market_data.sdk_process import sdk_request
+        return IndexFetchResult(**sdk_request("index-baostock", {"instrument": asdict(instrument),
+            "source": asdict(source), "start": start_dt.isoformat(), "end": end_dt.isoformat()}))
+
+    def _fetch_history(self, instrument, source, start_dt, end_dt):
 
         try:
             import baostock as bs
@@ -201,6 +210,12 @@ class YFinanceIndexHistoryProvider(IndexHistoryParsing):
         if not source.yfinance_symbol:
             return IndexFetchResult(data=[], source="yfinance")
 
+        from app.infra.market_data.sdk_process import sdk_request
+        return IndexFetchResult(**sdk_request("index-yfinance", {"instrument": asdict(instrument),
+            "source": asdict(source), "start": start_dt.isoformat(), "end": end_dt.isoformat()}))
+
+    def _fetch_history(self, instrument, source, start_dt, end_dt):
+
         import yfinance as yf
 
         history = yf.Ticker(source.yfinance_symbol).history(
@@ -208,6 +223,7 @@ class YFinanceIndexHistoryProvider(IndexHistoryParsing):
             end=(end_dt + timedelta(days=1)).strftime("%Y-%m-%d"),
             interval="1d",
             auto_adjust=False,
+            timeout=settings.INDEX_HISTORY_REQUEST_TIMEOUT,
         )
         if history.empty:
             return IndexFetchResult(data=[], source="yfinance")

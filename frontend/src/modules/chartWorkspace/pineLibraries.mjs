@@ -1,6 +1,26 @@
 import { zigLibV1 } from './pineLibraries/ziglibV1.mjs'
+import {compileLibraryAst} from './pineLibraryAst.mjs'
+import {libraryIdPattern,maskPineCode,stripPineImports} from './pineLibrarySyntax.mjs'
 
 export const pineLibraries = Object.freeze([zigLibV1])
+let configured={}
+const hook=Symbol.for('opentrading.pine.astLinker')
+export function setPineLibrarySources(value={}){
+  if(Object.keys(value).length>64)throw new Error('一次运行最多使用 64 个 Pine 库版本')
+  let bytes=0
+  for(const [id,source] of Object.entries(value)){
+    if(!libraryIdPattern.test(id)||typeof source!=='string'||!source.trim())throw new Error(`Pine 库源码或标识无效：${id}`)
+    bytes+=source.length
+  }
+  if(bytes>8*1024*1024)throw new Error('Pine 库源码合计超过 8 MB')
+  configured={...value}
+}
+export function withPineLibraryScope(linked,read){
+  if(!linked?.imports.length)return read()
+  const previous=globalThis[hook]
+  globalThis[hook]=ast=>{linked.varipFields.clear();return compileLibraryAst(ast,linked.graph,linked.rootImports,linked.varipFields)}
+  try{return read()}finally{if(previous===undefined)delete globalThis[hook];else globalThis[hook]=previous}
+}
 
 function exportedFunction(library) {
   const original = library.source.slice(library.source.indexOf('export zigzag'), library.source.indexOf('\n[direction, z1, z2] = request.security')).trim()
@@ -12,42 +32,25 @@ function exportedFunction(library) {
     '    highOffset = -ta.highestbars(high, depth)\n    lowOffset = -ta.lowestbars(low, depth)\n    highDeviation = _high[highOffset] - _high > deviation*syminfo.mintick\n    lowDeviation = _low - _low[lowOffset] > deviation*syminfo.mintick\n    hr = ta.barssince(not highDeviation[1])\n    lr = ta.barssince(not lowDeviation[1])')
 }
 
-// Resolve only exact, bundled library versions. User documents and exports keep
-// the TradingView import; the compiler receives the original exported function.
-export function linkPineLibraries(source, code) {
-  if (!/\bimport\b/.test(code)) return { source, lineMap: [], imports: [] }
-  const lines = source.split('\n'), masked = code.split('\n'), bindings = new Map()
-  const lineMap = [], output = []
-  const fail = (message, line) => { throw Object.assign(new Error(message), { line, column: 1 }) }
-  for (let index = 0; index < masked.length; index++) {
-    if (!/^\s*import\b/.test(masked[index])) continue
-    const match = masked[index].match(/^\s*import\s+([A-Za-z_][\w]*\/[A-Za-z_][\w]*\/\d+)\s+as\s+([A-Za-z_]\w*)\s*$/)
-    if (!match) fail('Pine 库导入格式应为 import 作者/库名/版本 as 别名', index + 1)
-    const library = pineLibraries.find(item => item.id === match[1])
-    if (!library) fail(`尚未接入 Pine 库 ${match[1]}，请提供该版本的完整源码`, index + 1)
-    if (bindings.has(match[2])) fail(`重复的 Pine 库别名 ${match[2]}`, index + 1)
-    const exported = exportedFunction(library)
-    const name = '__opentrading_library_' + match[2] + '_zigzag'
-    bindings.set(match[2], { line: index, name, functionSource: exported.replace(/^export zigzag\b/, name) })
+// Source documents keep their original imports. Only the compiler's AST is
+// linked; versions and complete source texts are preserved in each run.
+export function linkPineLibraries(source,code=maskPineCode(source),provided=configured){
+  if(!/\bimport\b/.test(code))return {source,lineMap:[],imports:[],snapshot:{},varipFields:new Map()}
+  const stripped=stripPineImports(source),graph=[],seen=new Set(),stack=[]
+  const visit=record=>{
+    if(stack.includes(record.id))throw Object.assign(new Error('Pine 库循环依赖：'+[...stack,record.id].join(' → ')),{line:record.line,column:1})
+    if(seen.has(record.id))return
+    const builtin=pineLibraries.find(item=>item.id===record.id)
+    const text=provided[record.id]??builtin?.source
+    if(!text)throw Object.assign(new Error(`尚未接入 Pine 库 ${record.id}，请提供该版本的完整源码`),{line:record.line,column:1})
+    if(seen.size+stack.length>=64)throw new Error('一次运行最多使用 64 个 Pine 库版本')
+    const isBuiltin=builtin&&text.replace(/\r\n/g,'\n')===builtin.source.replace(/\r\n/g,'\n')
+    const compileSource=isBuiltin?'//@version=5\nlibrary("ZigLib")\n'+exportedFunction(builtin):text
+    const imports=stripPineImports(compileSource).imports
+    stack.push(record.id);for(const item of imports)visit(item);stack.pop()
+    seen.add(record.id);graph.push({id:record.id,source:text,compileSource,imports})
   }
-  for (let index = 0; index < lines.length; index++) {
-    const imported = [...bindings.values()].find(binding => binding.line === index)
-    if (imported) {
-      const expanded = imported.functionSource.split('\n')
-      output.push(...expanded); lineMap.push(...expanded.map(() => index + 1))
-      continue
-    }
-    const edits = []
-    for (const [alias, binding] of bindings) {
-      const pattern = new RegExp('\\b' + alias + '\\s*\\.\\s*([A-Za-z_]\\w*)', 'g')
-      for (const match of masked[index].matchAll(pattern)) {
-        if (match[1] !== 'zigzag') fail(`Pine 库 ${alias} 没有导出 ${match[1]}`, index + 1)
-        edits.push({ start: match.index, end: match.index + match[0].length, value: binding.name })
-      }
-    }
-    let line = lines[index]
-    for (const edit of edits.sort((a, b) => b.start - a.start)) line = line.slice(0, edit.start) + edit.value + line.slice(edit.end)
-    output.push(line); lineMap.push(index + 1)
-  }
-  return { source: output.join('\n'), lineMap, imports: [...bindings.keys()] }
+  for(const record of stripped.imports)visit(record)
+  return {source:stripped.source,lineMap:source.split('\n').map((_,index)=>index+1),imports:stripped.imports.map(item=>item.alias),rootImports:stripped.imports,graph,
+    snapshot:Object.fromEntries(graph.map(library=>[library.id,library.source])),varipFields:new Map()}
 }

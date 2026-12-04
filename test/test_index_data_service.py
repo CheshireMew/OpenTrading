@@ -138,6 +138,7 @@ def test_benchmark_currency_history_remains_available_without_fred(monkeypatch):
 
 def test_index_catalog_contains_core_us_cn_hk_indexes():
     assert get_supported_index_symbols() == [
+        "DE_DAX",
         "US_SP500",
         "US_NASDAQ_COMP",
         "US_NASDAQ100",
@@ -190,6 +191,7 @@ def legacy_daily_sources():
     from app.infra.market_data.index_history_http import EastmoneyIndexHistoryProvider
     def create(name):
         sources=IndexHistorySources()
+        sources.sina._fetch_frame=sources.sina._fetch_frame_direct
         sources.providers=({'eastmoney':EastmoneyIndexHistoryProvider().fetch_history,
             'sina_hk':sources.sina.fetch_hk_history,'sina_cn':sources.sina.fetch_cn_history,
             'sina_us':sources.sina.fetch_us_history}[name],)
@@ -333,6 +335,7 @@ def test_sina_us_history_is_normalized_and_cached(monkeypatch, legacy_daily_sour
 
 def test_pricing_history_uses_proxy_etf_source(monkeypatch):
     service = IndexDataService(kline_store=FakeKlineStore())
+    service.history_sources.sina._fetch_frame=service.history_sources.sina._fetch_frame_direct
 
     fake_akshare = types.SimpleNamespace(
         stock_hk_daily=lambda symbol, adjust='': pd.DataFrame([

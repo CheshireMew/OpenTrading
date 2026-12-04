@@ -88,7 +88,7 @@
                     <button type="button" class="eq-stock-trigger" :aria-label="t('equities.expand', { ticker: item.ticker })" :aria-expanded="selectedTicker === item.ticker && detailOpen" :aria-controls="`eq-products-${item.ticker}`" @click="toggleStock(item)">
                       <EquityCompanyLogo :src="item.logo_url" :ticker="item.ticker" class="eq-logo" />
                       <span class="eq-identity"><strong>{{ item.ticker }}<span v-if="item.market !== 'US'" class="eq-market">{{ item.market }}</span></strong><span :title="item.name">{{ item.name_zh || item.name }}</span></span>
-                      <ChevronDownIcon class="eq-row-chevron" :class="{ 'is-open': selectedTicker === item.ticker && detailOpen }" aria-hidden="true" />
+                      <MinusIcon v-if="selectedTicker === item.ticker && detailOpen" class="eq-row-chevron" aria-hidden="true" /><PlusIcon v-else class="eq-row-chevron" aria-hidden="true" />
                     </button>
                   </td>
                   <template v-if="layout === 'matrix'">
@@ -126,7 +126,7 @@
       </div>
 
       <details v-if="catalog" class="eq-source-details">
-        <summary><CircleStackIcon aria-hidden="true" /><span>{{ t('equities.sources') }}</span><span class="eq-source-count">{{ catalog.sources.filter(source => source.status === 'ok').length }} / {{ catalog.sources.length }}</span><ChevronDownIcon class="eq-source-chevron" aria-hidden="true" /></summary>
+        <summary><CircleStackIcon aria-hidden="true" /><span>{{ t('equities.sources') }}</span><span class="eq-source-count">{{ catalog.sources.filter(source => source.status === 'ok').length }} / {{ catalog.sources.length }}</span></summary>
         <div class="eq-source-body">
           <p>{{ t('equities.scope') }}</p>
           <p>{{ t('equities.notListed') }}</p>
@@ -143,7 +143,7 @@ import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { AdjustmentsHorizontalIcon, ArrowPathIcon, ArrowUpRightIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, CircleStackIcon, MagnifyingGlassIcon, TableCellsIcon, ViewColumnsIcon, XMarkIcon } from '@heroicons/vue/24/outline'
+import { AdjustmentsHorizontalIcon, ArrowPathIcon, ArrowUpRightIcon, MinusIcon, PlusIcon, ChevronLeftIcon, ChevronRightIcon, CircleStackIcon, MagnifyingGlassIcon, TableCellsIcon, ViewColumnsIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { apiErrorMessage } from '@/api/request'
 import { useDateTime } from '@/composables/useDateTime'
 import AppEmptyState from '@/components/AppEmptyState.vue'

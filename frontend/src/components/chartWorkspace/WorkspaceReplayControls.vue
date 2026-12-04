@@ -1,14 +1,16 @@
 <template>
   <Teleport v-if="host" :to="host">
-    <section v-show="visible" ref="panel" class="cw-trading-controls cw-replay-floating" :class="{'cw-replay-moving':!!moving}" :style="floatingStyle" :aria-label="cw(r.open.value?'replay':'paperTrading')" @pointerdown.stop @pointermove.stop @click.stop @dblclick.stop @contextmenu.stop @wheel.stop @keydown.esc="endMove(true)">
+    <section v-show="visible" ref="panel" class="cw-trading-controls cw-replay-floating" :class="{'cw-replay-moving':!!moving,'cw-replay-mode':r.open.value}" :style="floatingStyle" :aria-label="cw(r.open.value?'replay':'paperTrading')" @pointerdown.stop @pointermove.stop @click.stop @dblclick.stop @contextmenu.stop @wheel.stop @keydown.esc="endMove(true)">
       <div v-if="r.open.value" class="cw-replay-bar">
         <button type="button" class="cw-replay-grip" :aria-label="cw('replayMovePanel')" :title="cw('replayMovePanel')" @pointerdown="startMove" @keydown="moveKey"><IconGripVertical aria-hidden="true" /></button>
         <button type="button" :aria-label="cw('replayDate')" :title="cw('replayDate')" :aria-expanded="dateOpen" @click="emit('date')"><IconCalendar aria-hidden="true" /></button>
         <button type="button" :class="{active:r.picking.value}" :aria-label="cw('replayPick')" :title="cw('replayPick')" :aria-pressed="r.picking.value" @click="r.picking.value=!r.picking.value"><IconCrosshair aria-hidden="true" /></button>
         <span class="cw-replay-divider" aria-hidden="true" />
         <button type="button" class="cw-replay-play" :disabled="!r.active.value || r.loading.value && !r.playing.value || r.ended.value" :aria-label="cw(r.playing.value?'replayPause':'replayPlay')" aria-keyshortcuts="Space" :title="cw('replayPlaybackShortcut')" @click="emit('toggle')"><component :is="r.playing.value?IconPlayerPause:IconPlayerPlay" aria-hidden="true" /></button>
-        <button type="button" :disabled="!r.active.value || r.loading.value || r.processing.value || r.ended.value" :aria-label="cw('replayNext',{period:r.sourceStep.value})" :title="cw('replayNext',{period:r.sourceStep.value})" @click="r.step()"><IconPlayerSkipForward aria-hidden="true" /></button>
+        <button type="button" :disabled="!r.active.value || r.loading.value || r.processing.value || r.ended.value" :aria-label="cw('replayNext',{period:r.stepInterval.value==='source'?r.sourceStep.value:r.stepInterval.value})" :title="cw('replayNext',{period:r.stepInterval.value==='source'?r.sourceStep.value:r.stepInterval.value})" @click="r.step()"><IconPlayerSkipForward aria-hidden="true" /></button>
+        <select v-model="r.stepInterval.value" :aria-label="cw('replayStepInterval')" :title="cw('replayStepInterval')" :disabled="r.loading.value||r.processing.value"><option value="source">{{ r.sourceStep.value }}</option><option v-for="tf in r.stepOptions.value.filter(tf=>tf!==r.sourceStep.value)" :key="tf" :value="tf">{{ tf }}</option></select>
         <select :value="r.speed.value" :aria-label="cw('replaySpeed')" :title="cw('replaySpeed')" @change="r.setSpeed(Number(($event.target as HTMLSelectElement).value))"><option v-for="rate in [1,2,5,10,30,60,120]" :key="rate" :value="rate">{{ rate }}×</option></select>
+        <label class="cw-replay-sync" :title="cw('replaySynchronizeHint')"><input type="checkbox" :checked="r.synchronized.value" :disabled="r.loading.value||r.processing.value" @change="r.setSynchronized(($event.target as HTMLInputElement).checked)" />{{ cw('replaySynchronize') }}</label>
         <time v-if="r.active.value" :datetime="new Date(r.now.value).toISOString()" :title="timeZone">{{ formatDate(r.now.value,false,timeZone) }}</time>
         <span class="cw-replay-state">
           <span class="cw-replay-status" :class="{ invisible: !r.loading.value }" role="status" :aria-hidden="!r.loading.value" :aria-label="cw('replayPreparing')" :title="cw('replayPreparing')"><IconLoader2 aria-hidden="true" /></span>
@@ -19,20 +21,16 @@
       </div>
       <div class="cw-replay-trading-row">
         <button v-if="!r.open.value" type="button" class="cw-replay-grip" :aria-label="cw('replayMovePanel')" :title="cw('replayMovePanel')" @pointerdown="startMove" @keydown="moveKey"><IconGripVertical aria-hidden="true" /></button>
-        <div class="cw-replay-quick">
-          <button type="button" class="cw-replay-sell" :disabled="!t.symbol.value || t.hasOrder.value || t.loading.value" :aria-label="cw('replayShort')" :title="cw('replayShort')" @click="emit('place',-1)"><IconArrowDownRight aria-hidden="true" />{{ cw('replaySell') }}</button>
-          <WorkspaceQuantityField v-model="t.amount.value" :label="cw('replayAmount')" :unit="symbolUnit(t.symbol.value)" compact />
-          <button type="button" class="cw-replay-buy" :disabled="!t.symbol.value || t.hasOrder.value || t.loading.value" :aria-label="cw('replayLong')" :title="cw('replayLong')" @click="emit('place',1)"><IconArrowUpRight aria-hidden="true" />{{ cw('replayBuy') }}</button>
-        </div>
-        <div v-if="tradingVisible" class="cw-replay-results">
+        <WorkspaceTradingTicket :target="t" :orders="orders" :time="r.active.value?r.now.value:undefined" @history="tradesOpen=!tradesOpen" />
+        <div v-if="tradingVisible && (r.open.value || tradesOpen)" class="cw-replay-results">
           <span v-if="!r.open.value" class="cw-paper-label">{{ cw('paperTrading') }}</span>
           <span class="cw-replay-metric" :class="profitClass(t.account.realized)" :aria-label="cw('replayRealized')+' '+formatNumber(t.account.realized)+' '+symbolUnit(t.symbol.value)" :title="cw('replayRealized')"><IconWallet aria-hidden="true" /><b>{{ formatNumber(t.account.realized) }}</b><small>{{ symbolUnit(t.symbol.value) }}</small></span>
-          <span v-if="t.account.position" class="cw-replay-metric" :class="profitClass(t.account.unrealized)" :aria-label="cw('replayUnrealized')+' '+formatNumber(t.account.unrealized)+' '+symbolUnit(t.symbol.value)" :title="cw('replayUnrealized')"><IconChartLine aria-hidden="true" /><b>{{ formatNumber(t.account.unrealized) }}</b></span>
+          <span v-if="t.account.position" class="cw-replay-metric" :class="profitClass(t.account.executableUnrealized)" :aria-label="cw('paperEstimatedPnl')+' '+formatNumber(t.account.executableUnrealized)+' '+symbolUnit(t.symbol.value)" :title="cw('paperEstimatedPnl')"><IconChartLine aria-hidden="true" /><b>{{ formatNumber(t.account.executableUnrealized) }}</b></span>
           <button v-if="t.account.trades.length" type="button" class="cw-replay-trades-toggle" :aria-expanded="tradesOpen" :aria-label="cw('replayTrades',{count:t.account.trades.length})" :title="cw('replayTrades',{count:t.account.trades.length})" @click="tradesOpen=!tradesOpen"><IconListDetails aria-hidden="true" /><span>{{ t.account.trades.length }}</span></button>
         </div>
       </div>
       <div v-if="tradesOpen && t.account.trades.length" class="cw-replay-trades"><table><thead><tr><th>{{ cw('replaySide') }}</th><th>{{ cw('replayQuantity') }}</th><th>{{ cw('replayEntry') }}</th><th>{{ cw('replayClose') }}</th><th>{{ cw('replayRealized') }}</th><th>{{ cw('replayTime') }}</th></tr></thead><tbody><tr v-for="(trade,i) in t.account.trades" :key="i"><td>{{ cw(trade.side===1?'replayLong':'replayShort') }}</td><td>{{ formatQuantity(trade.quantity) }}</td><td>{{ formatNumber(trade.entry,8) }}</td><td>{{ formatNumber(trade.exit,8) }} · {{ cw(trade.reason==='tp'?'replayTP':trade.reason==='sl'?'replaySL':'replayClose') }}</td><td>{{ formatNumber(trade.profit) }}</td><td>{{ formatDate(trade.exitedAt,false,timeZone) }}</td></tr></tbody></table></div>
-      <AppFeedback :message="orderError" :active="visible" @dismiss="emit('clearOrderError')" />
+      <AppFeedback :message="orderError||(t.account.lastError?cw(t.account.lastError):'')" :active="visible" @dismiss="t.account.lastError='';emit('clearOrderError')" />
       <AppFeedback :message="r.open.value&&!dateOpen?r.error.value:''" :active="visible" :action-label="cw('replayRetry')" :action-disabled="r.loading.value" @action="r.retry()" />
 
     </section>
@@ -52,23 +50,21 @@ import IconX from '@tabler/icons-vue/icons/IconX'
 import IconWallet from '@tabler/icons-vue/icons/IconWallet'
 import IconChartLine from '@tabler/icons-vue/icons/IconChartLine'
 import IconListDetails from '@tabler/icons-vue/icons/IconListDetails'
-import IconArrowDownRight from '@tabler/icons-vue/icons/IconArrowDownRight'
-import IconArrowUpRight from '@tabler/icons-vue/icons/IconArrowUpRight'
 import IconLoader2 from '@tabler/icons-vue/icons/IconLoader2'
 import type { WorkspaceReplay } from '@/modules/chartWorkspace/workspaceReplay'
 import type { WorkspacePaper } from '@/modules/chartWorkspace/workspacePaper'
 import type { ReplayGeometry } from '@/modules/chartWorkspace/replayOrderLayer'
-import type { Side } from '@/modules/chartWorkspace/replayModel'
+import type { WorkspaceTradingOrders } from '@/modules/chartWorkspace/workspaceTradingOrders'
 import { cw, symbolUnit, formatDate, formatNumber } from '@/modules/chartWorkspace/locale'
 import { formatQuantity } from '@/modules/chartWorkspace/replayQuantity'
-import WorkspaceQuantityField from './WorkspaceQuantityField.vue'
+import WorkspaceTradingTicket from './WorkspaceTradingTicket.vue'
 
-const props=defineProps<{controller:WorkspaceReplay;paper:WorkspacePaper;host?:HTMLElement;geometry:ReplayGeometry;timeZone:string;dateOpen:boolean;orderError:string;visible:boolean}>()
-const emit=defineEmits<{date:[];toggle:[];place:[side:Side];clearOrderError:[]}>()
+const props=defineProps<{controller:WorkspaceReplay;paper:WorkspacePaper;orders:WorkspaceTradingOrders;host?:HTMLElement;geometry:ReplayGeometry;timeZone:string;dateOpen:boolean;orderError:string;visible:boolean}>()
+const emit=defineEmits<{date:[];toggle:[];clearOrderError:[]}>()
 const r=props.controller,t=computed(()=>r.active.value?r:props.paper)
 const tradingVisible=computed(()=>r.active.value || props.paper.active.value)
 const tradesOpen=ref(false),panel=ref<HTMLElement>()
-const size=ref({width:560,height:84}),hostSize=ref({width:0,height:0,gutter:40})
+const size=ref({width:360,height:46}),hostSize=ref({width:0,height:0,gutter:40})
 const position=ref<{x:number;y:number}>()
 const moving=ref<{pointer:number;x:number;y:number;left:number;top:number;previous?:{x:number;y:number}}>()
 const profitClass=(value:number)=>value>0?'cw-profit':value<0?'cw-loss':''
@@ -85,10 +81,10 @@ function clamp(x:number,y:number){
 }
 const currentPosition=computed(()=>{
   const bounds=limits.value
-  return clamp(position.value?.x ?? bounds.left+(bounds.width-size.value.width)/2,
+  return clamp(position.value?.x ?? bounds.left+(r.open.value?(bounds.width-size.value.width)/2:0),
     position.value?.y ?? bounds.top+32)
 })
-const floatingStyle=computed(()=>({left:currentPosition.value.x+'px',top:currentPosition.value.y+'px',maxWidth:Math.min(560,limits.value.width)+'px',maxHeight:limits.value.height+'px'}))
+const floatingStyle=computed(()=>({left:currentPosition.value.x+'px',top:currentPosition.value.y+'px',width:Math.min(r.open.value?480:360,limits.value.width)+'px',maxWidth:Math.min(r.open.value?480:360,limits.value.width)+'px',maxHeight:limits.value.height+'px'}))
 watch([()=>props.host,panel],([host,element],_old,cleanup)=>{
   const measure=()=>{
     if(host)hostSize.value={width:host.clientWidth,height:host.clientHeight,gutter:Number.parseFloat(getComputedStyle(host).getPropertyValue('--vela-toolbar-gutter')) || 40}
@@ -145,5 +141,10 @@ onBeforeUnmount(()=>endMove())
 .cw-replay-floating{position:absolute;z-index:18;width:max-content;box-sizing:border-box;overflow:auto;border:1px solid var(--cw-border);border-radius:9px;box-shadow:0 5px 24px #0003;pointer-events:auto;max-width:560px;scrollbar-width:thin}.cw-replay-floating .cw-replay-trading-row{column-gap:8px}.cw-replay-floating .cw-replay-quick :deep(.cw-quantity-field){width:132px}.cw-replay-floating .cw-replay-quick :deep(input){width:100%}.cw-replay-floating .cw-replay-quick{flex-wrap:nowrap}.cw-replay-floating .cw-replay-results{gap:8px}.cw-replay-moving{user-select:none}
 .cw-trading-controls .cw-replay-grip{width:19px;min-width:19px;flex-shrink:0;padding:0;border-color:transparent;cursor:grab;touch-action:none;color:var(--cw-muted)}
 .cw-replay-moving .cw-replay-grip{cursor:grabbing}
+.cw-replay-floating .cw-replay-trading-row{align-items:flex-start}.cw-replay-floating .cw-replay-trading-row>.cw-replay-grip{margin-top:1px}.cw-replay-floating .cw-replay-results{width:100%;border-left:0;border-top:1px solid var(--cw-border);padding:6px 0 0;margin-top:0;justify-content:flex-start}.cw-replay-results .cw-replay-trades-toggle{margin-left:auto}
 @keyframes cw-replay-loading{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.cw-replay-status svg{animation:none}}
+.cw-replay-floating:not(.cw-replay-mode) .cw-replay-trading-row{display:grid;grid-template-columns:19px minmax(0,1fr);align-items:start;column-gap:5px;padding:6px}
+.cw-replay-trading-row>.cw-replay-grip{width:19px;min-width:19px;padding:0;border:0;cursor:grab;touch-action:none;color:var(--cw-muted)}
+.cw-replay-floating:not(.cw-replay-mode) .cw-replay-results{grid-column:2;border:0;padding:4px 0 0;gap:8px;font-size:11px}
+.cw-replay-mode .cw-replay-results{flex-basis:100%;border:0;padding:2px 0 0;font-size:11px}
 </style>

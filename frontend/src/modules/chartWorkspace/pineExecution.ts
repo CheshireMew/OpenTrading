@@ -6,10 +6,12 @@ import { markScript } from './persistence'
 import { checkPine } from './pineCompatibility.mjs'
 import { cw } from './locale'
 import type { WorkspaceDocument } from './api'
+import {capturePineLibraries,pineLibraryCatalog,rememberPineLibraries} from './pineLibraryCatalog'
+import {pineLibraryTitle} from './pineLibrarySyntax.mjs'
 
 export function createPineExecution(deps: {
   workspace: () => VelaWorkspace | undefined
-  documents: Pick<PineDocuments, 'selectedScript' | 'source' | 'scriptDirty' | 'scriptLoading' | 'saveScript' | 'selectionEpoch'>
+  documents: Pick<PineDocuments, 'scripts' | 'selectedScript' | 'source' | 'scriptDirty' | 'scriptLoading' | 'saveScript' | 'selectionEpoch'>
   onError: (error: unknown) => void
   log: (message: string) => void
   dirty: () => void
@@ -37,8 +39,11 @@ export function createPineExecution(deps: {
     executing.value = true
     pineError.value = null
     try {
-      checkPine(code)
+      if(pineLibraryTitle(code))throw new Error(cw('libraryCannotAdd'))
+      const libraries=capturePineLibraries(code,pineLibraryCatalog(deps.documents.scripts?.value??[]))
+      checkPine(code,libraries)
       const id = crypto.randomUUID()
+      rememberPineLibraries(id,code,libraries)
       workspace!.context().addIndicator({ script: code, name: script.name, id, language: 'pine' })
       const handle = cell.chart.indicators().find(handle => handle.id === id)
       if (!handle) throw new Error(cw('cannotCreateIndicator'))

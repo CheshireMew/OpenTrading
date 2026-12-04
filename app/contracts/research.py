@@ -16,8 +16,10 @@ from app.contracts.dto.binance.usdm import BinanceMarkPriceItemResponse
 
 ResearchAssetClass = Literal["crypto", "index", "cash", "web3"]
 ResearchNoteKind = Literal["thesis", "update", "review", "decision"]
-ResearchAlertOperator = Literal["gt", "gte", "lt", "lte", "crosses", "crosses_above", "crosses_below", "between", "outside"]
-ResearchNotificationChannel = Literal["in_app", "windows", "sound"]
+ResearchAlertOperator = Literal[
+    "gt", "gte", "lt", "lte", "crosses", "crosses_above", "crosses_below", "between", "outside"
+]
+ResearchNotificationChannel = Literal["in_app", "windows", "sound", "email", "webhook"]
 
 
 class ResearchWatchlistCreateCommand(BaseModel):
@@ -154,17 +156,71 @@ class ResearchAlertCreateCommand(BaseModel):
 
     @model_validator(mode="after")
     def validate_thresholds(self):
-        if self.metric == 'portfolio_drift_pct':
-            raise ValueError('组合平衡已退出，不能创建或更新组合偏离提醒')
-        if not math.isfinite(self.threshold) or (self.secondaryThreshold is not None and not math.isfinite(self.secondaryThreshold)):
+        if "email" in self.notificationChannels or "webhook" in self.notificationChannels:
+            from app.domain.alert_delivery import AlertRemoteDelivery
+
+            raw = self.configuration.get("delivery") or {}
+            remote = (
+                AlertRemoteDelivery.model_validate_json(raw)
+                if isinstance(raw, str)
+                else AlertRemoteDelivery.model_validate(raw)
+            )
+            if (
+                "email" in self.notificationChannels
+                and not remote.email
+                or "webhook" in self.notificationChannels
+                and remote.webhook is None
+            ):
+                raise ValueError("请填写所选通知渠道的目标")
+            if not self.configuration.get("chartSymbolId"):
+                raise ValueError("Webhook 和邮件通知需要关联图表警报")
+            if (
+                not isinstance(self.configuration.get("deliveryDevice"), str)
+                or not self.configuration["deliveryDevice"]
+            ):
+                raise ValueError("请先初始化后台通知设备")
+            self.configuration["delivery"] = remote.model_dump_json(exclude_none=True)
+        if self.metric == "portfolio_drift_pct":
+            raise ValueError("组合平衡已退出，不能创建或更新组合偏离提醒")
+        if not math.isfinite(self.threshold) or (
+            self.secondaryThreshold is not None and not math.isfinite(self.secondaryThreshold)
+        ):
             raise ValueError("提醒价格必须是有效数字")
+        if self.configuration.get("technical") is not None and not self.configuration.get("chartSymbolId"):
+            raise ValueError("技术警报必须关联真实图表品种")
+        if self.configuration.get("expiresAt") is not None:
+            if not isinstance(self.configuration["expiresAt"], str):
+                raise ValueError("警报到期时间必须是有效日期")
+            if datetime.fromisoformat(self.configuration["expiresAt"].replace("Z", "+00:00")).tzinfo is None:
+                raise ValueError("警报到期时间必须包含时区")
         if self.configuration.get("chartSymbolId"):
             if not isinstance(self.configuration["chartSymbolId"], str):
                 raise ValueError("图表警报必须指定有效品种")
-            if self.metric != "price" or self.threshold <= 0:
+            from app.contracts.chart_alerts import read_technical_spec
+
+            technical = read_technical_spec(self.configuration)
+            if technical is not None and (
+                self.metric != "chart_technical" or self.operator != "gte" or self.threshold != 1
+            ):
+                raise ValueError("技术警报必须使用已验证的技术条件")
+            if technical is not None:
+                targets = technical.symbols or [self.configuration["chartSymbolId"]]
+                if (
+                    self.configuration["chartSymbolId"] not in targets
+                    or not technical.engine
+                    or any(
+                        symbol not in technical.seeds
+                        and (technical.seed_start is None or technical.initial_through is None)
+                        for symbol in targets
+                    )
+                ):
+                    raise ValueError("保存技术警报前必须逐个品种核验计算并记录起始位置")
+            if technical is None and (self.metric != "price" or self.threshold <= 0):
                 raise ValueError("图表警报必须使用有效的正数价格")
             initial = self.configuration.get("initialPrice")
-            if initial is not None and (not isinstance(initial, (int, float)) or not math.isfinite(initial) or initial <= 0):
+            if initial is not None and (
+                not isinstance(initial, (int, float)) or not math.isfinite(initial) or initial <= 0
+            ):
                 raise ValueError("初始价格必须是有效的正数")
         if self.operator in {"between", "outside"}:
             if self.secondaryThreshold is None:

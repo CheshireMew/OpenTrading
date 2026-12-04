@@ -2,6 +2,8 @@ import { PineEngine } from '@luxalgo/vela-pinets'
 import type { ExecutionSession, PreparedScript, ExecutionRequest } from '@luxalgo/vela/plugin'
 import { PINE_ENGINE_VERSION } from './pineCompatibility.mjs'
 import { Indicator } from 'pinets'
+import {setPineLibrarySources} from './pineLibraries.mjs'
+import {pineLibraryTitle} from './pineLibrarySyntax.mjs'
 import { installPineRuntimeCompat,setPinePrimaryBars,setPineSymbolCatalog,setPineReplayTime } from './pineRuntimeCompat.mjs'
 installPineRuntimeCompat()
 
@@ -19,10 +21,13 @@ function finish(){complete?.();complete=undefined}
 async function handle(data:any){
   try{
     if(data.type==='metadata'){
+      setPineLibrarySources(data.libraries??{})
+      if(pineLibraryTitle(data.source)){send({type:'metadata',kind:'library',inputs:[],props:{}});return}
       const indicator=new Indicator(data.source)
       indicator.prepare()
       send({type:'metadata',kind:indicator.getDeclarationType(),inputs:indicator.getInputsMeta(),props:Object.fromEntries(indicator.getPropsMeta().map(p=>[p.name,indicator.prop[p.name]]))})
     }else if(data.type==='prepare'){
+      setPineLibrarySources(data.libraries??{})
       prepared=await engine.prepare(data.source,data.instanceId)
       send({type:'prepared',prepared,version:PINE_ENGINE_VERSION})
     }else if(data.type==='execute'){
@@ -30,7 +35,7 @@ async function handle(data:any){
       setPineReplayTime(data.clock)
       setPineSymbolCatalog(data.catalog??[])
       bars=data.request.bars
-      market=data.request.market;setPinePrimaryBars(market!.symbol,market!.timeframe,bars)
+      market=data.request.market;setPinePrimaryBars(market!.symbol,market!.timeframe,bars,market!.chartStyle)
       session=engine.execute({...data.request,prepared,getBars:()=>bars,fetchSeries:(...args:any[])=>new Promise((resolve,reject)=>{
         const id=++fetchId;fetches.set(id,{resolve,reject});send({type:'fetch',id,args})
       })},{onModel:model=>send({type:'model',model}),onError:error=>{send({type:'error',message:error.message});finish()},
@@ -41,7 +46,7 @@ async function handle(data:any){
       setPineReplayTime(data.clock)
       if(data.full)bars=data.bars
       else for(const bar of data.bars){const last=bars[bars.length-1];if(last&&last.time===bar.time)bars[bars.length-1]=bar;else if(!last||bar.time>last.time)bars.push(bar)}
-      if(market)setPinePrimaryBars(market.symbol,market.timeframe,bars)
+      if(market)setPinePrimaryBars(market.symbol,market.timeframe,bars,market.chartStyle)
       session?.notifyBars(data.reason)
       await done
     }else if(data.type==='update'){const done=completion();session?.update(data.inputs,data.props);await done}
@@ -49,9 +54,9 @@ async function handle(data:any){
     else if(data.type==='context')send({type:'context',id:data.id,value:await session?.getContext?.(data.select)??null})
     else if(data.type==='fetchResult'){
       const promise=fetches.get(data.id);fetches.delete(data.id)
-      if(data.error)promise?.reject(new Error(data.error));else promise?.resolve(data.bars)
+      if(data.error)promise?.reject(Object.assign(new Error(data.error),{invalidSymbol:data.invalidSymbol,status:data.status}));else promise?.resolve(data.bars)
     }else if(data.type==='stop'){session?.stop();close()}
-  }catch(error){send({type:'error',message:error instanceof Error?error.message:String(error)});finish()}
+  }catch(error){const location=error as {line?:number;column?:number};send({type:'error',message:error instanceof Error?error.message:String(error),line:location?.line,column:location?.column});finish()}
 }
 self.onmessage=({data})=>{
   if(data.type==='execute')replaying=Number.isFinite(data.clock)

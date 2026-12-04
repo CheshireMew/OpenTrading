@@ -20,6 +20,12 @@ class IndexInstrument:
 
 
 INDEX_CATALOG: dict[str, IndexInstrument] = {
+    "DE_DAX": IndexInstrument(
+        symbol="DE_DAX", name="DAX 40", market="DE", currency="EUR",
+        storage_symbol="index:DE:DAX", launch_date="1988-07-01",
+        aliases=("德国DAX", "德国40", "德指", "DAX", "DAX40", "GER40", "GER30"),
+        calendar="XETR",
+    ),
     "US_SP500": IndexInstrument(
         symbol="US_SP500",
         launch_date="1957-03-04",

@@ -25,6 +25,7 @@ from app.infra.market_data.index_source_catalog import (
     get_index_source_binding,
 )
 from utils.logger import logger
+from app.infra.executor import check_external_cancellation
 
 
 HistoryProvider = Callable[
@@ -82,6 +83,7 @@ class IndexHistorySources:
             expected = set()
             calendar_known = False
         for provider in providers:
+            check_external_cancellation()
             request_start, request_end = start_dt, end_dt
             if calendar_known and merged:
                 missing = sorted(expected - {stamp for stamp,row in merged.items() if full_index_row(row)})

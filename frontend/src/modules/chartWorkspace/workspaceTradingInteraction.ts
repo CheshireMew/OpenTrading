@@ -7,12 +7,12 @@ import type { WorkspaceTradingTarget, WorkspaceTradingOrders } from './workspace
 import { createWorkspaceTradeProjection, type TradingDrag } from './workspaceTradeProjection'
 import { WorkspaceRenderer } from './chartPresentation'
 import { fromVela } from './provider'
-import type { OrderTarget } from './replayModel'
+import { isEntryTarget, type OrderTarget } from './replayModel'
 import type { ReplayLine } from './replayOrderLayer'
 import { cw, formatNumber } from './locale'
 
 export function createWorkspaceTradingInteraction(deps: {
-  workspace: () => VelaWorkspace | undefined; replay: Pick<WorkspaceReplay, 'active' | 'open' | 'picking' | 'start' | 'error'>
+  workspace: () => VelaWorkspace | undefined; replay: Pick<WorkspaceReplay, 'active' | 'open' | 'picking' | 'start' | 'error' | 'chart' | 'loading'>
   target: Readonly<Ref<WorkspaceTradingTarget>>
   orders: Pick<WorkspaceTradingOrders, 'order' | 'menu' | 'move' | 'addExit' | 'place' | 'openMenu'>; picked: () => void
 }) {
@@ -34,7 +34,7 @@ function beginLineDrag(event:PointerEvent,line:ReplayLine) {
 function beginDrag(event:PointerEvent,target:OrderTarget|'new') {
   if (event.button!==0 || !order.value) return
   event.preventDefault();event.stopPropagation();cancelDrag()
-  const price=target==='entry'||target==='new'?order.value.price:order.value.exits.find(exit=>exit.target===target)?.price
+  const price=target==='new'?order.value.price:isEntryTarget(target)?(target==='entry'&&t.value.account.position?order.value.price:t.value.account.entryOrder(target)?.price):t.value.account.exitOwner(target)?.exits.find(exit=>exit.target===target)?.price
   if(price===undefined)return
   drag.value={target,price,owner:order.value,moved:false}
   window.addEventListener('pointermove',dragMove);window.addEventListener('pointerup',dragEnd);window.addEventListener('pointercancel',cancelDrag);window.addEventListener('keydown',dragKey)
@@ -44,7 +44,7 @@ function dragEnd() {
   const value=drag.value;cancelDrag()
   if(!value?.moved || value.owner!==order.value)return
   if(value.target==='new'){deps.orders.addExit(value.price);return}
-  if(value.target!=='entry'&&!order.value?.exits.some(exit=>exit.target===value.target))return
+  if(!isEntryTarget(value.target)&&!t.value.account.exitOwner(value.target))return
   deps.orders.move(value.target,value.price)
 }
 function dragKey(event:KeyboardEvent) { if(event.key==='Escape'){event.preventDefault();cancelDrag()} }
@@ -70,12 +70,12 @@ function attachMenus(){
   menuHost=deps.workspace()?.context().host
   if(!menuHost)return
   menuHost.addEventListener('contextmenu',captureContext,{ capture: true })
-  const available=(ctx:WidgetContext)=>!!pendingContext&&ctx.host===menuHost&&ctx.chart===pendingContext.chart&&fromVela(ctx.symbol)===pendingContext.symbol&&!t.value.loading.value
+  const available=(ctx:WidgetContext)=>!!pendingContext&&ctx.host===menuHost&&ctx.chart===pendingContext.chart&&(!r.active.value||ctx.chart===r.chart)&&fromVela(ctx.symbol)===pendingContext.symbol&&!t.value.loading.value
   for(const target of ['context:body','context:price-axis'] as const){
     for(const side of [1,-1] as const)offMenu.push(registerWidgetAction({
       id:`opentrading-trading-${target}-${side}`,target,order:side===1?-20:-19,
       get label(){return cw(side===1?'replayBuyAt':'replaySellAt',{price:formatNumber(pendingContext?.price??0,8)})},
-      when:ctx=>available(ctx)&&!order.value,
+      when:ctx=>available(ctx),
       run:()=>{if(pendingContext)void deps.orders.place(side,'limit',pendingContext.price)},
     }))
     offMenu.push(registerWidgetAction({
@@ -92,9 +92,9 @@ function pick(event:MouseEvent) {
   if(point){event.preventDefault();event.stopImmediatePropagation();void r.start(point.time).then(()=>{if(r.active.value&&!r.error.value)deps.picked()})}
 }
 function detach() { cancelDrag();attached?.removeEventListener('pointerdown',lineDown,{ capture: true });attached?.removeEventListener('click',pick,{ capture: true });renderer?.setReplayOrders({lines:[],geometry:undefined});attached=undefined;overlayHost.value=undefined }
-function attach() { detach();const cell=deps.workspace()?.active;if(!cell)return;renderer=WorkspaceRenderer.forHost(cell.host);timeZone.value=renderer?.getConfig().timeScale.timezone??'Asia/Shanghai';attached=cell.host;overlayHost.value=renderer?.replayOrders.host;attached.addEventListener('pointerdown',lineDown,{ capture: true });attached.addEventListener('click',pick,{ capture: true });project() }
+function attach() { detach();const workspace=deps.workspace(),cell=r.active.value?workspace?.cells().find(cell=>cell.chart===r.chart):workspace?.active;if(!cell)return;renderer=WorkspaceRenderer.forHost(cell.host);timeZone.value=renderer?.getConfig().timeScale.timezone??'Asia/Shanghai';attached=cell.host;overlayHost.value=renderer?.replayOrders.host;attached.addEventListener('pointerdown',lineDown,{ capture: true });attached.addEventListener('click',pick,{ capture: true });project() }
 const stopWorkspace=watch(deps.workspace,value=>{offCell?.();detachMenus();attach();attachMenus();offCell=value?.on('cell:active',attach)},{flush:'post',immediate:true})
-const stopActive=watch(r.active,()=>{menu.value=undefined;attach()})
+const stopActive=watch([r.active,r.loading],()=>{menu.value=undefined;attach()})
 const stopSymbol=watch(()=>t.value.symbol.value?.id,()=>{menu.value=undefined;attach()})
 return {overlayHost,timeZone,geometry,visibleLines,beginLineDrag,beginDrag,cancelDrag,attach,
   dispose(){stopWorkspace();stopActive();stopSymbol();offCell?.();detachMenus();detach();projection.dispose()} }

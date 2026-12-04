@@ -2,6 +2,7 @@ import type { WorkspaceDocument, WorkspaceWrite } from './generatedContracts'
 import { ApiRequestError } from '@/api/request'
 import { cw } from './locale'
 import { personalDatabase, idbValue } from '@/modules/personal/browserDatabase'
+import { builtinStudy, isBuiltinStudyId } from './builtinStudies.mjs'
 
 export type BrowserDocumentKind = 'layouts' | 'watchlists' | 'scripts'
 export const BROWSER_DOCUMENT_KINDS: BrowserDocumentKind[] = ['layouts', 'watchlists', 'scripts']
@@ -21,7 +22,7 @@ export function createBrowserDocuments(legacy: {
     return new Promise<T>((resolve, reject) => {
       const tx = db.transaction(stores, mode)
       let result: T, cause: Error | undefined
-      tx.oncomplete = () => resolve(result)
+      tx.oncomplete = () => {resolve(result);if(mode==='readwrite'&&typeof window!=='undefined')window.dispatchEvent(new Event('opentrading:personal-data-changed'))}
       tx.onabort = () => reject(cause ?? new Error(cw(tx.error?.name === 'QuotaExceededError' ? 'browserStorageFull' : 'browserStorageUnavailable')))
       const fail = (error: Error) => { cause = error; tx.abort() }
       try { task(tx, value => { result = value }, fail) } catch (error) { fail(error as Error) }
@@ -49,10 +50,35 @@ export function createBrowserDocuments(legacy: {
       }
     })
   }
+  async function removeLegacyTestLayouts() {
+    // These two records were created during local acceptance checks. Match both
+    // identity and name so normal layouts, including renamed copies, stay intact.
+    const retired = [
+      ['cda436c6-284e-413c-a7f6-58a9b15072bf', '工作台验收'],
+      ['e3f14b4c-edec-4999-b3e1-fc0a34210f93', '内置浏览器验收'],
+    ] as const
+    await transact<void>(['documents', 'revisions', 'metadata', 'drafts'], 'readwrite', (tx, done) => {
+      const documents = tx.objectStore('documents'), drafts = tx.objectStore('drafts')
+      for (const [id, name] of retired) {
+        const request = documents.get(['layouts', id])
+        request.onsuccess = () => {
+          if ((request.result as Stored | undefined)?.document.name !== name) return
+          documents.delete(['layouts', id])
+          tx.objectStore('revisions').delete(IDBKeyRange.bound(['layouts', id, 0], ['layouts', id, Number.MAX_SAFE_INTEGER]))
+          tx.objectStore('metadata').put(Date.now(), `deleted:layouts:${id}`)
+          drafts.delete('layout:' + id)
+          const selection = drafts.get('last-layout')
+          selection.onsuccess = () => { if (selection.result === id) drafts.delete('last-layout') }
+        }
+      }
+      done()
+    })
+  }
   function ensure(kind: BrowserDocumentKind) {
     let migration = migrations.get(kind)
     if (!migration) {
-      migration = migrate(kind).catch(error => { migrations.delete(kind); throw error })
+      migration = migrate(kind).then(() => kind === 'layouts' ? removeLegacyTestLayouts() : undefined)
+        .catch(error => { migrations.delete(kind); throw error })
       migrations.set(kind, migration)
     }
     return migration
@@ -86,6 +112,7 @@ export function createBrowserDocuments(legacy: {
     throw new ApiRequestError(cw('browserDocumentMissing'), { status: 404 })
   }
   async function save(kind: BrowserDocumentKind, id: string, write: WorkspaceWrite) {
+    if (kind === 'scripts' && isBuiltinStudyId(id)) throw new ApiRequestError(cw('builtinStudyCopy'), { status: 409 })
     await ensure(kind)
     return transact<WorkspaceDocument>(['documents', 'revisions', 'metadata'], 'readwrite', (tx, done, fail) => {
       const store = tx.objectStore('documents'), query = store.get([kind, id])
@@ -103,6 +130,7 @@ export function createBrowserDocuments(legacy: {
     })
   }
   async function remove(kind: BrowserDocumentKind, id: string, expectedVersion:number) {
+    if (kind === 'scripts' && isBuiltinStudyId(id)) throw new ApiRequestError(cw('builtinStudyRemove'), { status: 409 })
     await ensure(kind)
     return transact<void>(['documents','revisions','metadata'], 'readwrite', (tx, done, fail) => {
       const store = tx.objectStore('documents'), query = store.get([kind, id])
@@ -154,6 +182,9 @@ export async function restoreBrowserDocuments(tx: IDBTransaction, entries: Brows
   // Resolve referenced watchlists and scripts before comparing layouts.
   for (const entry of [...entries.filter(row => row.kind !== 'layouts'), ...entries.filter(row => row.kind === 'layouts')]) {
     const incoming = copy(entry.document), key = entry.kind + ':' + incoming.id, old = existing.get(key)
+    // Built-ins are virtual read-only documents. Older backups can reference them,
+    // but must not turn them into mutable personal records or replace their source.
+    if (entry.kind === 'scripts' && builtinStudy(incoming.id)) { ids[key] = incoming.id; continue }
     if (entry.kind === 'layouts') remapLayout(incoming.data)
     if (old && (old.document.readonly || JSON.stringify([old.document.name, old.document.data]) === JSON.stringify([incoming.name, incoming.data]))) { ids[key] = old.id; continue }
     if (old) { incoming.id = crypto.randomUUID(); incoming.name = cw('browserImportedCopy', { name: incoming.name }); incoming.version = 1 }

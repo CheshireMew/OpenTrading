@@ -6,7 +6,7 @@ const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
 export function chartDateText(text: string): string {
   if (i18n.global.locale.value === 'en') return text
-  const date = text.match(/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) '(\d{2})( \d{2}:\d{2})?$/)
+  const date = text.match(/^(Sun|Mon|Tue|Wed|Thu|Fri|Sat) (\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) '(\d{2})( \d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?)?$/)
   if (date) return `${date[4]}年${months.indexOf(date[3]) + 1}月${date[2]}日 周${'日一二三四五六'[weekdays.indexOf(date[1])]}${date[5] ?? ''}`
   const tick = text.match(/^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?: (\d{1,2}))?$/)
   return tick ? `${months.indexOf(tick[1]) + 1}月${tick[2] ? tick[2] + '日' : ''}` : text

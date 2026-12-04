@@ -11,6 +11,7 @@ import { PINE_STORES } from '@/modules/personal/browserPineStore'
 import { isBackupPreference, applyImportedPreferences, IMPORTED_PREFERENCES_KEY } from '@/modules/personal/browserPreferences'
 import { PAPER_TRADES_STORE, validatePaperRecords } from './paperJournalModel'
 import { waitForPaperWrites } from './paperJournal'
+import {syncPreferenceConflicts,validateSyncPreferenceCopies,restoreSyncPreferenceCopies} from '@/modules/personal/personalSyncData'
 
 type Backup = {
   format: 'opentrading-personal-data'
@@ -20,6 +21,7 @@ type Backup = {
   preferences: Record<string, string>
   selection: { layout?: string; script?: string }
   records?: Record<string, unknown>
+  preferenceCopies?: {id:string;key:string;value:string}[]
 }
 const preferenceKey = isBackupPreference
 
@@ -33,7 +35,7 @@ export async function exportBrowserData(): Promise<Backup> {
     if (key && preferenceKey(key)) preferences[key] = storage.getItem(key)!
   }
   return { format: 'opentrading-personal-data', version: 1, createdAt: Date.now(), documents, preferences,
-    records: await browserRecords(),
+    records: await browserRecords(),preferenceCopies:await syncPreferenceConflicts(),
     selection: { layout: await readDraft<string>('last-layout'), script: await readDraft<string>('last-script', 'window') } }
 }
 
@@ -47,6 +49,7 @@ export async function importBrowserData(text: string) {
   } catch { throw new Error(cw('browserBackupInvalid')) }
   const valid = backup && backup.format === 'opentrading-personal-data' && backup.version === 1 && Array.isArray(backup.documents)
   if (!valid) throw new Error(cw('browserBackupInvalid'))
+  if(backup.preferenceCopies!==undefined)try{validateSyncPreferenceCopies(backup.preferenceCopies)}catch{throw new Error(cw('browserBackupInvalid'))}
   const keys = new Set<string>()
   for (const row of backup.documents) {
     const doc = row?.document, key = row?.kind + ':' + doc?.id
@@ -78,6 +81,7 @@ export async function importBrowserData(text: string) {
   await personalTransaction(['documents', 'revisions', 'metadata', 'drafts', ...RESEARCH_STORES, ...PINE_STORES, PAPER_TRADES_STORE], 'readwrite', async tx => {
     const ids = await restoreBrowserDocuments(tx, backup.documents)
     if (backup.records) await restoreBrowserRecordsInTransaction(tx, backup.records)
+    if(backup.preferenceCopies)await restoreSyncPreferenceCopies(tx,backup.preferenceCopies)
     const preferences = Object.fromEntries(Object.entries(backup.preferences ?? {}).filter(([key, value]) => preferenceKey(key) && typeof value === 'string'))
     tx.objectStore('metadata').put({ id: crypto.randomUUID(), preferences }, IMPORTED_PREFERENCES_KEY)
     if (typeof backup.selection?.layout === 'string') tx.objectStore('drafts').put(ids['layouts:' + backup.selection.layout] ?? backup.selection.layout, draftStorageKey('last-layout'))

@@ -2,9 +2,13 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import * as vue from 'vue'
+import * as pineCurrency from '../src/modules/chartWorkspace/pineCurrencyCompat.mjs'
+import * as pineLibraries from '../src/modules/chartWorkspace/pineLibraries.mjs'
+import * as strategyAnalysis from '../src/modules/chartWorkspace/strategyAnalysis.mjs'
 
 const require = createRequire(import.meta.url)
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
@@ -14,32 +18,58 @@ const { render } = vue.createRenderer({ createElement: () => ({}), createText: (
 
 // Compile the real component/composable. Only external API, charts and storage are replaced.
 function loadSource(url, modules = {}, sfc = false) {
-  const source = fs.readFileSync(url, 'utf8')
-  const content = sfc ? compileScript(parse(source).descriptor, { id: 'audit-lifecycle' }).content : source
-  const code = ts.transpileModule(content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const exports = {}
-  new Function('require', 'exports', code)(id => id in modules ? modules[id] : id === './marketObservation'
-    ? loadSource(new URL('../src/modules/chartWorkspace/marketObservation.ts', import.meta.url)) : id === 'vue' ? vue : require(id), exports)
-  return exports
+  const cache=new Map(),overrides=new Map()
+  const local=(id,parent)=>{
+    const base=id.startsWith('@/')?new URL('../src/'+id.slice(2),import.meta.url):id.startsWith('.')?new URL(id,parent):undefined
+    if(!base)return
+    return [base,new URL(base.href+'.ts'),new URL(base.href+'.mjs'),new URL(base.href+'.json'),new URL(base.href+'.vue'),new URL(base.href+'/index.ts')]
+      .find(candidate=>fs.existsSync(candidate)&&fs.statSync(candidate).isFile())
+  }
+  // Mock a module by its resolved identity as well as its import spelling:
+  // aliases and relative imports must share the same mocked external boundary.
+  for(const [id,value] of Object.entries(modules)){const target=local(id,url);if(target)overrides.set(target.href,value)}
+  const evaluate=(target,component=false)=>{
+    if(overrides.has(target.href))return overrides.get(target.href)
+    if(cache.has(target.href))return cache.get(target.href)
+    if(target.pathname.endsWith('.json')){const value=JSON.parse(fs.readFileSync(target,'utf8'));return {default:value,...value}}
+    if(/\.(?:mjs|js)$/.test(target.pathname))return require(fileURLToPath(target))
+    const exports={};cache.set(target.href,exports)
+    const source=fs.readFileSync(target,'utf8'),content=component||target.pathname.endsWith('.vue')?compileScript(parse(source).descriptor,{id:'audit-lifecycle'}).content:source
+    const code=ts.transpileModule(content,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+    new Function('require','exports',code)(id=>{
+      if(Object.hasOwn(modules,id))return modules[id]
+      if(id==='vue')return vue
+      const dependency=local(id,target)
+      return dependency?evaluate(dependency):require(id)
+    },exports)
+    return exports
+  }
+  return evaluate(url,sfc)
 }
 
 function mountTester(api, overrides = {}) {
   const component = loadSource(new URL('../src/components/chartWorkspace/StrategyTester.vue', import.meta.url), {
     '@/components/AppActionLabel.vue': { default: {} },
     '@/components/AppFeedback.vue': { default: {} },
+    './PineRunHistory.vue': { default: {} },
+    './StrategyAnalysis.vue': { default: {} },
     '@/theme/palette.mjs': { DARK_PALETTE: {} },
     '@/api/request': { apiErrorMessage: (cause, fallback) => cause?.message || fallback },
     '@/modules/chartWorkspace/api': { chartApi: api },
     '@/modules/chartWorkspace/pineEngine': { readPineMetadata: () => ({ result: Promise.resolve({ kind: 'strategy', props: {}, inputs: [] }), cancel() {} }) },
     '@/modules/chartWorkspace/locale': { cw: key => key, formatNumber: String, formatDate: String },
     '@/modules/chartWorkspace/metrics.mjs': { payoffRatio: () => null },
+    '@/modules/chartWorkspace/strategyAnalysis.mjs': strategyAnalysis,
     '@/modules/chartWorkspace/pineCompatibility.mjs': { checkPine() {} },
+    '@/modules/chartWorkspace/pineCurrencyCompat.mjs': pineCurrency,
+    '@/modules/chartWorkspace/pineLibraryCatalog': loadSource(new URL('../src/modules/chartWorkspace/pineLibraryCatalog.ts', import.meta.url), { './pineLibraries.mjs': pineLibraries }),
     'lightweight-charts': {},
   }, true).default
   let state
   const host = {}
   render(vue.h({ setup() {
     state = component.setup({ timeframe: '1m', dark: false, ...overrides }, { expose() {}, emit() {} })
+    state.history.value = { refresh: () => api.runs() }
     return () => null
   } }), host)
   return { state, unmount: () => render(null, host) }
@@ -75,7 +105,7 @@ test('tester rejects an older selection response after the new selection has com
 test('a late run submission cannot replace a selection made while submission was pending', async () => {
   const waiting = deferred()
   const mounted = mountTester({ runs: async () => [], run: () => waiting.promise,
-    getRun: async id => ({ id, status: 'failed' }) }, { script: { id: 'script', version: 1, data: { source: 'strategy("S")' } }, symbol: { id: 'BTC' } })
+    getRun: async id => ({ id, status: 'failed' }) }, { script: { id: 'script', version: 1, data: { source: 'strategy("S")' } }, symbol: { id: 'BTC', name:'BTC', timeframes:['1m'] } })
   await settle()
   const submission = mounted.state.run()
   mounted.state.selectedId.value = 'chosen'
@@ -124,10 +154,29 @@ test('tester exposes manual recovery for an initial missing record without retry
   mounted.unmount()
 })
 
+test('legacy report analysis uses the complete saved ledger and rejects a late page after selection changes', async()=>{
+  const waiting=deferred(),calls=[]
+  const mounted=mountTester({runs:async()=>[],records:async(id,kind,offset)=>{
+    calls.push({id,kind,offset})
+    if(id==='old'&&kind==='trades')return waiting.promise
+    return {items:kind==='equity'?[{time:Date.UTC(2025,0,1),equity:1100}]:[{profit:20,size:1}],total:1}
+  }})
+  await settle()
+  mounted.state.selected.value={id:'old',status:'completed',summary:{config:{initial_capital:1000}}}
+  const pending=mounted.state.selectRecords('analysis');await settle()
+  mounted.state.selected.value={id:'new',status:'completed',summary:{config:{initial_capital:1000}}}
+  await mounted.state.selectRecords('analysis')
+  waiting.resolve({items:[{profit:999,size:1}],total:1});await pending
+  assert.equal(mounted.state.analysis.value.all.net_profit,20)
+  assert.equal(mounted.state.analysis.value.monthly[0].end_equity,1100)
+  assert.deepEqual(calls.map(call=>call.kind),['equity','trades','equity','trades'])
+  mounted.unmount()
+})
+
 test('chart HTTP requests bound stalled responses and preserve caller cancellation', async t => {
   const { request } = loadSource(new URL('../src/modules/chartWorkspace/api.ts', import.meta.url), {
     '@/api/request': { ApiRequestError: Error }, '@/app/publicSite': { PUBLIC_SITE: false },
-    './browserDocuments': { createBrowserDocuments: () => ({}) }, './browserPineRuns': {},
+    './browserDocuments': { createBrowserDocuments: () => ({}) }, './browserPineRuns': {}, './browserTechnical': {},
     './barRequests': loadSource(new URL('../src/modules/chartWorkspace/barRequests.ts', import.meta.url)),
     './symbolRequests': loadSource(new URL('../src/modules/chartWorkspace/symbolRequests.ts', import.meta.url)),
   })
@@ -151,7 +200,7 @@ test('chart HTTP errors retain status for localized recovery and preserve useful
   }
   const { request } = loadSource(new URL('../src/modules/chartWorkspace/api.ts', import.meta.url), {
     '@/api/request': { ApiRequestError: RequestError }, '@/app/publicSite': { PUBLIC_SITE: false },
-    './browserDocuments': { createBrowserDocuments: () => ({}) }, './browserPineRuns': {},
+    './browserDocuments': { createBrowserDocuments: () => ({}) }, './browserPineRuns': {}, './browserTechnical': {},
     './barRequests': loadSource(new URL('../src/modules/chartWorkspace/barRequests.ts', import.meta.url)),
     './symbolRequests': loadSource(new URL('../src/modules/chartWorkspace/symbolRequests.ts', import.meta.url)),
   })

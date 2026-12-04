@@ -28,6 +28,7 @@ import { PATTERN_RANGE_LAYER } from '@/modules/chartWorkspace/patternRangeLayer'
 import { timeframes, velaSymbol, velaTimeframe } from '@/modules/chartWorkspace/provider'
 import { workspacePeriodOptions } from '@/modules/chartWorkspace/cellTimeframes'
 import { periodEnd, periodStart } from '@/modules/chartWorkspace/replayModel'
+import {supportsTimeframe} from '@/modules/chartWorkspace/intervals.mjs'
 import { cw, formatDate, messageText, symbolName } from '@/modules/chartWorkspace/locale'
 import { chartApi, type ChartBar, type PatternMatch, type ChartSymbol } from '@/modules/chartWorkspace/api'
 
@@ -45,8 +46,9 @@ let rows = seed(props.timeframe), failedTimeframe: string | undefined
 let abort: AbortController | undefined
 function step(tf: string, time: number) { return periodEnd(time, tf) - periodStart(time, tf) }
 function shift(time: number, tf: string, count: number) {
-  if (tf === '1M') { const date = new Date(time); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + count, 1) }
-  return time + step(tf, time) * count
+  if (tf.endsWith('M')) { const date = new Date(time); return Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + Number(tf.slice(0,-1))*count, 1) }
+  for(let index=0;index<Math.abs(count);index++)time=count<0?periodStart(time-1,tf):periodEnd(time,tf)
+  return time
 }
 function context(tf: string) {
   return { from: Math.max(0, shift(periodStart(props.match.start, tf), tf, -CONTEXT_BARS)),
@@ -107,7 +109,7 @@ function markRange() {
 }
 function retry() { void load(failedTimeframe ?? selectedTimeframe.value) }
 function changeTimeframe(value: string) {
-  if (!props.symbol.timeframes.includes(value) || value === selectedTimeframe.value || !workspace) return
+  if (!supportsTimeframe(props.symbol,value) || value === selectedTimeframe.value || !workspace) return
   void load(value)
 }
 onMounted(async () => {

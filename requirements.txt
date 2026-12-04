@@ -4,6 +4,7 @@
 # 核心依赖
 requests>=2.31.0         # 同步外部数据源 HTTP 请求
 httpx>=0.24.0            # 异步 HTTP 请求库
+pywebpush==2.5.0          # 加密 Web Push 与 VAPID
 pytrends>=4.9.2          # Google Trends indicator data
 
 
@@ -27,6 +28,7 @@ apscheduler>=3.10.0      # 定时任务调度（用于市场指标数据抓取�
 # 数据处理
 pandas>=2.0.0            # 数据分析处理 (DCA 模块)
 exchange-calendars==4.13.2 # US/CN/HK trading sessions and market holidays
+pandas-market-calendars==5.7.0 # CME product sessions, breaks and holiday closes
 pyarrow==23.0.1
 typer==0.26.8
 tzdata>=2026.2

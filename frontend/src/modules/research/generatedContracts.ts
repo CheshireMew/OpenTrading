@@ -298,7 +298,7 @@ export interface ResearchAlertResponse {
   secondaryThreshold?: number | null
   enabled: boolean
   cooldownMinutes: number
-  notificationChannels?: Array<"in_app" | "windows" | "sound">
+  notificationChannels?: Array<"in_app" | "windows" | "sound" | "email" | "webhook">
   configuration?: { [key: string]: string | number | boolean | Array<string | number | boolean | null> | { [key: string]: string | number | boolean | null } | Array<{ [key: string]: string | number | boolean | null }> | { [key: string]: Array<string | number | boolean | null> } | null }
   lastValue?: number | null
   lastEvaluatedAt?: string | null
@@ -319,7 +319,7 @@ export interface ResearchAlertCreateCommand {
   secondaryThreshold?: number | null
   enabled?: boolean
   cooldownMinutes?: number
-  notificationChannels?: Array<"in_app" | "windows" | "sound">
+  notificationChannels?: Array<"in_app" | "windows" | "sound" | "email" | "webhook">
   configuration?: { [key: string]: string | number | boolean | Array<string | number | boolean | null> | { [key: string]: string | number | boolean | null } | Array<{ [key: string]: string | number | boolean | null }> | { [key: string]: Array<string | number | boolean | null> } | null }
 }
 
@@ -333,7 +333,7 @@ export interface ResearchAlertUpdateCommand {
   secondaryThreshold?: number | null
   enabled?: boolean
   cooldownMinutes?: number
-  notificationChannels?: Array<"in_app" | "windows" | "sound">
+  notificationChannels?: Array<"in_app" | "windows" | "sound" | "email" | "webhook">
   configuration?: { [key: string]: string | number | boolean | Array<string | number | boolean | null> | { [key: string]: string | number | boolean | null } | Array<{ [key: string]: string | number | boolean | null }> | { [key: string]: Array<string | number | boolean | null> } | null }
   expectedVersion: number
 }

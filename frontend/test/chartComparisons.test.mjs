@@ -3,17 +3,19 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import test, { after } from 'node:test'
 import ts from 'typescript'
 import { browserSession } from './helpers/browserSession.mjs'
+import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
 
 const bar = (time, close) => ({ time, open: close, high: close, low: close, close, closeTime: time + 1, closed: true })
 const settle = async () => { for (let i = 0; i < 30; i++) await Promise.resolve() }
-function fixture(load = async () => ({ bars: [bar(1, 1000), bar(2, 1100), bar(3, 1300)] })) {
+function fixture(load = async () => ({ bars: [bar(1, 1000), bar(2, 1100), bar(3, 1300)] }),tickLoad) {
   let descriptor
   const modules = {
     vue: { shallowRef: value => ({ value }) },
     '@luxalgo/vela/plugin': { registerNativeIndicator: value => { descriptor = value } },
     './provider': { fromVela: id => id.replace(/^(?:opentrading|replay\d*):/, ''), timeframes: { '60': '1h', D: '1d' } },
     './replayModel': { periodEnd: time => time + 1 },
-    './api': { chartApi: { bars: load, replayBars: load } },
+    './api': { chartApi: { bars: load, replayBars: load,tickBars:tickLoad } },
+    './intervals.mjs':intervals,
   }
   const exports = {}
   const source = readFileSync(new URL('../src/modules/chartWorkspace/comparisonSeries.ts', import.meta.url), 'utf8')
@@ -56,6 +58,30 @@ test('a later opening market starts at zero percent on the same axis as the visi
   assert.ok(Math.abs((result.points[2].value / main[0].close - 1) * 100 - result.change) < 1e-10)
   assert.ok(Math.abs(result.change - .12) < 1e-10)
   assert.equal(result.time, 3)
+})
+
+test('tick comparisons align real closing observations and keep the logical visible baseline at equal milliseconds',()=>{
+  const {comparisonPoints}=fixture(),main=[{...bar(1000,100),closeTime:1000},{...bar(1000,110),closeTime:1000},{...bar(1001,120),closeTime:1001}]
+  const other=[{...bar(1000,1000),closeTime:1000},{...bar(1000,1100),closeTime:1000},{...bar(1002,9999),closeTime:1002}]
+  assert.deepEqual(comparisonPoints(main,other,1000,'1T','price').points.map(point=>point.value),[1100,1100,null])
+  assert.deepEqual(comparisonPoints(main,other,1000,'1T','percent',Infinity,{from:1,to:2}).points.map(point=>point.value),[110,110,null])
+})
+
+test('tick comparisons page by the secondary symbol IDs and replace only that symbol’s matching live candle',async()=>{
+  const queries=[],tick=(first,price)=>({...bar(1000,price),closeTime:1000,key:`tick:0:${first}:1`,firstTradeId:String(first),lastTradeId:String(first),tradeCount:1})
+  const fx=fixture(async()=>{throw Error('A tick comparison used the time-bar endpoint')},async query=>{
+    queries.push(query)
+    return query.before?{bars:[tick(5000,900)],next_before:null,history_exhausted:true}:{bars:[tick(5001,1000),tick(5002,1100)],next_before:'5001',history_exhausted:false}
+  })
+  fx.context.timeframe='1T';fx.setMain([{...bar(1000,100),closeTime:1000},{...bar(1000,120),closeTime:1000}])
+  try{
+    fx.start({mode:'price'});await settle()
+    assert.equal(queries.length,2);assert.equal(queries[0].timeframe,'1T');assert.equal(queries[1].before,'5001')
+    assert.deepEqual(fx.outputs.at(-1).series[0].points.map(point=>point.value),[1100,1100])
+    fx.subscriptions.get('ETH:1T')(tick(5003,1300));await settle()
+    assert.deepEqual(fx.outputs.at(-1).series[0].points.map(point=>point.value),[1300,1300])
+    fx.instance.suspend();assert.equal(fx.subscriptions.size,0)
+  }finally{fx.instance.stop()}
 })
 
 test('hourly and four-hour index observations align within chart candles and keep session gaps blank', () => {
@@ -262,7 +288,9 @@ test('multiple symbols paint on one chart with independent controls, themes, lay
         controller.edit('c1',sol.id,'mode','percent');await wait(()=>WorkspaceRenderer.forHost(host).scene.indicators.get(sol.id)?.ownScale!==true);
         const row=host.querySelector('[data-comparison-symbol="'+input.symbols[1].id+'"]');row.querySelector('button[aria-label^="隐藏"]').click();await nextTick();
         const hidden=!eth.visible&&sol.visible;
-        controller.edit('c1',sol.id,'color','#ff8800');
+        const colorRow=host.querySelector('[data-comparison-symbol="'+input.symbols[2].id+'"]');
+        colorRow.querySelector('.cw-color-trigger').click();
+        colorRow.querySelector('[data-color="#f5a623"]').click();await nextTick();
         const saved=JSON.parse(JSON.stringify(w.getState()));
         w.applyState(empty);await nextTick();w.applyState(saved);
         await wait(()=>controller.activeItems.value.length===2&&controller.activeItems.value.find(item=>item.symbol===input.symbols[2].id)?.status==='ready');
@@ -307,7 +335,7 @@ test('multiple symbols paint on one chart with independent controls, themes, lay
     assert.equal(result.legendRows, 2); assert.equal(result.readableLegend, true); assert.equal(result.hidden, true)
     assert.deepEqual(result.restored, [
       { symbol: symbols[1].id, visible: false, color: result.colors[0] },
-      { symbol: symbols[2].id, visible: true, color: '#ff8800' },
+      { symbol: symbols[2].id, visible: true, color: '#f5a623' },
     ])
     assert.equal(result.secondInitiallyEmpty, true); assert.equal(result.independent, true); assert.equal(result.pooled, 1)
     assert.equal(result.cleared, true); assert.deepEqual(result.finalScale, { mode: 'price', log: true })

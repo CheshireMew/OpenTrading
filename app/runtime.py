@@ -166,8 +166,11 @@ class AppRuntimeServices:
                 )
             )
             await self.api.market.binance_intel.start()
+            if not settings.PUBLIC_SITE and self.api.research_alerts is not None:
+                self.api.chart_workspace.push.local_source=getattr(self.api.research_alerts,'notification_source',None)
+            await self.api.chart_workspace.push.start()
             if self.api.research_alerts is not None and not settings.PUBLIC_SITE:
-                await self.api.research_alerts.start(chart_market=self.api.chart_workspace.market)
+                await self.api.research_alerts.start(chart_market=self.api.chart_workspace.market,chart_technical=getattr(self.api.chart_workspace,'technical',None))
             if self.api.trade_signal_evaluations is not None and not settings.PUBLIC_SITE:
                 await self.api.trade_signal_evaluations.start()
 

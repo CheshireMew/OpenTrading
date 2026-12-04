@@ -16,6 +16,10 @@ from app.services.market.binance_market_observations import BinanceMarketObserva
 
 
 class ResearchAlertRuntime:
+    @property
+    def notification_source(self):
+        return self._research_repository
+
     def __init__(
         self,
         *,
@@ -28,21 +32,31 @@ class ResearchAlertRuntime:
         self._binance_market = binance_market_service
         self._evaluation_lock = asyncio.Lock()
         self._chart_prices = None
+        self._chart_technical = None
         self._periodic = PeriodicTask(
             "research-alert-runtime",
             self.evaluate_once,
             lambda: max(float(settings.RESEARCH_ALERT_INTERVAL_SECONDS), 10.0),
         )
 
-    async def start(self, chart_market=None) -> None:
+    async def start(self, chart_market=None, chart_technical=None) -> None:
         if chart_market is not None and self._chart_prices is None:
             from app.services.chart_price_alert_runtime import ChartPriceAlertRuntime
+
             self._chart_prices = ChartPriceAlertRuntime(self._research_repository, chart_market)
             await self._chart_prices.start()
+        if chart_technical is not None and self._chart_technical is None:
+            from app.services.chart_technical_alert_runtime import ChartTechnicalAlertRuntime
+
+            self._chart_technical = ChartTechnicalAlertRuntime(self._research_repository, chart_technical)
+            await self._chart_technical.start()
         await self._periodic.start()
 
     async def shutdown(self) -> None:
         await self._periodic.shutdown()
+        if self._chart_technical is not None:
+            await self._chart_technical.shutdown()
+            self._chart_technical = None
         if self._chart_prices is not None:
             await self._chart_prices.shutdown()
             self._chart_prices = None
@@ -51,8 +65,11 @@ class ResearchAlertRuntime:
         async with self._evaluation_lock:
             evaluated_at = datetime.now(timezone.utc).replace(tzinfo=None)
             rules = await run_database(self._research_repository.list_enabled_alerts)
-            rules = [rule for rule in rules if not rule.get("configuration", {}).get("chartSymbolId")
-                     and rule["metric"] != "portfolio_drift_pct"]
+            rules = [
+                rule
+                for rule in rules
+                if not rule.get("configuration", {}).get("chartSymbolId") and rule["metric"] != "portfolio_drift_pct"
+            ]
             if not rules:
                 return ResearchAlertEvaluationResponse(
                     evaluatedAt=evaluated_at,
@@ -86,13 +103,11 @@ class ResearchAlertRuntime:
                         unavailable_count += 1
                         continue
                     saved = await run_database(
-                        lambda rule=rule, value=value: (
-                            self._research_repository.record_alert_evaluation(
-                                rule["id"],
-                                value=value,
-                                evaluated_at=evaluated_at,
-                                expected_version=rule["version"],
-                            )
+                        lambda rule=rule, value=value: self._research_repository.record_alert_evaluation(
+                            rule["id"],
+                            value=value,
+                            evaluated_at=evaluated_at,
+                            expected_version=rule["version"],
                         )
                     )
                     if saved is None:

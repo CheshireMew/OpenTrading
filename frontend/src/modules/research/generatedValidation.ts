@@ -331,7 +331,9 @@ export const researchCommandSchemas = {
           "enum": [
             "in_app",
             "windows",
-            "sound"
+            "sound",
+            "email",
+            "webhook"
           ],
           "type": "string"
         },

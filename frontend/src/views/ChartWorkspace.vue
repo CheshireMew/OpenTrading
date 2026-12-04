@@ -3,13 +3,15 @@
     <header class="cw-header" :class="{ 'cw-initializing': !workspace }" :inert="!workspace">
       <button class="cw-symbol" aria-haspopup="dialog" :aria-expanded="searchOpen && searchMode==='chart'" @click="searchOpen=true;searchMode='chart'">{{ activeSymbol ? symbolName(activeSymbol) : cw('selectSymbol') }} <small>{{ cw(marketLabelKey(activeSymbol?.market)) }}</small><MagnifyingGlassIcon class="cw-icon" aria-hidden="true" /></button>
       <WorkspaceComparisons :controller="chart.comparisons" :active-cell="activeCell" :disabled="!workspace" @add="searchMode='comparison';searchOpen=true" />
-      <div class="cw-periods"><button v-for="tf in availablePeriods" :key="tf.value" :class="{active:activeTimeframe===tf.value}" :aria-pressed="activeTimeframe===tf.value" @pointerenter="chart.preloadPeriod(tf.value)" @focus="chart.preloadPeriod(tf.value)" @click="setPeriod(tf.value)">{{ tf.label }}</button></div>
+      <WorkspacePeriods :symbol="activeSymbol" :current="activeTimeframe" :apply="setPeriod" @preload="chart.preloadPeriod" @error="fail" />
       <button ref="indicatorTrigger" class="cw-toolbar-action" :aria-expanded="indicatorsOpen" @click="indicatorsOpen=!indicatorsOpen"><AdjustmentsHorizontalIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('indicators') }}</span></button>
       <button type="button" class="cw-toolbar-action" :aria-expanded="alertsController.open.value" @click="alertsController.show()"><BellIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('priceAlerts') }}</span></button>
-      <button type="button" class="cw-toolbar-action" :aria-pressed="chart.replay.open.value" @click="chart.replay.open.value?chart.replay.exit():chart.replay.open.value=true"><BackwardIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('replay') }}</span></button>
+      <button type="button" class="cw-toolbar-action" :aria-pressed="chart.replay.open.value" :disabled="isTickTimeframe(activeTimeframe)" :title="isTickTimeframe(activeTimeframe)?cw('tickReplayUnavailable'):undefined" @click="chart.replay.open.value?chart.replay.exit():chart.replay.open.value=true"><BackwardIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('replay') }}</span></button>
       <button v-if="patternsController.available.value" type="button" class="cw-toolbar-action" :aria-expanded="patternsController.open.value" :disabled="!workspace" @click="patternsController.show()"><IconChartLine class="cw-icon" :stroke-width="1.5" aria-hidden="true" /><span>{{ cw('patternSearch') }}</span></button>
       <WorkspaceLayoutMenu :layout="layout" :sync="sync" @layout="setLayout" @sync="setSync" />
+      <button type="button" class="cw-toolbar-action cw-floating-toggle" :class="{active:floating.active.value}" :aria-pressed="floating.active.value" :disabled="!floating.supported || floating.opening.value" :title="cw(!floating.supported?'floatingUnsupported':floating.active.value?'restoreChart':'floatingHint')" @click="floating.active.value?floating.close():floating.open()"><IconPictureInPicture class="cw-icon" :stroke-width="1.5" aria-hidden="true" /><span>{{ cw('floatingWindow') }}</span></button>
       <div ref="nativeToolsHost" class="cw-native-tools vela-ui" />
+      <WorkspaceExport :workspace="workspace" @error="fail" />
       <button v-if="snapshotRun" type="button" @click="returnLive">{{ cw('returnLive') }}</button>
       <span class="cw-spacer" /><button @click="saveNow(true)">{{ cw(saveStatus) }}</button><WorkspacePopover :label="cw('manageLayout')"><div class="cw-document-actions"><button type="button" @click="saveAsLayout">{{ cw('saveLayoutAs') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="layoutsController.renameLayout()">{{ cw('renameLayout') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="removeLayout">{{ cw('deleteLayout') }}</button></div></WorkspacePopover>
       <select v-if="layouts.length>1" :aria-label="cw('savedLayouts')" :value="layoutId" @change="switchLayout(($event.target as HTMLSelectElement).value)"><option v-for="item in layouts" :key="item.id" :value="item.id">{{ item.name }}</option></select>
@@ -22,56 +24,63 @@
     <div class="cw-body">
       <div class="cw-center">
         <div class="cw-chart-region">
-          <div ref="chartHost" class="cw-chart" />
-          <div v-if="loading" class="cw-loading" role="status" aria-live="polite">{{ cw('loadingChart') }}</div>
+          <div class="cw-chart-surface">
+            <div ref="chartHost" class="cw-chart" />
+            <div v-if="loading" class="cw-loading" role="status" aria-live="polite">{{ cw('loadingChart') }}</div>
+          </div>
         </div>
         <WorkspaceCursorMenu :controller="chart.cursor" />
         <WorkspaceReplay :controller="chart.replay" :paper="chart.paper" :workspace="workspace" />
-        <WorkspaceIndicatorPicker v-model="indicatorsOpen" :workspace="workspace" :scripts="scripts" :favorites="favoriteIndicators" :busy="executing" @native="addNative" @script="execution.addSavedScript" @edit="editIndicatorScript" @favorite="toggleFavorite" @editor="bottomTab='editor'" />
+        <WorkspaceIndicatorPicker v-model="indicatorsOpen" :workspace="workspace" :scripts="scripts" :favorites="favoriteIndicators" :busy="executing" :request-name="requestName" :confirm-template="confirmTemplate" @error="fail" @changed="layoutsController.dirty()" @native="addNative" @script="execution.addSavedScript" @edit="editIndicatorScript" @favorite="toggleFavorite" @editor="bottomTab='editor'" />
         <WorkspaceIndicatorShortcuts :workspace="workspace" @error="fail" />
         <div class="cw-bottom" :style="{height:bottomTab?bottomHeight+'px':'34px'}">
           <div v-if="bottomTab" class="cw-horizontal-resizer" role="separator" aria-orientation="horizontal" tabindex="0" :aria-valuenow="bottomHeight" :aria-valuemin="180" :aria-valuemax="maxBottomHeight" :aria-label="cw('resizeBottom')" @keydown.up.prevent="bottomHeight=Math.min(maxBottomHeight,bottomHeight+20)" @keydown.down.prevent="bottomHeight=Math.max(180,bottomHeight-20)" @pointerdown="resizeBottom" />
-          <nav class="cw-bottom-tabs"><button :aria-expanded="bottomTab==='editor'" :class="{active:bottomTab==='editor'}" @click="toggleBottom('editor')">{{ cw('pineEditor') }}</button><button :aria-expanded="bottomTab==='tester'" :class="{active:bottomTab==='tester'}" @click="toggleBottom('tester')">{{ cw('strategyTester') }}</button><button :aria-expanded="bottomTab==='paper'" :class="{active:bottomTab==='paper'}" @click="toggleBottom('paper')">{{ cw('paperJournal') }} <small>{{ chart.journal.records.value.length||'' }}</small></button><button :aria-expanded="bottomTab==='logs'" :class="{active:bottomTab==='logs'}" @click="toggleBottom('logs')">{{ cw('runLogs') }} <small>{{ logs.length||'' }}</small></button><span class="cw-spacer" /><span class="cw-feed" :title="messageText(feedError)">● {{ feedText }}</span><small>{{ cw('activeChart',{cell:activeCell}) }} · {{ symbolUnit(activeSymbol) }} · {{ historyText }}</small><button v-if="bottomTab" :aria-label="cw('close')" @click="bottomTab=''"><ChevronDownIcon class="cw-icon" aria-hidden="true" /></button></nav>
+          <nav class="cw-bottom-tabs"><button :aria-expanded="bottomTab==='editor'" :class="{active:bottomTab==='editor'}" @click="toggleBottom('editor')">{{ cw('pineEditor') }}</button><button :aria-expanded="bottomTab==='tester'" :class="{active:bottomTab==='tester'}" @click="toggleBottom('tester')">{{ cw('strategyTester') }}</button><button :aria-expanded="bottomTab==='paper'" :class="{active:bottomTab==='paper'}" @click="toggleBottom('paper')">{{ cw('paperJournal') }} <small>{{ chart.journal.records.value.length||'' }}</small></button><button :aria-expanded="bottomTab==='logs'" :class="{active:bottomTab==='logs'}" @click="toggleBottom('logs')">{{ cw('runLogs') }} <small>{{ logs.length||'' }}</small></button><span class="cw-spacer" /><span class="cw-feed" :title="messageText(feedError)">● {{ feedText }}</span><small>{{ cw('activeChart',{cell:activeCell}) }} · {{ symbolUnit(activeSymbol) }} · {{ historyText }}</small><button v-if="bottomTab" :aria-label="cw('close')" @click="bottomTab=''"><XMarkIcon class="cw-icon" aria-hidden="true" /></button></nav>
           <div v-show="bottomTab==='editor'" class="cw-editor-panel">
-            <div class="cw-editor-tools"><select v-model="scriptId" :aria-label="cw('myScript')" @change="openScript"><option v-for="item in scripts" :key="item.id" :value="item.id">{{ item.name }}{{ item.readonly?' · '+cw('original'):'' }}</option></select><button @click="newScript('indicator')">{{ cw('newIndicator') }}</button><button @click="newScript('strategy')">{{ cw('newStrategy') }}</button><button v-if="scriptConflict" @click="useSavedScript">{{ cw('useSavedScript') }}</button><button @click="saveScript(false)">{{ cw('save') }}</button><button @click="saveScript(true)">{{ cw('saveAs') }}</button><button @click="importFile?.click()">{{ cw('import') }}</button><button @click="exportScript">{{ cw('export') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="documents.renameScript()">{{ cw('renameScript') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="removeScript">{{ cw('deleteScript') }}</button><button @click="showCapabilities">{{ cw('compatibility') }}</button><input ref="importFile" type="file" accept=".pine,text/plain" hidden @change="importScript" /><span class="cw-spacer" /><span class="cw-version">{{ scriptDirty?cw('draft'):selectedScript?cw('version',{version:selectedScript.version}):'' }} {{ scriptRunning?'· '+messageText(scriptRunning):'' }}</span><button class="cw-primary" :disabled="executing" @click="addPine">{{ cw(executing?'calculating':'addToActive') }}</button><button v-if="executing" @click="cancelPine">{{ cw('stop') }}</button></div>
-            <PineEditor v-if="editorMounted" v-model="source" :dark="theme==='dark'" :read-only="scriptLoading" :error="pineError" @run="addPine" @save="saveScript(false)" />
+            <div class="cw-editor-tools"><select v-model="scriptId" :aria-label="cw('myScript')" @change="openScript"><option v-for="item in scripts" :key="item.id" :value="item.id">{{ item.name }}{{ item.readonly?' · '+cw('original'):'' }}</option></select><button @click="newScript('indicator')">{{ cw('newIndicator') }}</button><button @click="newScript('strategy')">{{ cw('newStrategy') }}</button><button v-if="scriptConflict" @click="useSavedScript">{{ cw('useSavedScript') }}</button><button @click="saveScript(false)">{{ cw('save') }}</button><button @click="saveScript(true)">{{ cw('saveAs') }}</button><button @click="importFile?.click()">{{ cw('import') }}</button><button @click="exportScript">{{ cw('export') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="documents.renameScript()">{{ cw('renameScript') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="removeScript">{{ cw('deleteScript') }}</button><button @click="showCapabilities">{{ cw('compatibility') }}</button><input ref="importFile" type="file" accept=".pine,text/plain" hidden @change="importScript" /><span class="cw-spacer" /><span class="cw-version">{{ scriptDirty?cw('draft'):selectedScript?selectedScript.data.library_id??cw('version',{version:selectedScript.version}):'' }} {{ scriptRunning?'· '+messageText(scriptRunning):'' }}</span><button class="cw-primary" :disabled="executing" @click="addPine">{{ cw(executing?'calculating':'addToActive') }}</button><button v-if="executing" @click="cancelPine">{{ cw('stop') }}</button></div>
+            <PineEditor v-if="editorMounted" v-model="source" :dark="theme==='dark'" :read-only="scriptLoading" :scripts="scripts" :profile-context="pineProfileContext" :error="pineError" @run="addPine" @save="saveScript(false)" />
           </div>
-          <StrategyTester v-if="testerMounted" v-show="bottomTab==='tester'" :symbol="activeSymbol" :timeframe="backendPeriod" :script="selectedScript" :dark="theme==='dark'" @locate="locateTrade" @log="addLog" />
+          <StrategyTester v-if="testerMounted" v-show="bottomTab==='tester'" :symbol="activeSymbol" :timeframe="backendPeriod" :script="selectedScript" :scripts="scripts" :dark="theme==='dark'" @locate="locateTrade" @log="addLog" />
           <WorkspacePaperJournal v-show="bottomTab==='paper'" :journal="chart.journal" />
           <div v-if="bottomTab==='logs'" class="cw-log"><p v-if="!logs.length">{{ cw('noLogs') }}</p><p v-for="(item,index) in logs" :key="index">{{ formatDate(item.time,true) }}  {{ messageText(item.message) }}</p></div>
         </div>
       </div>
       <div v-if="rightOpen && !compactWorkspace" class="cw-vertical-resizer" role="separator" aria-orientation="vertical" tabindex="0" :aria-valuenow="rightWidth" :aria-valuemin="320" :aria-valuemax="520" :aria-label="cw('resizeWatchlist')" @keydown.left.prevent="rightWidth=Math.min(520,rightWidth+20)" @keydown.right.prevent="rightWidth=Math.max(320,rightWidth-20)" @pointerdown="resizeRight" />
       <WorkspacePatternSearch :controller="patternsController" />
-      <WorkspaceSidebar :visible="watchlistVisible" :compact="compactWorkspace" :width="rightWidth" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">
-        <WorkspaceWatchlist :controller="listsController" :symbols="symbols" :active-symbol-id="activeSymbolId" embedded closable
+      <WorkspaceSidebar :visible="watchlistVisible" :compact="compactWorkspace" :width="rightWidth" :initializing="!workspace" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">
+        <div class="cw-sidebar-views"><button type="button" :aria-pressed="sidebarView==='watchlist'" @click="selectSidebarView('watchlist')">{{ cw('watchlist') }}</button><button type="button" :aria-pressed="sidebarView==='book'" @click="selectSidebarView('book')">{{ cw('orderBook') }}</button><button v-if="sidebarView==='book'" type="button" class="cw-sidebar-book-close" :aria-label="cw('close')" @click="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">×</button></div>
+        <WorkspaceOrderBook v-if="sidebarView==='book'" :symbol="activeSymbol" :active="watchlistVisible" :replay="chart.replay.active.value||chart.replay.loading.value||!!snapshotRun" />
+        <WorkspaceWatchlist v-show="sidebarView==='watchlist'" :controller="listsController" :symbols="symbols" :active-symbol-id="activeSymbolId" embedded closable
           :visible="true" :compact="false" :width="rightWidth"
-          @select="selectSymbol" @preload="chart.preloadSymbol" @add="searchMode='watchlist';searchOpen=true" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false" />
+          @select="selectSymbol" @preload="chart.preloadSymbol" @discovered="chart.registerSymbols" @add="searchMode='watchlist';searchOpen=true" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false" />
       </WorkspaceSidebar>
     </div>
     <WorkspaceNamePrompt ref="namePrompt" />
     <AppConfirmDialog ref="confirmation" />
-    <WorkspacePriceAlerts :controller="alertsController" />
+    <WorkspacePriceAlerts :controller="alertsController" :scripts="scripts" :watchlists="watchlists" />
     <WorkspacePriceAlertLines :controller="alertsController" />
     <div v-if="capabilitiesOpen" class="cw-modal-backdrop" @click.self="capabilitiesOpen=false"><section ref="capabilitiesDialogRef" tabindex="-1" class="cw-search cw-capabilities" role="dialog" aria-modal="true" :aria-label="cw('pineCompatibility')"><header><strong>Pine v5/v6 · PineTS {{ capabilities?.version }}</strong><button @click="capabilitiesOpen=false">{{ cw('close') }}</button></header><div><h3>{{ cw('supported') }}</h3><p v-for="item in capabilities?.supported" :key="item">{{ messageText(item) }}</p><h3>{{ cw('limited') }}</h3><p v-for="item in capabilities?.limited" :key="item">{{ messageText(item) }}</p><h3>{{ cw('unsupported') }}</h3><p v-for="item in capabilities?.unsupported" :key="item">{{ messageText(item) }}</p><p>{{ cw('analysisOnly') }}</p></div></section></div>
-    <WorkspaceSymbolPicker v-model="searchOpen" :symbols="symbols" :title="searchMode === 'watchlist' ? 'addWatch' : searchMode === 'comparison' ? 'addComparison' : 'switchSymbol'" @select="pickSearch" @discovered="chart.registerSymbols" @preload="searchMode==='chart' && chart.preloadSymbol($event)" />
+    <WorkspaceSymbolPicker v-model="searchOpen" :symbols="symbols" :initial-query="symbolSearchSeed" :title="searchMode === 'watchlist' ? 'addWatch' : searchMode === 'comparison' ? 'addComparison' : 'switchSymbol'" @select="pickSearch" @discovered="chart.registerSymbols" @preload="searchMode==='chart' && chart.preloadSymbol($event)" />
   </section>
 </template>
 
 <script setup lang="ts">
+import {isTickTimeframe} from '@/modules/chartWorkspace/intervals.mjs'
 import AppFeedback from '@/components/AppFeedback.vue'
 import WorkspacePopover from '@/components/chartWorkspace/WorkspacePopover.vue'
 import { useRequestError } from '@/composables/useRequestError'
 import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { MagnifyingGlassIcon, AdjustmentsHorizontalIcon, ChevronDownIcon, BellIcon, BackwardIcon } from '@heroicons/vue/24/outline'
+import { MagnifyingGlassIcon, AdjustmentsHorizontalIcon, XMarkIcon, BellIcon, BackwardIcon } from '@heroicons/vue/24/outline'
 import IconChartLine from '@tabler/icons-vue/icons/IconChartLine'
 import IconLayoutSidebarRight from '@tabler/icons-vue/icons/IconLayoutSidebarRight'
+import IconPictureInPicture from '@tabler/icons-vue/icons/IconPictureInPicture'
 import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import { useModalDialog } from '@/composables/useModalDialog'
 import { useTheme } from '@/composables/useTheme'
 import WorkspaceWatchlist from '@/components/chartWorkspace/WorkspaceWatchlist.vue'
 import WorkspaceSidebar from '@/components/chartWorkspace/WorkspaceSidebar.vue'
+import WorkspaceOrderBook from '@/components/chartWorkspace/WorkspaceOrderBook.vue'
 import WorkspaceLayoutMenu from '@/components/chartWorkspace/WorkspaceLayoutMenu.vue'
 import WorkspacePriceAlertLines from '@/components/chartWorkspace/WorkspacePriceAlertLines.vue'
 import WorkspaceNamePrompt from '@/components/chartWorkspace/WorkspaceNamePrompt.vue'
@@ -79,9 +88,13 @@ import AppConfirmDialog from '@/components/AppConfirmDialog.vue'
 import WorkspaceSymbolPicker from '@/components/chartWorkspace/WorkspaceSymbolPicker.vue'
 import WorkspaceComparisons from '@/components/chartWorkspace/WorkspaceComparisons.vue'
 import StrategyTester from '@/components/chartWorkspace/StrategyTester.vue'
-import { chartApi, type PineCapabilities } from '@/modules/chartWorkspace/api'
-import { workspacePeriodOptions } from '@/modules/chartWorkspace/cellTimeframes'
-import { timeframes } from '@/modules/chartWorkspace/provider'
+import { chartApi, type ChartBar,type PineCapabilities } from '@/modules/chartWorkspace/api'
+import {WorkspaceRenderer} from '@/modules/chartWorkspace/chartPresentation'
+import {periodEnd} from '@/modules/chartWorkspace/replayModel'
+import type {PineProfileContext} from '@/modules/chartWorkspace/pineProfile'
+import {chartSeriesForStyle} from '@/modules/chartWorkspace/chartSeriesContext.mjs'
+import { timeframes,velaTimeframe } from '@/modules/chartWorkspace/provider'
+import {supportsTimeframe} from '@/modules/chartWorkspace/intervals.mjs'
 import { marketLabelKey } from '@/modules/chartWorkspace/symbolSearch'
 import { cw, messageText, formatDate, formatNumber, symbolName, symbolUnit } from '@/modules/chartWorkspace/locale'
 import { createWorkspaceChart } from '@/modules/chartWorkspace/workspaceChart'
@@ -94,11 +107,15 @@ import WorkspaceIndicatorPicker from '@/components/chartWorkspace/WorkspaceIndic
 import WorkspaceIndicatorShortcuts from '@/components/chartWorkspace/WorkspaceIndicatorShortcuts.vue'
 import { createWorkspaceAlerts } from '@/modules/chartWorkspace/workspaceAlerts'
 import WorkspacePriceAlerts from '@/components/chartWorkspace/WorkspacePriceAlerts.vue'
+import WorkspacePeriods from '@/components/chartWorkspace/WorkspacePeriods.vue'
 import WorkspaceReplay from '@/components/chartWorkspace/WorkspaceReplay.vue'
 import WorkspacePaperJournal from '@/components/chartWorkspace/WorkspacePaperJournal.vue'
 import WorkspacePatternSearch from '@/components/chartWorkspace/WorkspacePatternSearch.vue'
 import { createWorkspacePatterns } from '@/modules/chartWorkspace/workspacePatterns'
 import WorkspaceCursorMenu from '@/components/chartWorkspace/WorkspaceCursorMenu.vue'
+import WorkspaceExport from '@/components/chartWorkspace/WorkspaceExport.vue'
+import { createChartFloatingWindow } from '@/modules/chartWorkspace/floatingWindow'
+import { mountFloatingChart } from '@/modules/chartWorkspace/floatingChart'
 
 const PineEditor = defineAsyncComponent(() => import('@/components/chartWorkspace/PineEditor.vue'))
 defineOptions({ name: 'ChartWorkspace' })
@@ -113,9 +130,26 @@ const confirmation=ref<InstanceType<typeof AppConfirmDialog>>()
 async function removeLayout(){const item=layouts.value.find(item=>item.id===layoutId.value);if(item&&await confirmation.value?.confirm(item.name))await layoutsController.deleteLayout()}
 async function removeScript(){const item=selectedScript.value;if(item&&await confirmation.value?.confirm(item.name))await documents.deleteScript()}
 const requestName = (title: string, value: string) => namePrompt.value?.requestName(title, value) ?? Promise.resolve(null)
-const chart = createWorkspaceChart({ host: chartHost, controlsHost: nativeToolsHost, theme, dirty: () => layoutsController.dirty(), refreshQuotes: () => void listsController.refreshQuotes(), onQuote: (id, quote) => listsController.receiveQuote(id, quote), log: addLog, onError: fail })
+const confirmTemplate = (name: string, replace = false) => (replace
+  ? confirmation.value?.ask({title:cw('replaceIndicatorTemplate',{name}),message:cw('replaceIndicatorTemplateHint'),confirmLabel:cw('save'),destructive:false})
+  : confirmation.value?.confirm(name)) ?? Promise.resolve(false)
+const symbolSearchSeed = ref('')
+const chart = createWorkspaceChart({ host: chartHost, controlsHost: nativeToolsHost, theme, dirty: () => layoutsController.dirty(), refreshQuotes: () => void listsController.refreshQuotes(), onQuote: (id, quote) => listsController.receiveQuote(id, quote), log: addLog, onError: fail,
+  onSymbolSearch: query => { symbolSearchSeed.value = searchOpen.value && searchMode.value === 'chart' ? symbolSearchSeed.value + query : query; searchMode.value = 'chart'; searchOpen.value = true },
+})
 async function retryPaperStorage() { try { await chart.journal.retry(); await chart.paper.initialize() } catch { /* The journal keeps the save error visible. */ } }
 const { workspace, symbols, activeCell, activeSymbolId, activeTimeframe, activeSymbol, backendPeriod, layout, historyText, feedText, feedError, sync, snapshotRun, selectSymbol, setPeriod, setLayout, setSync, returnLive, locateTrade } = chart
+function pineProfileContext():PineProfileContext|undefined{
+  const cell=workspace.value?.active,info=activeSymbol.value
+  if(!cell||!info)return
+  const clock=chart.replay.active.value?chart.replay.now.value:undefined,tf=backendPeriod.value
+  const renderer=WorkspaceRenderer.forHost(cell.host),style=String(cell.chart.renderer.get('priceStyle')??'candles')
+  const readBars=(input:readonly import('@luxalgo/vela').OHLCV[])=>input.filter(bar=>clock===undefined||bar.time<=clock).map(bar=>{
+    const data=bar as ChartBar,closeTime=data.closeTime??periodEnd(bar.time,tf,Number((info.metadata?.candle_offset_ms as Record<string,number>|undefined)?.[tf])||0)
+    return {...data,volume:data.volume??0,closeTime,closed:data.closed??closeTime<=(clock??Date.now())}
+  })
+  return {symbol:info,timeframe:tf,bars:readBars(renderer?.drawingBars??[]),rawBars:readBars(renderer?.sourceBars??[]),clock,chartStyle:style,chart:chartSeriesForStyle(style,renderer?.getConfig().chartTypes[style])}
+}
 const alertsController = createWorkspaceAlerts({ workspace, symbols, activeCell, replay: chart.replay })
 const patternsController = createWorkspacePatterns({ workspace, symbols, activeCell, replay: chart.replay })
 const panels = useWorkspacePanels({ dirty: () => layoutsController.dirty(), resizeChart: () => workspace.value?.resize() })
@@ -123,10 +157,11 @@ const { rightOpen, rightWidth, bottomHeight, bottomTab, editorMounted, testerMou
 const listsController = createSharedWorkspaceWatchlists({ activeSymbolId, requestName, onError: fail })
 const { watchlists, watchlistId, watchSymbols, persistWatch } = listsController
 const favoriteIndicators = ref<string[]>([])
+const sidebarView = ref<'watchlist'|'book'>('watchlist')
 let restoringInitialLayout = true
 const layoutsController = createWorkspaceLayouts({
-  snapshot: () => { const state = chart.snapshot(); return state ? { state, ...panels.snapshot(), watchlistId: watchlistId.value, favoriteIndicators: favoriteIndicators.value } : undefined },
-  apply: data => { chart.restore(data); panels.restore(data); listsController.restoreSelection(data.watchlistId ?? watchlists.value[0]?.id ?? 'default', restoringInitialLayout); favoriteIndicators.value = data.favoriteIndicators ?? [] },
+  snapshot: () => { const state = chart.snapshot(); return state ? { state, ...panels.snapshot(), sidebarView:sidebarView.value, watchlistId: watchlistId.value, favoriteIndicators: favoriteIndicators.value } : undefined },
+  apply: data => { chart.restore(data); panels.restore(data); sidebarView.value=data.sidebarView==='book'?'book':'watchlist'; listsController.restoreSelection(data.watchlistId ?? watchlists.value[0]?.id ?? 'default', restoringInitialLayout); favoriteIndicators.value = data.favoriteIndicators ?? [] },
   requestName, onError: fail,
 })
 const { layouts, layoutId, saveStatus, saveNow, saveAsLayout } = layoutsController
@@ -140,19 +175,19 @@ watch(watchlistId, () => { layoutsController.dirty(); void nextTick(() => worksp
 const capabilities = ref<PineCapabilities>(), capabilitiesOpen = ref(false)
 async function showCapabilities() { try { capabilities.value = await chartApi.capabilities(); capabilitiesOpen.value = true } catch (cause) { fail(cause) } }
 const searchOpen = ref(false), searchMode = ref<'chart' | 'watchlist' | 'comparison'>('chart')
-watch(searchOpen, open => { if (open) void chart.refreshCatalog().catch(fail) })
+watch(searchOpen, open => { if (open) void chart.refreshCatalog().catch(fail); else symbolSearchSeed.value = '' })
 function pickSearch(id: string) {
   if (searchMode.value === 'watchlist' && !watchSymbols.value.includes(id)) void persistWatch([...watchSymbols.value, id])
   else if (searchMode.value === 'chart') selectSymbol(id)
   else if (searchMode.value === 'comparison') chart.comparisons.add(id)
 }
 const { dialogRef: capabilitiesDialogRef } = useModalDialog(capabilitiesOpen, () => { capabilitiesOpen.value = false })
-const availablePeriods = computed(() => workspacePeriodOptions(activeSymbol.value))
 const indicatorTrigger = ref<HTMLButtonElement>()
 const indicatorsOpen = ref(false)
 watch(indicatorsOpen, async (open) => { if (!open) { await nextTick(); indicatorTrigger.value?.focus({ preventScroll: true }) } })
 async function editIndicatorScript(id: string) { scriptId.value = id; await openScript(); bottomTab.value = 'editor' }
 function toggleFavorite(type: string) { favoriteIndicators.value = favoriteIndicators.value.includes(type) ? favoriteIndicators.value.filter(value => value !== type) : [...favoriteIndicators.value, type]; layoutsController.dirty() }
+function selectSidebarView(value:'watchlist'|'book') { sidebarView.value=value;layoutsController.dirty() }
 function addNative(type: string) { try { workspace.value?.context().addNativeIndicator(type); indicatorsOpen.value = false } catch (cause) { fail(cause) } }
 let disposed = false, initializing = false, routeActive = true
 const route = useRoute()
@@ -166,12 +201,19 @@ async function applyRouteSelection() {
   routeSelection = selection
   await selectSymbol(symbol)
   if (disposed || !routeActive || selection !== routeSelection || activeSymbolId.value !== symbol) return
-  const option = availablePeriods.value.find(item => timeframes[item.value] === period)
-  if (option) await setPeriod(option.value)
+  if (supportsTimeframe(activeSymbol.value,period)) await setPeriod(velaTimeframe(period))
 }
 watch(() => [route.name, route.query.symbol, route.query.timeframe, loading.value], () => { void applyRouteSelection().catch(fail) })
+const floating = createChartFloatingWindow({
+  title: computed(() => `${symbolName(activeSymbol.value)} · OpenTrading`),
+  mount: document => mountFloatingChart(document, { workspace, symbols, theme,
+    clock: chart.replay.actualTime, offline: () => !!snapshotRun.value, onError: fail }),
+  changed: syncActivity,
+  onError: () => fail(new Error(cw('floatingFailed'))),
+})
 function syncActivity() {
-  if (routeActive && document.visibilityState !== 'hidden') {
+  if (disposed) return
+  if (floating.active.value || routeActive && document.visibilityState !== 'hidden') {
     chart.resume(); listsController.resume(); alertsController.resume(); patternsController.setPaused(false)
   } else {
     chart.pause(true); chart.replay.pause(); listsController.pause(); alertsController.pause(); patternsController.setPaused(true)
@@ -193,7 +235,29 @@ async function initialize() {
   } catch (cause) { if (!disposed) { chart.initializationFailed(); fail(cause) } }
   finally { initializing = false; if (!disposed) loading.value = false }
 }
-onMounted(() => { document.addEventListener('visibilitychange', syncActivity); syncActivity(); void initialize() })
+let syncReloadPending=false,syncReload:Promise<void>|undefined
+function flushForSync(event:Event){
+  const detail=(event as CustomEvent).detail
+  detail?.waitUntil(Promise.all([layoutsController.saveNow(),documents.flushDraft()]))
+}
+function refreshSyncedDocuments(){
+  if(syncReload||disposed||initializing)return
+  syncReload=(async()=>{
+    while(syncReloadPending&&!disposed){
+      syncReloadPending=false
+      await listsController.loadWatchlists()
+      if(disposed)return
+      await layoutsController.refreshSynced()
+      if(disposed)return
+      await documents.refreshSynced(await chartApi.documents('scripts'))
+    }
+  })().catch(fail).finally(()=>{syncReload=undefined})
+}
+function receivedSync(event:Event){
+  if(!(event as CustomEvent).detail?.keys?.some((key:string)=>key.startsWith('doc/')))return
+  syncReloadPending=true;refreshSyncedDocuments()
+}
+onMounted(() => { window.addEventListener('opentrading:sync-flush',flushForSync);window.addEventListener('opentrading:personal-sync',receivedSync);document.addEventListener('visibilitychange', syncActivity); syncActivity(); void initialize().then(()=>{if(syncReloadPending)refreshSyncedDocuments()}) })
 onActivated(async () => {
   await nextTick()
   if (disposed) return
@@ -209,6 +273,8 @@ onDeactivated(() => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  floating.dispose()
+  window.removeEventListener('opentrading:sync-flush',flushForSync);window.removeEventListener('opentrading:personal-sync',receivedSync)
   document.removeEventListener('visibilitychange', syncActivity)
   patternsController.dispose(); alertsController.dispose(); execution.dispose(); documents.dispose(); listsController.dispose()
   layoutsController.dispose(); chart.dispose()
@@ -216,6 +282,15 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
+.cw-chart-surface{display:flex;flex:1;flex-direction:column;position:relative;min-width:0;min-height:0;overflow:hidden}
+body.cw-floating-document{display:flex;width:100vw;height:100dvh;margin:0;overflow:hidden;background:var(--ui-panel);color:var(--ui-text)}
+.cw-floating-document>.cw-floating-surface{width:100%;height:100%;min-height:0}
+/* The floating document displays the live canvas stack, without workspace chrome.
+   Keep these rules local to PiP so returning restores the existing panel layout. */
+.cw-floating-document .vela-workspace>:not(.vela-ws-main),
+.cw-floating-document .vela-ws-main>:not(.vela-ws-grid),
+.cw-floating-document .vela-cell>:not(:has(>div>canvas)),
+.cw-floating-document :is(.cw-trading-controls,.cw-replay-overlay,button,select,input,[role=menu],[role=dialog]){display:none!important}
 .cw-chart-attribution:hover,.cw-chart-attribution:focus-visible{text-decoration:underline!important}
 .cw-capabilities>div{padding:0 18px 18px;overflow:auto;line-height:1.6}.cw-capabilities h3{font-size:13px;margin:15px 0 7px}.cw-capabilities p{margin:5px 0;color:var(--cw-muted)}
 .cw-no-drawing-sync{display:none!important}
@@ -230,8 +305,8 @@ onBeforeUnmount(() => {
 .chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(button,select,input):focus-visible,.chart-workspace summary:focus-visible{outline:2px solid var(--cw-accent);outline-offset:1px}
 .cw-symbol{display:inline-flex;align-items:center;gap:5px}
 .cw-header>.cw-layout{white-space:nowrap}
-.cw-header{flex-wrap:wrap;height:auto;padding-block:5px;row-gap:4px}
-.cw-header>button,.cw-header>select,.cw-periods{flex-shrink:0}
+.cw-header{flex-wrap:nowrap;flex-shrink:0;height:48px;padding-block:5px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-inline:contain}
+.cw-header>*{flex-shrink:0}
 .cw-header>select{max-width:160px}
 .cw-header button.active{font-weight:700}
 .cw-header{position:relative}
@@ -243,7 +318,7 @@ onBeforeUnmount(() => {
 .cw-indicator-picker{max-width:calc(100% - 24px);left:50%;transform:translateX(-50%);max-height:calc(100% - 24px);overflow:auto}
 @media(max-width:767px){
   .chart-workspace{min-height:0}
-  .cw-header{min-height:44px;scrollbar-width:thin;overscroll-behavior-inline:contain}
+  .cw-header{min-height:44px}
   .cw-header button,.cw-header select{min-height:36px}
   .cw-bottom-tabs{overflow-x:auto;overscroll-behavior-inline:contain;min-height:40px}
   .cw-bottom-tabs>.cw-spacer,.cw-bottom-tabs>.cw-feed,.cw-bottom-tabs>small{display:none}
@@ -255,12 +330,17 @@ onBeforeUnmount(() => {
 
 .chart-workspace{min-height:0}
 .cw-body{position:relative;overflow-y:auto}
-.cw-chart .vela-widget-bottombar{min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;overscroll-behavior-inline:contain}
+.cw-chart .vela-widget-bottombar{min-width:0;overflow:visible}
 .cw-chart .vela-widget-bottombar>*{flex-shrink:0}
+.cw-chart .vela-widget-bottombar>.cw-bottom-shortcuts{display:flex;align-items:center;gap:2px;flex:1 1 0;min-width:0;height:100%;overflow-x:auto;scrollbar-width:none;overscroll-behavior-inline:contain}
+.cw-chart .cw-bottom-shortcuts::-webkit-scrollbar{display:none}
+.cw-chart .cw-bottom-shortcuts>*{flex-shrink:0}
+.cw-chart .cw-bottom-shortcuts>.vela-bb-spacer{flex:0 0 auto;overflow:visible}
+.cw-chart .cw-bottom-shortcuts .cw-indicator-shortcuts{overflow:visible}
 .cw-chart .vela-ot-row[data-selected]{box-shadow:none}
 .cw-chart .vela-statusline .vela-sl-meta{display:none!important}
 .cw-chart .vela-ws-grid[data-multi='1'] .vela-cell[data-active='1']::after{border:1px solid var(--ui-borderStrong)}
-.cw-chart .vela-sl-identity>select.cw-cell-timeframe{flex:none;width:auto;max-width:none;min-height:24px;padding:0 2px;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--vela-fg-muted);font:inherit;cursor:pointer}
+.cw-chart .vela-sl-identity>select.cw-cell-timeframe{flex:none;field-sizing:content;width:auto;max-width:none;min-height:24px;padding:0 2px;padding-inline-end:20px!important;background-position:right 3px center!important;border:1px solid transparent;border-radius:4px;background-color:transparent;color:var(--vela-fg-muted);font:inherit;cursor:pointer}
 .cw-chart .vela-sl-identity>select.cw-cell-timeframe:hover{background:var(--vela-hover);color:var(--vela-fg)}
 .cw-chart .vela-sl-identity>select.cw-cell-timeframe:focus-visible{outline:2px solid var(--vela-focus);outline-offset:1px}
 .cw-cell-timeframe option{background:var(--vela-bg);color:var(--vela-fg)}
@@ -281,11 +361,19 @@ onBeforeUnmount(() => {
 .cw-native-tools svg[data-cw-drawing-icon]{width:100%;height:100%}
 .cw-native-tools .vela-topbar-right{margin-left:4px;padding-left:4px;border-left:1px solid var(--ui-border)}
 .cw-native-tools .vela-topbar-right:empty{display:none}
-@media(pointer:coarse){.cw-native-tools .vela-widget-topbar button{width:44px;height:44px;min-height:44px;flex-basis:44px}}
+.cw-chart-style-menu[popover]{position:fixed!important;inset:auto;margin:0;padding:0;border:0;background:transparent;overflow:visible}
+.cw-chart-style-menu::backdrop{pointer-events:none}
+@media(pointer:coarse){.cw-header{height:56px;min-height:56px}.cw-native-tools .vela-widget-topbar button{width:44px;height:44px;min-height:44px;flex-basis:44px}}
 /* Keep Vela cards stable between sections; override its inline shell minimum
    so short windows scroll the fields rather than push the footer out of view. */
 @media(max-width:950px){
   .cw-chart .vela-panel{position:absolute;right:0;inset-block:0;z-index:12;max-width:calc(100% - 48px);box-shadow:-6px 0 20px #0002}
 }
+
+.cw-sidebar-views{display:flex;align-items:center;gap:4px;padding:5px 8px;border-bottom:1px solid var(--ui-border);flex-shrink:0}
+.cw-sidebar-views button{padding:6px 10px;border-radius:4px;font-size:12px;color:var(--ui-muted)}
+.cw-sidebar-views button[aria-pressed=true]{color:var(--ui-text);background:var(--ui-elevated);font-weight:600}
+.cw-sidebar-views button:focus-visible{outline:2px solid var(--ui-blue)}
+.cw-sidebar-views .cw-sidebar-book-close{margin-left:auto;font-size:18px;line-height:18px}
 
 </style>

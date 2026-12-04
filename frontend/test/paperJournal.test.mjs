@@ -22,6 +22,7 @@ async function prepare(page) {
       {id:'binance:spot:ETHUSDC',symbol:'ETHUSDC',name:'ETH/USDC',exchange:'binance',market:'spot',currency:'USDC',timeframes:['1m','1h'],metadata:{mintick:.01,mincontract:.01}}];
     window.prices = Object.fromEntries(symbols.map(info => [info.id, 100]));
     window.clock = Date.now();
+    localStorage.setItem('opentrading:paper-costs',JSON.stringify(Object.fromEntries(symbols.map(info=>[info.id,{maker:0,taker:0,funding:false}]))));
     api.quotes = async ids => ids.map(id => ({id,price:prices[id],updated_at:Math.max(Date.now(),++clock)}));
     window.callbacks = new Map(); window.symbolId = vue.ref(symbols[0].id);
     window.journal = createJournal(); await journal.ready;
@@ -31,6 +32,126 @@ async function prepare(page) {
     window.tick = (id,price) => {prices[id]=price; callbacks.get(id)({price,observedAt:Math.max(Date.now(),++clock)});};
   `)
 }
+
+test('corn paper contracts preserve cent quotes, dollar P&L and contract units through journal reload', options, async () => {
+  const instance=await browser(),context=await instance.context();let page=await instance.page(context);await prepare(page)
+  const opened=await page.evaluate(`
+    const corn={id:'commodity:cbot:ZC1.CBOT',symbol:'ZC1.CBOT',name:'Corn',exchange:'CBOT',market:'commodity',currency:'USD',timeframes:['15m','1h'],timezone:'America/Chicago',session:'regular',metadata:{mintick:.25,mincontract:1,pointvalue:50,quote_unit:'US¢/bu',quote_unit_zh:'美分/蒲式耳',source_currency:'USX'}};
+    symbols[0]=corn;symbolId.value=corn.id;prices[corn.id]=400;await vue.nextTick();
+    paper.setInitialBalance(50000);paper.amount.value=40000;
+    const placed=await paper.place(1,'market',400);await journal.flush();journalModel.validatePaperRecords(journal.records.value);
+    return {placed,error:paper.error.value,quantity:paper.account.position?.quantity,used:paper.account.used,point:journal.records.value[0]?.pointValue};
+  `)
+  assert.deepEqual(opened,{placed:true,error:'',quantity:2,used:40000,point:50})
+  await page.close();page=await instance.page(context);await prepare(page)
+  const result=await page.evaluate(`
+    const saved=journal.records.value.find(row=>row.symbol.market==='commodity');symbols.push(saved.symbol);symbolId.value=saved.symbol.id;prices[saved.symbol.id]=400.25;await vue.nextTick();
+    tick(saved.symbol.id,400.25);const restored={quantity:paper.account.position.quantity,point:paper.account.pointValue,pnl:paper.account.unrealized};
+    await paper.close();await journal.flush();const records=await store.list();journalModel.validatePaperRecords(records);
+    const closed=records.find(row=>row.symbol.id===saved.symbol.id);
+    const {runPineComputation}=await import('/src/modules/chartWorkspace/pineComputation.mjs');
+    const time=Date.UTC(2026,11,1,14,30),bars=[400,400,400.25,400.25].map((price,index)=>({time:time+index*900000,closeTime:time+(index+1)*900000,open:price,high:price+.25,low:price-.25,close:price,volume:10,closed:true}));
+    const pine=await runPineComputation({symbol:saved.symbol,bars,frozen:true,source:'//@version=6\\nstrategy("Corn",initial_capital=100000)\\nif bar_index==0 and syminfo.type=="futures"\\n    strategy.entry("L",strategy.long,qty=1)\\nif bar_index==2\\n    strategy.close("L")',request:{symbol:saved.symbol.id,timeframe:'15m',start:time,end:time+3600000,props:{},inputs:{}}},{hash:()=>''});
+    return {restored,state:closed.state,profit:closed.fills[0].profit,point:closed.pointValue,pineProfit:pine.trades[0]?.profit,adapter:pine.provenance.adapter};
+  `)
+  assert.deepEqual(result,{restored:{quantity:2,point:50,pnl:25},state:'closed',profit:25,point:50,pineProfit:12.5,adapter:'opentrading-25'})
+  await page.close()
+})
+
+test('scale-ins, concurrent entries, capital and protective exits survive reload as one trade', options, async () => {
+  const instance=await browser(),context=await instance.context(),page=await instance.page(context)
+  await prepare(page)
+  const before=await page.evaluate(`
+    paper.setInitialBalance(1000);paper.amount.value=200;await paper.place(1,'market',100);
+    paper.account.setProtection({takeProfit:130,stopLoss:70},clock);
+    paper.amount.value=180;await paper.place(1,'limit',90);
+    paper.amount.value=220;await paper.place(1,'stop',110);
+    tick(symbols[0].id,90);
+    paper.amount.value=80;await paper.place(1,'limit',80);await paper.close(1);
+    await journal.saveNote(journal.records.value[0].id,'分批建仓，保留全仓保护。');await journal.flush();
+    journalModel.validatePaperRecords(journal.records.value);
+    return {records:journal.records.value,capital:paper.capital.value,position:journalModel.paperCopy(paper.account.position)};
+  `)
+  assert.equal(before.records.length,1);assert.equal(before.records[0].entries.length,2)
+  assert.equal(before.records[0].pendingOrders.length,2);assert.equal(before.position.quantity,3);assert.equal(before.position.price,95)
+  assert.equal(before.capital.available,410);assert.equal(before.capital.reserved,300)
+  await page.close()
+  const reloaded=await instance.page(context)
+  await prepare(reloaded)
+  const after=await reloaded.evaluate(`
+    const restored={initial:paper.capital.value.initial,available:paper.capital.value.available,position:journalModel.paperCopy(paper.account.position),pending:paper.account.pendingOrders.length};
+    tick(symbols[0].id,110);paper.account.addExit(120,clock,1);tick(symbols[0].id,120);await paper.close();await journal.flush();
+    journalModel.validatePaperRecords(journal.records.value);
+    const backup=journalModel.paperJournalExport(journal.records.value);
+    return {restored,backup,capital:paper.capital.value};
+  `)
+  assert.equal(after.restored.initial,1000);assert.equal(after.restored.available,410)
+  assert.equal(after.restored.position.quantity,3);assert.equal(after.restored.pending,2)
+  assert.equal(after.backup.records.length,1)
+  const record=after.backup.records[0]
+  assert.equal(record.state,'closed');assert.deepEqual(record.entries.map(entry=>entry.kind),['market','limit','stop'])
+  assert.deepEqual(record.fills.map(fill=>fill.quantity),[1,1,4]);assert.equal(record.pendingOrders.length,0)
+  assert.equal(record.events.at(-1).type,'cancelled');assert.equal(record.note,'分批建仓，保留全仓保护。')
+  assert.equal(after.backup.summary[0].closed,1);assert.equal(after.capital.available,1090)
+  const imported=await instance.page(await instance.context())
+  const restored=await imported.evaluate(`
+    const {createPaperJournal}=await import('/src/modules/chartWorkspace/paperJournal.ts');const journal=createPaperJournal();await journal.ready;
+    await journal.importRecords(JSON.stringify(input));return await (await import('/src/modules/personal/browserPaperStore.ts')).paperStore.list();
+  `,after.backup)
+  assert.deepEqual(restored,after.backup.records)
+})
+
+test('compact order ticket handles all three orders, scaling, partial exits and full stop protection', options, async () => {
+  const instance=await browser(),page=await instance.page(await instance.context())
+  await page.viewport(1280,720);await prepare(page)
+  await page.evaluate(`
+    await import('/src/style.css');const i18n=(await import('/src/i18n/index.ts')).default;i18n.global.locale.value='zh-CN';
+    window.errors=[];const host=document.createElement('div');host.style.cssText='position:fixed;inset:0;background:var(--ui-panel);';document.body.append(host);
+    const r={open:vue.ref(false),active:vue.ref(false),loading:vue.ref(false),now:vue.ref(0),error:vue.ref('')};
+    const {createWorkspaceTradingOrders}=await import('/src/modules/chartWorkspace/workspaceTradingOrders.ts');
+    window.orders=createWorkspaceTradingOrders({target:vue.computed(()=>paper),replay:r,paper:()=>paper,beforeChange(){}});
+    const component=(await import('/src/components/chartWorkspace/WorkspaceReplayControls.vue')).default;
+    window.app=vue.createApp(component,{controller:r,paper,orders,host,geometry:{right:1280,top:0,bottom:720,labelLeft:8,labelRight:1272,lines:[]},timeZone:'UTC',dateOpen:false,orderError:'',visible:true});
+    app.config.errorHandler=error=>errors.push(String(error));app.use(i18n);app.mount('#app');await vue.nextTick();
+    if(errors.length)throw Error(errors.join('; '));
+    window.setInput=(selector,value)=>{const input=document.querySelector(selector);input.value=String(value);input.dispatchEvent(new Event('input',{bubbles:true}));};
+    window.setKind=async kind=>{const select=document.querySelector('.cw-ticket-kind');select.value=kind;select.dispatchEvent(new Event('change',{bubbles:true}));await vue.nextTick();};
+    window.idle=async()=>{for(let i=0;i<200;i++){await new Promise(resolve=>setTimeout(resolve,5));if(!paper.loading.value&&!journal.saving.value){await vue.nextTick();return;}}throw Error('Trading did not settle');};
+    if(!paper.setInitialBalance(1000))throw Error(paper.error.value);
+    document.querySelector('.cw-ticket-options-toggle').click();await vue.nextTick();
+    [...document.querySelectorAll('.cw-ticket-allocation button')].find(button=>button.textContent==='25%').click();await vue.nextTick();
+    document.querySelector('.cw-replay-buy').click();await idle();
+    setInput('.cw-ticket-quick input',250);document.querySelector('.cw-replay-buy').click();await idle();
+    await setKind('limit');setInput('.cw-ticket-price input',95);setInput('.cw-ticket-quick input',95);document.querySelector('.cw-replay-buy').click();await idle();
+    await setKind('stop');setInput('.cw-ticket-price input',110);setInput('.cw-ticket-quick input',110);document.querySelector('.cw-replay-buy').click();await idle();
+    [...document.querySelectorAll('.cw-ticket-position-actions button')].find(button=>button.textContent==='计划').click();await vue.nextTick();
+    const levels=document.querySelectorAll('.cw-ticket-levels input');levels[0].value='130';levels[0].dispatchEvent(new Event('input',{bubbles:true}));levels[1].value='90';levels[1].dispatchEvent(new Event('input',{bubbles:true}));
+    document.querySelector('.cw-ticket-body form').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await idle();
+    [...document.querySelectorAll('.cw-ticket-position-actions button')].find(button=>button.textContent==='减仓').click();await vue.nextTick();
+    [...document.querySelectorAll('.cw-ticket-body .cw-quantity-stops button')].find(button=>button.textContent==='50%').click();await vue.nextTick();
+    document.querySelector('form.cw-ticket-body').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await idle();
+  `)
+  const partial=await page.evaluate(`return {quantity:paper.account.position.quantity,pending:paper.account.pendingOrders.length,available:paper.capital.value.available,exits:paper.account.position.exits.length,errors}`)
+  assert.deepEqual(partial,{quantity:2.5,pending:2,available:545,exits:2,errors:[]})
+  const evidence=process.env.OPENTRADING_TEST_ARTIFACTS
+  if(evidence)await writeFile(path.join(evidence,'trading-ticket-desktop.png'),await page.screenshot())
+  await page.viewport(390,720)
+  const mobile=await page.evaluate(`
+    await new Promise(resolve=>setTimeout(resolve,80));const panel=document.querySelector('.cw-replay-floating'),rect=panel.getBoundingClientRect();
+    return {left:rect.left,right:rect.right,overflow:panel.scrollWidth-panel.clientWidth,errors};
+  `)
+  assert.ok(mobile.left>=0&&mobile.right<=390,JSON.stringify(mobile));assert.ok(mobile.overflow<=1,JSON.stringify(mobile));assert.deepEqual(mobile.errors,[])
+  if(evidence)await writeFile(path.join(evidence,'trading-ticket-narrow.png'),await page.screenshot())
+  const closed=await page.evaluate(`
+    tick(symbols[0].id,95);tick(symbols[0].id,110);const scaled={quantity:paper.account.position.quantity,price:paper.account.position.price};
+    tick(symbols[0].id,90);await idle();journalModel.validatePaperRecords(journal.records.value);
+    return {scaled,position:!!paper.account.position,pending:paper.account.pendingOrders.length,capital:paper.capital.value,record:journal.records.value[0],errors};
+  `)
+  assert.equal(closed.scaled.quantity,4.5);assert.ok(Math.abs(closed.scaled.price-455/4.5)<1e-10)
+  assert.equal(closed.position,false);assert.equal(closed.pending,0);assert.equal(closed.capital.available,950)
+  assert.equal(closed.record.entries.length,4);assert.equal(closed.record.fills.at(-1).reason,'sl');assert.deepEqual(closed.errors,[])
+  await page.evaluate(`app.unmount();orders.dispose();paper.dispose();journal.dispose()`)
+})
 
 test('journal records live orders, partial exits and notes across reload, backup and AI review without server writes', options, async () => {
   const instance = await browser(), context = await instance.context(), page = await instance.page(context)
@@ -244,4 +365,69 @@ test('storage failures retain unsaved history for retry; competing tabs and inva
   `)
   assert.match(malformed, /有效|valid/)
   await Promise.all([page.close(), other.close()])
+})
+
+test('first insufficient-funds refusals persist and full backups restore drawing templates and rejection evidence', options, async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context())
+  try{
+    await prepare(page)
+    const backup=await page.evaluate(`
+      const journal=createJournal();await journal.ready;
+      const paper=createPaper({workspace:vue.shallowRef({active:{}}),symbols:vue.ref(symbols),symbolId:vue.ref(symbols[0].id),timeframe:vue.ref('1m'),journal,
+        latestQuote:()=>({price:100,observedAt:Date.now()}),subscribe:()=>()=>{}});
+      await paper.initialize();paper.amount.value=200000;
+      if(await paper.place(1,'market',100))throw Error('An unaffordable order was accepted');
+      await journal.flush();journalModel.validatePaperRecords(journal.records.value);
+      const record=journal.records.value[0];
+      if(record.state!=='rejected'||record.events[0].reason!=='paperInsufficientFunds'||record.fills.length)throw Error('Missing rejection evidence');
+      const templates=await import('/src/modules/chartWorkspace/drawingTemplates.ts');
+      templates.saveDrawingTemplate('My line',{type:'trendline',style:{lineColor:'#123456',lineWidth:2,lineStyle:'solid'},props:{extendRight:true}});
+      const backup=await (await import('/src/modules/chartWorkspace/browserDataBackup.ts')).exportBrowserData();
+      paper.dispose();journal.dispose();return backup;
+    `)
+    assert.ok(backup.preferences['opentrading.chart.drawing-templates'])
+    const other=await instance.page(await instance.context())
+    try{
+      const restored=await other.evaluate(`
+        await (await import('/src/modules/chartWorkspace/browserDataBackup.ts')).importBrowserData(JSON.stringify(input));
+        const records=await (await import('/src/modules/personal/browserPaperStore.ts')).paperStore.list();
+        const templates=(await import('/src/modules/chartWorkspace/drawingTemplates.ts')).drawingTemplates('trendline');
+        return {state:records[0].state,events:records[0].events.map(event=>event.type),template:templates[0].name};
+      `,backup)
+      assert.deepEqual(restored,{state:'rejected',events:['rejected'],template:'My line'})
+    }finally{await other.close()}
+  }finally{await page.close()}
+})
+
+test('fees and late funding retain their original book through close, reload and export', options, async()=>{
+  const instance=await browser(),context=await instance.context(),page=await instance.page(context)
+  try{
+    await prepare(page)
+    const first=await page.evaluate(`
+      paper.setInitialBalance(1000);paper.setCosts({maker:.001,taker:.002,funding:false});paper.amount.value=200.4;
+      await paper.place(1,'market',100);const entry=paper.account.entries[0];entry.fundingEnabled=true;
+      const oldBook=paper.account.position.bookId;await new Promise(resolve=>setTimeout(resolve,5));await paper.close(1);
+      const settlement={time:entry.time+1,rate:.001,markPrice:120};
+      // Exposure existed at settlement; the record can arrive after the position closes.
+      await paper.close();
+      paper.amount.value=100.2;await paper.place(1,'market',100);
+      paper.account.applyFunding(settlement);paper.account.applyFunding(settlement);
+      await journal.flush();journalModel.validatePaperRecords(journal.records.value);
+      const old=journal.records.value.find(row=>row.entries?.some(entry=>entry.bookId===oldBook));
+      return {balance:paper.account.balance,book:old,records:journal.records.value,exported:journalModel.paperJournalExport(journal.records.value)};
+    `)
+    assert.equal(first.book.funding.length,1);assert.equal(first.book.funding[0].quantity,2)
+    assert.equal(first.book.state,'closed');assert.ok(Math.abs(first.book.funding[0].payment-.24)<1e-10)
+    assert.equal(first.records.filter(row=>row.funding?.length).length,1)
+    assert.match(first.exported.execution.returns,/Net of/)
+    await page.evaluate(`paper.dispose();journal.dispose()`)
+    await page.close()
+    const restored=await instance.page(context)
+    try{
+      await prepare(restored)
+      const state=await restored.evaluate(`journalModel.validatePaperRecords(journal.records.value);return {balance:paper.account.balance,fees:paper.account.fees,funding:paper.account.funding.length}`)
+      assert.equal(state.balance,first.balance);assert.equal(state.funding,1);assert.ok(state.fees>0)
+      await restored.evaluate(`paper.dispose();journal.dispose()`)
+    }finally{await restored.close()}
+  }finally{await page.close().catch(()=>{})}
 })

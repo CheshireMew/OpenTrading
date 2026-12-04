@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { chartApi, type WorkspaceDocument } from './api'
 import { deleteDraft, readDraft, writeDraft } from './drafts'
 import { cw } from './locale'
+import {pineLibraryTitle,libraryIdPattern} from './pineLibrarySyntax.mjs'
 
 type Dependencies = {
   requestName: (title: string, value: string) => Promise<string | null>
@@ -62,10 +63,26 @@ export function createPineDocuments(deps: Dependencies) {
     const name = needsName ? await deps.requestName(cw('scriptName'), old ? cw('copyName', { name: old.name }) : cw('myScript')) : old.name
     if (!name || disposed) return
     const id = needsName ? crypto.randomUUID() : old!.id
+    const libraryTitle=pineLibraryTitle(code)
+    let libraryId=typeof old?.data.library_id==='string'?old.data.library_id:''
+    if(libraryTitle&&(needsName||!libraryId||libraryId.split('/')[1]!==libraryTitle)){
+      const existing=libraryIdPattern.test(libraryId)?libraryId.split('/'):['Local',libraryTitle,'0']
+      const proposed=`${existing[0]}/${libraryTitle}/${Number(existing[2])+1}`
+      const answer=await deps.requestName(cw('libraryImportPath'),proposed)
+      if(!answer||disposed)return
+      libraryId=answer.trim()
+    }
+    if(libraryTitle&&(!libraryIdPattern.test(libraryId)||libraryId.split('/')[1]!==libraryTitle)){
+      deps.onError(new Error(cw('invalidLibraryImportPath',{name:libraryTitle})));return
+    }
+    if(libraryTitle&&scripts.value.some(item=>item.id!==id&&item.data.library_id===libraryId)){
+      deps.onError(new Error(cw('duplicateLibraryVersion',{id:libraryId})));return
+    }
+    if(disposed||request!==epoch||scriptId.value!==originId)return
     const operation = writes.then(async () => {
       try {
         const previous = scripts.value.find(item => item.id === id)
-        const saved = await chartApi.save('scripts', id, { name, data: { source: code, language: 'pine' }, expected_version: needsName ? 0 : previous?.version ?? old!.version })
+        const saved = await chartApi.save('scripts', id, { name, data: { ...old?.data,source: code, language: 'pine',library_id:libraryTitle?libraryId:undefined }, expected_version: needsName ? 0 : previous?.version ?? old!.version })
         if (disposed) return saved
         scripts.value = [saved, ...scripts.value.filter(item => item.id !== id)]
         const active = request === epoch && scriptId.value === originId
@@ -194,8 +211,16 @@ export function createPineDocuments(deps: Dependencies) {
     if (editorReady && scriptDirty.value) pendingDraft = { id: scriptId.value || 'new', draft: captureDraft() }
     void flushDraft().catch(deps.onError)
   }
+  async function refreshSynced(incoming:WorkspaceDocument[]){
+    await writes;await flushDraft();if(disposed)return
+    const id=scriptId.value,unsaved=scriptDirty.value?source.value:undefined
+    scripts.value=incoming
+    if(unsaved!==undefined&&!incoming.some(item=>item.id===id)){setNewSource(unsaved);return}
+    if(id&&incoming.some(item=>item.id===id)){await openScript();return}
+    await initialize(incoming)
+  }
   return { scripts, scriptId, source, scriptDirty, scriptLoading, scriptConflict, useSavedScript, selectedScript, managing, renameScript, deleteScript, openScript, saveScript,
-    newScript, importScript, exportScript, initialize, dispose, selectionEpoch: () => epoch, isDisposed: () => disposed }
+    newScript, importScript, exportScript, initialize, refreshSynced, flushDraft, dispose, selectionEpoch: () => epoch, isDisposed: () => disposed }
 }
 
 export type PineDocuments = ReturnType<typeof createPineDocuments>

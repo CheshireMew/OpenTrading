@@ -25,25 +25,52 @@ const routeTemplates = {
   archive_research_watch_item: "/research/items/{item_id}/archive",
   archive_research_watchlist: "/research/watchlists/{watchlist_id}/archive",
   archive_trade_signal: "/research/signals/{signal_id}/archive",
+  chart_alert_deliveries: "/chart-workspace/push/devices/{device}/deliveries",
+  chart_alert_delivery_retry: "/chart-workspace/push/devices/{device}/deliveries/{delivery}/retry",
+  chart_alert_email_confirm: "/chart-workspace/push/devices/{device}/email-verifications/confirm",
+  chart_alert_email_request: "/chart-workspace/push/devices/{device}/email-verifications",
   chart_archive_document: "/chart-workspace/{kind}/{key}/archive",
   chart_bars: "/chart-workspace/bars",
   chart_cancel_pine_run: "/chart-workspace/pine-runs/{key}/cancel",
   chart_capabilities: "/chart-workspace/capabilities",
   chart_create_pine_run: "/chart-workspace/pine-runs",
+  chart_currency_rates: "/chart-workspace/currency-rates",
+  chart_delete_pine_runs: "/chart-workspace/pine-runs/delete",
   chart_document: "/chart-workspace/{kind}/{key}",
   chart_documents: "/chart-workspace/{kind}",
+  chart_footprints: "/chart-workspace/footprints",
+  chart_funding: "/chart-workspace/funding",
   chart_get_pine_run: "/chart-workspace/pine-runs/{key}",
+  chart_interval_window: "/chart-workspace/interval-window",
   chart_pattern_search: "/chart-workspace/pattern-searches",
   chart_pattern_search_cancel: "/chart-workspace/pattern-searches/{key}/cancel",
   chart_pattern_search_status: "/chart-workspace/pattern-searches/{key}",
+  chart_pine_data: "/chart-workspace/pine-data",
   chart_pine_records: "/chart-workspace/pine-runs/{key}/records",
+  chart_pine_run_page: "/chart-workspace/pine-runs/page",
   chart_pine_runs: "/chart-workspace/pine-runs",
+  chart_pine_seeds: "/chart-workspace/pine-seeds",
+  chart_push_options: "/chart-workspace/push/options",
+  chart_push_pause: "/chart-workspace/push/devices/{device}/pause",
+  chart_push_remove: "/chart-workspace/push/devices/{device}",
+  chart_push_save: "/chart-workspace/push/devices/{device}",
+  chart_push_state: "/chart-workspace/push/devices/{device}",
   chart_quotes: "/chart-workspace/quotes",
   chart_replay_bars: "/chart-workspace/replay/bars",
   chart_rerun_pine: "/chart-workspace/pine-runs/{key}/rerun",
   chart_save_document: "/chart-workspace/{kind}/{key}",
   chart_symbol_icon: "/chart-workspace/symbol-icons/{asset}",
   chart_symbols: "/chart-workspace/symbols",
+  chart_sync_blob_get: "/chart-workspace/sync/vaults/{vault}/blobs/{blob}",
+  chart_sync_blob_save: "/chart-workspace/sync/vaults/{vault}/blobs/{blob}",
+  chart_sync_commit: "/chart-workspace/sync/vaults/{vault}",
+  chart_sync_create: "/chart-workspace/sync/vaults/{vault}",
+  chart_sync_limits: "/chart-workspace/sync/limits",
+  chart_sync_remove: "/chart-workspace/sync/vaults/{vault}",
+  chart_sync_state: "/chart-workspace/sync/vaults/{vault}",
+  chart_technical_preview: "/chart-workspace/technical-alerts/preview",
+  chart_tick_bars: "/chart-workspace/tick-bars",
+  chart_trades: "/chart-workspace/trades",
   compare_pairs: "/tools/compare_pairs",
   create_market_screener: "/research/screeners",
   create_research_alert: "/research/alerts",
@@ -159,25 +186,52 @@ const endpointQueryContracts = {
   archive_research_watch_item: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   archive_research_watchlist: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   archive_trade_signal: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_alert_deliveries: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_alert_delivery_retry: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_alert_email_confirm: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_alert_email_request: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_archive_document: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_bars: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_cancel_pine_run: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_capabilities: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_create_pine_run: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_currency_rates: {"repeatedKeys": [], "aliases": {"from_currency": "from", "to_currency": "to"}} as EndpointQueryContract,
+  chart_delete_pine_runs: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_document: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_documents: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_footprints: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_funding: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_get_pine_run: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_interval_window: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pattern_search: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pattern_search_cancel: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pattern_search_status: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_pine_data: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pine_records: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_pine_run_page: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pine_runs: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_pine_seeds: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_push_options: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_push_pause: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_push_remove: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_push_save: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_push_state: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_quotes: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_replay_bars: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_rerun_pine: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_save_document: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_symbol_icon: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_symbols: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_sync_blob_get: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_sync_blob_save: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_sync_commit: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_sync_create: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_sync_limits: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_sync_remove: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_sync_state: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_technical_preview: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_tick_bars: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_trades: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   compare_pairs: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   create_market_screener: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   create_research_alert: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -261,25 +315,52 @@ export type ApiRouteResponseMap = {
   archive_research_watch_item: ResearchTypes.ResearchWatchItemResponse
   archive_research_watchlist: ResearchTypes.ResearchWatchlistResponse
   archive_trade_signal: ResearchTypes.TradeSignalResponse
+  chart_alert_deliveries: ChartWorkspaceTypes.AlertDeliveryPage
+  chart_alert_delivery_retry: ChartWorkspaceTypes.AlertDeliveryState
+  chart_alert_email_confirm: ChartWorkspaceTypes.PushDeviceState
+  chart_alert_email_request: ChartWorkspaceTypes.EmailVerificationState
   chart_archive_document: Record<string, boolean>
   chart_bars: ChartWorkspaceTypes.ChartBars
   chart_cancel_pine_run: ChartWorkspaceTypes.PineRun
   chart_capabilities: ChartWorkspaceTypes.PineCapabilities
   chart_create_pine_run: ChartWorkspaceTypes.PineRun
+  chart_currency_rates: ChartWorkspaceTypes.PineCurrencyRates
+  chart_delete_pine_runs: ChartWorkspaceTypes.PineRunDeleteResponse
   chart_document: ChartWorkspaceTypes.WorkspaceDocument
   chart_documents: Array<ChartWorkspaceTypes.WorkspaceDocument>
+  chart_footprints: ChartWorkspaceTypes.ChartFootprints
+  chart_funding: ChartWorkspaceTypes.FundingSettlements
   chart_get_pine_run: ChartWorkspaceTypes.PineRun
+  chart_interval_window: ChartWorkspaceTypes.ChartIntervalWindow
   chart_pattern_search: ChartWorkspaceTypes.PatternSearchJob
   chart_pattern_search_cancel: ChartWorkspaceTypes.PatternSearchJob
   chart_pattern_search_status: ChartWorkspaceTypes.PatternSearchJob
+  chart_pine_data: ChartWorkspaceTypes.PineExternalData
   chart_pine_records: ChartWorkspaceTypes.PineRecords
+  chart_pine_run_page: ChartWorkspaceTypes.PineRunPage
   chart_pine_runs: Array<ChartWorkspaceTypes.PineRun>
+  chart_pine_seeds: ChartWorkspaceTypes.PineSeedData
+  chart_push_options: ChartWorkspaceTypes.PushOptions
+  chart_push_pause: ChartWorkspaceTypes.PushDeviceState
+  chart_push_remove: unknown
+  chart_push_save: ChartWorkspaceTypes.PushDeviceState
+  chart_push_state: ChartWorkspaceTypes.PushDeviceState
   chart_quotes: Array<ChartWorkspaceTypes.ChartQuote>
   chart_replay_bars: ChartWorkspaceTypes.ChartBars
   chart_rerun_pine: ChartWorkspaceTypes.PineRun
   chart_save_document: ChartWorkspaceTypes.WorkspaceDocument
   chart_symbol_icon: unknown
   chart_symbols: Array<ChartWorkspaceTypes.ChartSymbol>
+  chart_sync_blob_get: ChartWorkspaceTypes.PersonalSyncBlob
+  chart_sync_blob_save: unknown
+  chart_sync_commit: ChartWorkspaceTypes.PersonalSyncState
+  chart_sync_create: ChartWorkspaceTypes.PersonalSyncState
+  chart_sync_limits: ChartWorkspaceTypes.PersonalSyncLimits
+  chart_sync_remove: unknown
+  chart_sync_state: ChartWorkspaceTypes.PersonalSyncState
+  chart_technical_preview: ChartWorkspaceTypes.TechnicalPreview
+  chart_tick_bars: ChartWorkspaceTypes.ChartTickBars
+  chart_trades: ChartWorkspaceTypes.ChartTrades
   compare_pairs: ToolsTypes.PairCompareToolResponse
   create_market_screener: ResearchTypes.SavedMarketScreenerResponse
   create_research_alert: ResearchTypes.ResearchAlertResponse
@@ -363,25 +444,52 @@ export type ApiRouteBodyMap = {
   archive_research_watch_item: ResearchTypes.ResearchArchiveCommand
   archive_research_watchlist: ResearchTypes.ResearchArchiveCommand
   archive_trade_signal: ResearchTypes.ResearchArchiveCommand
+  chart_alert_deliveries: never
+  chart_alert_delivery_retry: never
+  chart_alert_email_confirm: ChartWorkspaceTypes.EmailVerificationConfirm
+  chart_alert_email_request: ChartWorkspaceTypes.EmailVerificationRequest
   chart_archive_document: never
   chart_bars: never
   chart_cancel_pine_run: never
   chart_capabilities: never
   chart_create_pine_run: ChartWorkspaceTypes.PineRunRequest
+  chart_currency_rates: never
+  chart_delete_pine_runs: ChartWorkspaceTypes.PineRunDeleteRequest
   chart_document: never
   chart_documents: never
+  chart_footprints: ChartWorkspaceTypes.FootprintRequest
+  chart_funding: never
   chart_get_pine_run: never
+  chart_interval_window: never
   chart_pattern_search: ChartWorkspaceTypes.PatternSearchRequest
   chart_pattern_search_cancel: never
   chart_pattern_search_status: never
+  chart_pine_data: never
   chart_pine_records: never
+  chart_pine_run_page: never
   chart_pine_runs: never
+  chart_pine_seeds: never
+  chart_push_options: never
+  chart_push_pause: never
+  chart_push_remove: never
+  chart_push_save: ChartWorkspaceTypes.PushDeviceWrite
+  chart_push_state: never
   chart_quotes: never
   chart_replay_bars: never
   chart_rerun_pine: never
   chart_save_document: ChartWorkspaceTypes.WorkspaceWrite
   chart_symbol_icon: never
   chart_symbols: never
+  chart_sync_blob_get: never
+  chart_sync_blob_save: ChartWorkspaceTypes.PersonalSyncBlob
+  chart_sync_commit: ChartWorkspaceTypes.PersonalSyncCommit
+  chart_sync_create: never
+  chart_sync_limits: never
+  chart_sync_remove: never
+  chart_sync_state: never
+  chart_technical_preview: ChartWorkspaceTypes.TechnicalPreviewRequest
+  chart_tick_bars: never
+  chart_trades: never
   compare_pairs: ToolsTypes.ComparePairsCommand
   create_market_screener: ResearchTypes.SavedMarketScreenerCreateCommand
   create_research_alert: ResearchTypes.ResearchAlertCreateCommand
@@ -465,25 +573,52 @@ export type ApiRoutePathMap = {
   archive_research_watch_item: { item_id: string | number }
   archive_research_watchlist: { watchlist_id: string | number }
   archive_trade_signal: { signal_id: string | number }
+  chart_alert_deliveries: { device: string | number }
+  chart_alert_delivery_retry: { device: string | number; delivery: string | number }
+  chart_alert_email_confirm: { device: string | number }
+  chart_alert_email_request: { device: string | number }
   chart_archive_document: { kind: string | number; key: string | number }
   chart_bars: never
   chart_cancel_pine_run: { key: string | number }
   chart_capabilities: never
   chart_create_pine_run: never
+  chart_currency_rates: never
+  chart_delete_pine_runs: never
   chart_document: { kind: string | number; key: string | number }
   chart_documents: { kind: string | number }
+  chart_footprints: never
+  chart_funding: never
   chart_get_pine_run: { key: string | number }
+  chart_interval_window: never
   chart_pattern_search: never
   chart_pattern_search_cancel: { key: string | number }
   chart_pattern_search_status: { key: string | number }
+  chart_pine_data: never
   chart_pine_records: { key: string | number }
+  chart_pine_run_page: never
   chart_pine_runs: never
+  chart_pine_seeds: never
+  chart_push_options: never
+  chart_push_pause: { device: string | number }
+  chart_push_remove: { device: string | number }
+  chart_push_save: { device: string | number }
+  chart_push_state: { device: string | number }
   chart_quotes: never
   chart_replay_bars: never
   chart_rerun_pine: { key: string | number }
   chart_save_document: { kind: string | number; key: string | number }
   chart_symbol_icon: { asset: string | number }
   chart_symbols: never
+  chart_sync_blob_get: { vault: string | number; blob: string | number }
+  chart_sync_blob_save: { vault: string | number; blob: string | number }
+  chart_sync_commit: { vault: string | number }
+  chart_sync_create: { vault: string | number }
+  chart_sync_limits: never
+  chart_sync_remove: { vault: string | number }
+  chart_sync_state: { vault: string | number }
+  chart_technical_preview: never
+  chart_tick_bars: never
+  chart_trades: never
   compare_pairs: never
   create_market_screener: never
   create_research_alert: never
@@ -567,25 +702,52 @@ export type ApiRouteQueryMap = {
   archive_research_watch_item: never
   archive_research_watchlist: never
   archive_trade_signal: never
+  chart_alert_deliveries: ChartWorkspaceTypes.ChartAlertDeliveriesQueryParams
+  chart_alert_delivery_retry: never
+  chart_alert_email_confirm: never
+  chart_alert_email_request: never
   chart_archive_document: never
   chart_bars: ChartWorkspaceTypes.ChartBarsQueryParams
   chart_cancel_pine_run: never
   chart_capabilities: never
   chart_create_pine_run: never
+  chart_currency_rates: ChartWorkspaceTypes.ChartCurrencyRatesQueryParams
+  chart_delete_pine_runs: never
   chart_document: ChartWorkspaceTypes.ChartDocumentQueryParams
   chart_documents: never
+  chart_footprints: never
+  chart_funding: ChartWorkspaceTypes.ChartFundingQueryParams
   chart_get_pine_run: never
+  chart_interval_window: ChartWorkspaceTypes.ChartIntervalWindowQueryParams
   chart_pattern_search: never
   chart_pattern_search_cancel: never
   chart_pattern_search_status: never
+  chart_pine_data: ChartWorkspaceTypes.ChartPineDataQueryParams
   chart_pine_records: ChartWorkspaceTypes.ChartPineRecordsQueryParams
+  chart_pine_run_page: ChartWorkspaceTypes.ChartPineRunPageQueryParams
   chart_pine_runs: never
+  chart_pine_seeds: ChartWorkspaceTypes.ChartPineSeedsQueryParams
+  chart_push_options: never
+  chart_push_pause: never
+  chart_push_remove: never
+  chart_push_save: never
+  chart_push_state: never
   chart_quotes: ChartWorkspaceTypes.ChartQuotesQueryParams
   chart_replay_bars: ChartWorkspaceTypes.ChartReplayBarsQueryParams
   chart_rerun_pine: never
   chart_save_document: never
   chart_symbol_icon: never
   chart_symbols: ChartWorkspaceTypes.ChartSymbolsQueryParams
+  chart_sync_blob_get: never
+  chart_sync_blob_save: never
+  chart_sync_commit: never
+  chart_sync_create: never
+  chart_sync_limits: never
+  chart_sync_remove: ChartWorkspaceTypes.ChartSyncRemoveQueryParams
+  chart_sync_state: never
+  chart_technical_preview: never
+  chart_tick_bars: ChartWorkspaceTypes.ChartTickBarsQueryParams
+  chart_trades: ChartWorkspaceTypes.ChartTradesQueryParams
   compare_pairs: never
   create_market_screener: never
   create_research_alert: never

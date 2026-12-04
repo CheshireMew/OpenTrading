@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 import httpx
 
 from app.domain.market.candles import CandleRow, candle_end_ms, current_candle_open_ms
+from app.infra.executor import check_external_cancellation
 from config import settings
 from utils.logger import logger
 
@@ -78,6 +79,7 @@ class ExchangeGateway:
             return self._client
 
     def _wait_for_slot(self, deadline: float) -> None:
+        check_external_cancellation()
         with self._lock:
             now = time.monotonic()
             scheduled = max(now, self._next_request)
@@ -86,6 +88,7 @@ class ExchangeGateway:
             self._next_request = scheduled + self._request_interval
         if scheduled > now:
             time.sleep(scheduled - now)
+        check_external_cancellation()
 
     def _request(self, symbol: str, timeframe: str, since: int | None, limit: int):
         pair = symbol.split(":", 1)[0].upper()
@@ -168,6 +171,7 @@ class ExchangeGateway:
 
     def _fetch_page(self, url, params, retry_count, deadline):
         for attempt in range(retry_count):
+            check_external_cancellation()
             attempts = attempt + 1
             try:
                 self._wait_for_slot(deadline)

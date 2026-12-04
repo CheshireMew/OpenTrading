@@ -9,7 +9,7 @@ export const cw = (key: string, params: Record<string, string | number> = {}) =>
 
 export const symbolName = (symbol?: ChartSymbol): string => symbol
   ? String((i18n.global.locale.value.startsWith('zh') ? symbol.metadata?.name_zh : symbol.metadata?.name_en) ?? symbol.name) : ''
-export const symbolUnit = (symbol?: ChartSymbol) => symbol?.metadata?.quote_unit === 'points' ? cw('points') : symbol?.currency ?? ''
+export const symbolUnit = (symbol?: ChartSymbol) => symbol?.metadata?.quote_unit === 'points' ? cw('points') : String((i18n.global.locale.value.startsWith('zh')?symbol?.metadata?.quote_unit_zh:undefined) ?? symbol?.metadata?.quote_unit ?? symbol?.currency ?? '')
 export const symbolTicker = (symbol?: ChartSymbol): string => String(symbol?.metadata?.display_symbol ?? symbol?.symbol ?? '')
 
 export const messageText = createMessageTranslator(
@@ -31,10 +31,12 @@ export function formatDate(value: number, timeOnly = false, timeZone?: string): 
 }
 
 export const workspaceMarketLabel = (id: string) => id.includes(':usdm:') ? cw('binancePerpetual')
+  : id.startsWith('binance:reference:') ? cw('goldReference')
   : id.startsWith('binance:alpha:') ? cw('binanceAlpha')
   : id.startsWith('web3:') ? `${({ ethereum: 'Ethereum', bsc: 'BSC', base: 'Base', solana: 'Solana' } as Record<string, string>)[id.split(':')[1]!] ?? id.split(':')[1]} · ${cw('web3')}`
   : id.startsWith('index:') ? cw('index') : id.startsWith('fx:') ? cw('fx')
-  : id.startsWith('commodity:') ? cw('commodity') : id.startsWith('okx:') ? cw('okxSpot') : cw('binanceSpot')
+  : id.startsWith('commodity:') ? cw('commodity') : id.startsWith('yahoo:stock:') ? cw('stock')+' · Yahoo Finance'
+  : id.startsWith('yahoo:etf:') ? 'ETF · Yahoo Finance' : id.startsWith('okx:') ? cw('okxSpot') : cw('binanceSpot')
 
 export const exchangeLabel = (exchange: string) => exchange.toLowerCase() === 'binance'
   ? cw('binance') : exchange.toUpperCase()

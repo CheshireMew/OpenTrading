@@ -3,16 +3,20 @@ import type { ChartCell } from '@luxalgo/vela/workspace'
 import { timeframeLabel } from '@luxalgo/vela/widget'
 import type { ChartSymbol } from './api'
 import { cw, symbolName } from './locale'
-import { fromVela, timeframes } from './provider'
+import { fromVela } from './provider'
+import {velaTimeframe,backendTimeframe} from './intervals.mjs'
+import {availablePeriodValues,periodLabel} from './customPeriods'
 
 const periods = [
   ['1', 'minute1'], ['5', 'minute5'], ['15', 'minute15'], ['30', 'minute30'],
   ['60', 'hour1'], ['240', 'hour4'], ['D', 'day'], ['W', 'week'], ['M', 'month'],
 ] as const
 
-export function workspacePeriodOptions(symbol?: Pick<ChartSymbol, 'timeframes'>) {
-  return periods.filter(([value]) => symbol?.timeframes.includes(timeframes[value]!))
-    .map(([value, key]) => ({ value, label: cw(key) }))
+export function workspacePeriodOptions(symbol?: Pick<ChartSymbol, 'timeframes'|'metadata'>,active?:string) {
+  return availablePeriodValues(symbol,active).map(tf=>{
+    const common=periods.find(([value])=>backendTimeframe(value)===tf)
+    return {value:velaTimeframe(tf),label:common?cw(common[1]):periodLabel(tf)}
+  })
 }
 
 export function installCellTimeframe(cell: ChartCell, deps: {
@@ -31,7 +35,7 @@ export function installCellTimeframe(cell: ChartCell, deps: {
   let optionSignature = ''
   function refresh() {
     const symbol = deps.symbols.value.find(item => item.id === fromVela(cell.symbol))
-    const options = workspacePeriodOptions(symbol)
+    const options = workspacePeriodOptions(symbol,cell.timeframe)
     const signature = JSON.stringify(options)
     if (signature !== optionSignature) {
       optionSignature = signature
@@ -41,7 +45,7 @@ export function installCellTimeframe(cell: ChartCell, deps: {
         return option
       }))
     }
-    select.value = options.find(item => timeframes[item.value] === (timeframes[cell.timeframe] ?? cell.timeframe))?.value ?? ''
+    select.value = options.find(item => backendTimeframe(item.value) === backendTimeframe(cell.timeframe))?.value ?? ''
     select.disabled = !options.length
     select.hidden = name?.style.display === 'none'
     select.setAttribute('aria-label', `${symbol ? symbolName(symbol) : fromVela(cell.symbol)} · ${cw('timeframe')}`)

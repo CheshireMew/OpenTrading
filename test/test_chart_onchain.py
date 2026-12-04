@@ -1,4 +1,5 @@
 """On-chain charts keep source, chain, address, history and live updates distinct."""
+
 from __future__ import annotations
 
 import asyncio
@@ -50,19 +51,34 @@ class PublicMarkets:
         return self.tokens
 
     async def alpha_markets(self):
-        return [dict(symbol=token['alphaId'] + 'USDT', baseAsset=token['alphaId'], quoteAsset="USDT",
-            status="TRADING", filters=[{"filterType": "PRICE_FILTER", "tickSize": "0.01"},
-                                       {"filterType": "LOT_SIZE", "stepSize": "0.0001"}]) for token in self.tokens if token.get('alphaId')]
+        return [
+            dict(
+                symbol=token["alphaId"] + "USDT",
+                baseAsset=token["alphaId"],
+                quoteAsset="USDT",
+                status="TRADING",
+                filters=[
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
+                    {"filterType": "LOT_SIZE", "stepSize": "0.0001"},
+                ],
+            )
+            for token in self.tokens
+            if token.get("alphaId")
+        ]
 
     async def alpha_history(self, symbol, timeframe, limit, start, end):
         self.history_calls.append(("alpha", symbol, timeframe, start, end))
-        return [row + [row[0] + 59999] for row in self.rows
-                if row[0] <= end and (start is None or row[0] >= start)][:limit]
+        return [row + [row[0] + 59999] for row in self.rows if row[0] <= end and (start is None or row[0] >= start)][
+            :limit
+        ]
 
     async def web3_history(self, address, platform, timeframe, limit, start, end):
         self.history_calls.append((platform, address, timeframe, start, end))
-        rows = [[row[1] + 100, row[2] + 100, row[3] + 100, row[4] + 100, row[5], row[0], 1]
-                for row in self.rows if row[0] <= end and (start is None or row[0] >= start)]
+        rows = [
+            [row[1] + 100, row[2] + 100, row[3] + 100, row[4] + 100, row[5], row[0], 1]
+            for row in self.rows
+            if row[0] <= end and (start is None or row[0] >= start)
+        ]
         return rows[-limit:] if start is None else rows[:limit]
 
     async def alpha_ticker(self, symbol):
@@ -103,8 +119,13 @@ async def chain_market(installed_database_runtime, monkeypatch):
 async def test_catalog_automatically_discovers_alpha_and_each_supported_chain(chain_market):
     market, _, client, _ = chain_market
     catalog = {item.id: item for item in await market.symbols(wait_for_refresh=True)}
-    assert {"binance:alpha:ALPHA_1USDT", "binance:alpha:ALPHA_2USDT",
-            f"web3:bsc:{ADDRESS}", f"web3:ethereum:{ADDRESS}", f"web3:solana:{SOLANA}"} <= catalog.keys()
+    assert {
+        "binance:alpha:ALPHA_1USDT",
+        "binance:alpha:ALPHA_2USDT",
+        f"web3:bsc:{ADDRESS}",
+        f"web3:ethereum:{ADDRESS}",
+        f"web3:solana:{SOLANA}",
+    } <= catalog.keys()
     assert not any("OFFLINE" in item.name for item in catalog.values())
     assert catalog["binance:alpha:ALPHA_1USDT"].name == "NVDAon/USDT"
     assert catalog[f"web3:bsc:{ADDRESS}"].name == "NVDAon/USD"
@@ -140,7 +161,9 @@ async def test_source_prices_and_persisted_history_never_mix(chain_market):
 
 
 @pytest.mark.asyncio
-async def test_sparse_chain_history_uses_actual_records_without_assuming_cached_gaps_are_complete(chain_market, monkeypatch):
+async def test_sparse_chain_history_uses_actual_records_without_assuming_cached_gaps_are_complete(
+    chain_market, monkeypatch
+):
     market, _, client, store = chain_market
     await market.symbols(wait_for_refresh=True)
     key = f"web3:bsc:{ADDRESS}"
@@ -156,6 +179,7 @@ async def test_sparse_chain_history_uses_actual_records_without_assuming_cached_
     # After the short live-tail TTL, a newly observed trade must refresh the tape.
     from types import SimpleNamespace
     import app.services.chart_workspace_market as module
+
     clock = time.monotonic
     monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock() + 3))
     live = await market.bars(key, "1m", 2)
@@ -186,7 +210,7 @@ async def test_address_search_resolves_outside_alpha_and_saved_identity_survives
     with pytest.raises(RuntimeError, match="暂时无法读取"):
         await market.search_symbols("0x" + "ef" * 20)
     with pytest.raises(ValueError, match="有效"):
-        await market.search_symbols("not an address")
+        await market.search_symbols("bsc:not an address")
 
 
 @pytest.mark.asyncio
@@ -230,8 +254,10 @@ async def test_native_alpha_and_contract_streams_use_their_own_wire_formats(chai
 
         async def __aenter__(self):
             return self
+
         async def __aexit__(self, *args):
             pass
+
         async def recv(self):
             return await incoming.get()
 
@@ -290,6 +316,7 @@ def test_address_search_endpoint_returns_market_identity_and_reports_bad_queries
         if query == "bad":
             raise ValueError("请输入有效的链上合约地址")
         return [ChartOnchainMarket._web3_symbol("bsc", ADDRESS)]
+
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[services] = lambda: SimpleNamespace(market=SimpleNamespace(search_symbols=search))

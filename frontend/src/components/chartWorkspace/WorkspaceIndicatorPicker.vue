@@ -7,10 +7,12 @@
         <div class="indicator-library-body">
           <nav :aria-label="cw('indicatorCategories')"><button v-for="tab in tabs" :key="tab.id" type="button" :class="{active:category===tab.id}" :aria-pressed="category===tab.id" @click="category=tab.id">{{ tab.label }}</button></nav>
           <div class="indicator-results">
-            <template v-if="category!=='added'">
+            <WorkspaceIndicatorTemplates v-if="category==='sets' && requestName && confirmTemplate" :workspace="workspace" :query="query" :request-name="requestName" :confirm="confirmTemplate" @error="emit('error',$event)" @changed="emit('changed')" @applied="close" />
+            <template v-else-if="category!=='added'">
               <section v-if="nativeRows.length"><h3>{{ cw('builtInIndicators') }}</h3><div v-for="item in nativeRows" :key="item.type" class="indicator-row"><button type="button" class="indicator-star" :aria-label="cw('favoriteIndicator',{name:item.name})" :aria-pressed="favorites.includes(item.type)" @click="emit('favorite',item.type)"><StarIcon :class="{starred:favorites.includes(item.type)}" /></button><button class="indicator-name" type="button" @click="emit('native',item.type);close()">{{ item.name }}</button></div></section>
+              <section v-if="builtInRows.length"><h3 v-if="!nativeRows.length">{{ cw('builtInIndicators') }}</h3><div v-for="item in builtInRows" :key="item.id" class="indicator-row"><button type="button" class="indicator-star" :aria-label="cw('favoriteIndicator',{name:item.name})" :aria-pressed="favorites.includes('script:'+item.id)" @click="emit('favorite','script:'+item.id)"><StarIcon :class="{starred:favorites.includes('script:'+item.id)}" /></button><button class="indicator-name" type="button" :disabled="busy" @click="emit('script',item);close()">{{ item.name }}</button><button type="button" class="app-icon-button" :aria-label="cw('viewIndicatorSource',{name:item.name})" @click="emit('edit',item.id);close()"><CodeBracketIcon /></button></div></section>
               <section v-if="scriptRows.length"><h3>{{ cw('pineScripts') }}</h3><div v-for="script in scriptRows" :key="script.id" class="indicator-row"><button type="button" class="indicator-star" :aria-label="cw('favoriteIndicator',{name:script.name})" :aria-pressed="favorites.includes('script:'+script.id)" @click="emit('favorite','script:'+script.id)"><StarIcon :class="{starred:favorites.includes('script:'+script.id)}" /></button><button class="indicator-name" type="button" :disabled="busy" @click="emit('script',script);close()">{{ script.name }}</button><button type="button" class="app-icon-button" :aria-label="cw('viewIndicatorSource',{name:script.name})" @click="emit('edit',script.id);close()"><CodeBracketIcon /></button></div></section>
-              <p v-if="!nativeRows.length&&!scriptRows.length" class="indicator-empty">{{ cw('noIndicatorsFound') }}</p>
+              <p v-if="!nativeRows.length&&!builtInRows.length&&!scriptRows.length" class="indicator-empty">{{ cw('noIndicatorsFound') }}</p>
             </template>
             <template v-else>
               <article v-for="item in addedRows" :key="item.id" class="indicator-added"><strong :class="{muted:!item.visible}">{{ item.title }}</strong><div><button type="button" class="app-icon-button" :aria-label="cw('configureIndicator',{name:item.title})" @click="settings(item.id)"><Cog6ToothIcon /></button><button type="button" class="app-icon-button" :aria-label="cw(item.visible?'hideIndicator':'showIndicator',{name:item.title})" :aria-pressed="item.visible" @click="item.handle.setVisible(!item.visible)"><EyeIcon v-if="item.visible"/><EyeSlashIcon v-else/></button><button type="button" class="app-icon-button" :aria-label="cw('removeIndicator',{name:item.title})" @click="item.handle.remove()"><XMarkIcon /></button></div></article>
@@ -32,17 +34,22 @@ import { cw } from '@/modules/chartWorkspace/locale'
 import { WORKSPACE_INDICATORS } from '@/modules/chartWorkspace/workspaceIndicators'
 import { CodeBracketIcon, Cog6ToothIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, StarIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { COMPARISON_TYPE } from '@/modules/chartWorkspace/comparisonSeries'
+import { BUILTIN_STUDIES, builtinStudy } from '@/modules/chartWorkspace/builtinStudies.mjs'
+import { builtinStudyDocument } from '@/modules/chartWorkspace/builtinStudyDocuments'
+import WorkspaceIndicatorTemplates from './WorkspaceIndicatorTemplates.vue'
 
-const props=defineProps<{modelValue:boolean;workspace?:VelaWorkspace;scripts:WorkspaceDocument[];favorites:string[];busy:boolean}>()
-const emit=defineEmits<{'update:modelValue':[boolean];native:[string];script:[WorkspaceDocument];edit:[string];favorite:[string];editor:[]}>()
+const props=defineProps<{modelValue:boolean;workspace?:VelaWorkspace;scripts:WorkspaceDocument[];favorites:string[];busy:boolean;requestName?:(title:string,value:string)=>Promise<string|null>;confirmTemplate?:(name:string,replace?:boolean)=>Promise<boolean|undefined>}>()
+const emit=defineEmits<{'update:modelValue':[boolean];native:[string];script:[WorkspaceDocument];edit:[string];favorite:[string];editor:[];error:[unknown];changed:[]}>()
 const search=ref<HTMLInputElement>(),query=ref(''),category=ref('all'),revision=ref(0)
 const close=()=>emit('update:modelValue',false)
 const {dialogRef}=useModalDialog(computed(()=>props.modelValue),close,search)
-const tabs=computed(()=>[{id:'all',label:cw('allIndicators')},{id:'favorites',label:cw('favoriteIndicators')},{id:'mine',label:cw('myScripts')},{id:'added',label:cw('addedIndicators')}])
-const natives=computed(()=>WORKSPACE_INDICATORS.map(item=>({type:item.type,name:cw(item.name)})))
+const tabs=computed(()=>[{id:'all',label:cw('allIndicators')},{id:'favorites',label:cw('favoriteIndicators')},...['trend','momentum','volume','volatility'].map(id=>({id,label:cw('indicatorGroup'+id)})),{id:'mine',label:cw('myScripts')},{id:'added',label:cw('addedIndicators')},...(props.requestName&&props.confirmTemplate?[{id:'sets',label:cw('indicatorTemplates')}]:[])])
+const nativeGroups:Record<string,string>={sma:'trend',ema:'trend',rsi:'momentum',volume:'volume',vpvr:'volume','tpo-periodic':'volume','tpo-session':'volume','bollinger-bands':'volatility',macd:'momentum','average-true-range':'volatility',vwap:'trend','average-directional-index':'trend'}
+const natives=computed(()=>WORKSPACE_INDICATORS.map(item=>({type:item.type,name:cw(item.name),aliases:[item.type,item.label,item.name].join(' '),group:nativeGroups[item.type]})))
 const matches=(name:string)=>name.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase())
-const nativeRows=computed(()=>category.value==='mine'?[]:natives.value.filter(item=>matches(item.name)&&(category.value!=='favorites'||props.favorites.includes(item.type))))
-const scriptRows=computed(()=>props.scripts.filter(script=>matches(script.name)&&(category.value!=='mine'||!script.readonly)&&(category.value!=='favorites'||props.favorites.includes('script:'+script.id))))
+const nativeRows=computed(()=>category.value==='mine'?[]:natives.value.filter(item=>matches(item.name+' '+item.aliases)&&(['all','favorites'].includes(category.value)||category.value===item.group)&&(category.value!=='favorites'||props.favorites.includes(item.type))))
+const builtInRows=computed(()=>category.value==='mine'?[]:BUILTIN_STUDIES.filter(item=>matches(item.en+' '+item.zh+' '+item.key+' '+item.aliases)&&(['all','favorites'].includes(category.value)||category.value===item.group)&&(category.value!=='favorites'||props.favorites.includes('script:'+item.id))).map(item=>builtinStudyDocument(item.id)!))
+const scriptRows=computed(()=>['all','favorites','mine'].includes(category.value)?props.scripts.filter(script=>!builtinStudy(script.id)&&!script.data.library_id&&matches(script.name)&&(category.value!=='mine'||!script.readonly)&&(category.value!=='favorites'||props.favorites.includes('script:'+script.id))):[])
 const addedRows=computed(()=>{
   revision.value
   const chart=props.workspace?.active?.chart,names=new Map(chart?.inspect().indicators.map(item=>[item.id,item.title])??[])

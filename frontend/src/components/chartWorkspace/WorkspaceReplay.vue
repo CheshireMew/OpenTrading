@@ -1,6 +1,7 @@
 <template>
-  <WorkspaceReplayControls :controller="r" :paper="paper" :host="overlayHost" :geometry="geometry" :time-zone="timeZone" :date-open="dateOpen" :order-error="orderError" :visible="pageActive" @date="showDate" @toggle="togglePlayback" @place="side=>place(side,'market')" @clear-order-error="orderError=''" />
-  <WorkspaceReplayDatePicker :open="dateOpen" :value="date" :time-zone="timeZone" :busy="r.loading.value" :error="r.error.value" @select="chooseDate" @random="chooseRandom" @retry="retryDate" @close="closeDate" @pick="dateOpen=false;r.picking.value=true" />
+  <WorkspaceReplayControls :controller="r" :paper="paper" :orders="orders" :host="overlayHost" :geometry="geometry" :time-zone="timeZone" :date-open="dateOpen" :order-error="orderError" :visible="pageActive" @date="showDate" @toggle="togglePlayback" @clear-order-error="orderError=''" />
+  <WorkspaceReplayDatePicker :open="dateOpen" :value="date" :minimum="r.minimum.value" :time-zone="timeZone" :busy="r.loading.value" :error="r.error.value" @select="chooseDate" @random="chooseRandom" @retry="retryDate" @close="closeDate" @pick="dateOpen=false;r.picking.value=true" />
+  <WorkspaceTradingSettings :workspace="workspace" :target="t" :replay="r.active.value" />
   <Teleport v-if="overlayHost" :to="overlayHost">
     <div class="cw-replay-overlay" @keydown.esc="cancelDrag();menu=undefined;editing=undefined">
       <div v-if="menu" ref="menuPanel" class="cw-replay-menu" :style="panelStyle(menuSize,menu.y)" @pointerdown.stop>
@@ -13,20 +14,23 @@
         <button @click="menu=undefined">{{ cw('close') }}</button>
       </div>
       <svg class="cw-replay-connectors" aria-hidden="true"><path v-for="line in visibleLines.filter(row=>row.labelY!==row.y)" :key="line.target" :stroke="line.color" :d="`M ${geometry.labelLeft} ${line.y} V ${line.labelY}`" /></svg>
-      <div v-for="line in visibleLines" :key="line.target" class="cw-replay-order" :class="{'cw-replay-draggable':line.draggable || line.target==='entry' && t.account.position,'cw-replay-compact':compactLabels}" :style="{top:line.labelY+'px',left:geometry.labelLeft+'px',maxWidth:labelWidth+'px',borderColor:line.color}" :title="`${line.label} ${formatNumber(line.price,8)} · ${line.target==='entry'?(t.account.position?formatNumber(t.account.unrealized):cw('replayPending')):formatNumber(estimate(line.price,line.quantity))} ${symbolUnit(t.symbol.value)}`" @pointerdown.stop="beginLineDrag($event,line)" @dblclick.stop="line.draggable && openEditor(line.target,line.price)">
+      <div v-for="line in visibleLines" :key="line.target" class="cw-replay-order" :class="{'cw-replay-draggable':line.draggable || line.target==='entry' && t.account.position,'cw-replay-compact':compactLabels}" :style="{top:line.labelY+'px',left:geometry.labelLeft+'px',maxWidth:labelWidth+'px',borderColor:line.color}" :title="`${line.label} ${formatNumber(line.price,8)} · ${line.target==='entry'?(t.account.position?formatNumber(t.account.executableUnrealized):cw('replayPending')):formatNumber(estimate(line.price,line.quantity,line.target))} ${symbolUnit(t.symbol.value)}`" @pointerdown.stop="beginLineDrag($event,line)" @dblclick.stop="line.draggable && openEditor(line.target,line.price)">
         <button class="cw-replay-handle" :style="{color:line.color}" :aria-label="line.label">{{ line.target==='entry' && compactLabels?cw(order?.side===1?'replayBuy':'replaySell'):line.label }} {{ formatNumber(line.price,8) }}</button>
         <template v-if="line.target==='entry'">
-          <span class="cw-replay-pnl">{{ t.account.position?formatNumber(t.account.unrealized):cw('replayPending') }} {{ symbolUnit(t.symbol.value) }}</span>
+          <span class="cw-replay-pnl">{{ t.account.position?formatNumber(t.account.executableUnrealized):cw('replayPending') }} {{ symbolUnit(t.symbol.value) }}</span>
           <button :aria-label="cw('replayAddExit')" :title="cw('replayAddExit')" @pointerdown.stop="beginDrag($event,'new')" @dblclick.stop><span>{{ cw('replayAddExit') }}</span> ↕</button>
         </template>
+        <template v-else-if="line.target.startsWith('order:')">
+          <span class="cw-replay-pnl">{{ cw('replayPending') }} · {{ formatQuantity(line.quantity) }}</span>
+        </template>
         <template v-else>
-          <span class="cw-replay-pnl">{{ formatNumber(estimate(line.price,line.quantity)) }} {{ symbolUnit(t.symbol.value) }}</span>
+          <span class="cw-replay-pnl">{{ formatNumber(estimate(line.price,line.quantity,line.target)) }} {{ symbolUnit(t.symbol.value) }}</span>
         </template>
         <button class="cw-replay-close" :disabled="line.target==='exit:0'" :aria-label="cw(line.target==='entry' && t.account.position?'replayClose':'replayCancel')" @pointerdown.stop @dblclick.stop @click.stop="remove(line.target)">×</button>
       </div>
       <form v-if="editing" ref="editorPanel" class="cw-replay-price-editor" :style="panelStyle(editorSize,geometry.top+24)" @pointerdown.stop @keydown.esc.stop="editing=undefined" @submit.prevent="applyPrice">
         <label>{{ cw('replayPrice') }}<input type="number" min="0.00000001" step="any" v-model="editPrice" required autofocus /></label>
-        <WorkspaceQuantityField v-if="editPartial" v-model="editQuantity" :max="order?.quantity" :step="quantityStep" :unit="baseCurrency" />
+        <WorkspaceQuantityField v-if="editPartial" v-model="editQuantity" :max="editMax" :step="quantityStep" :unit="baseCurrency" />
         <p v-if="editError" role="alert">{{ editError }}</p>
         <div class="cw-replay-editor-actions"><button type="submit">{{ cw('replayApply') }}</button><button type="button" @click="editing=undefined">{{ cw('close') }}</button></div>
       </form>
@@ -43,9 +47,11 @@ import { createWorkspaceTradingOrders } from '@/modules/chartWorkspace/workspace
 import { createWorkspaceTradingInteraction } from '@/modules/chartWorkspace/workspaceTradingInteraction'
 import { useWorkspaceReplayNavigation } from '@/modules/chartWorkspace/workspaceReplayNavigation'
 import { cw, symbolUnit, formatNumber } from '@/modules/chartWorkspace/locale'
+import { formatQuantity } from '@/modules/chartWorkspace/replayQuantity'
 import WorkspaceReplayDatePicker from './WorkspaceReplayDatePicker.vue'
 import WorkspaceReplayControls from './WorkspaceReplayControls.vue'
 import WorkspaceQuantityField from './WorkspaceQuantityField.vue'
+import WorkspaceTradingSettings from './WorkspaceTradingSettings.vue'
 
 const props=defineProps<{controller:WorkspaceReplay;paper:WorkspacePaper;workspace?:VelaWorkspace}>()
 const r=props.controller,t=computed(()=>r.active.value?r:props.paper)
@@ -57,7 +63,7 @@ const {pageActive,dateOpen,date,showDate,closeDate,chooseDate,chooseRandom,retry
 const {overlayHost,timeZone,geometry,visibleLines,beginLineDrag,beginDrag,cancelDrag}=interaction
 const labelWidth=computed(()=>Math.max(1,geometry.value.labelRight-geometry.value.labelLeft))
 const compactLabels=computed(()=>labelWidth.value<320)
-const {order,menu,menuError,editing,editPrice,editQuantity,editError,orderError,quantityStep,baseCurrency,estimate,editPartial,
+const {order,menu,menuError,editing,editPrice,editQuantity,editError,orderError,quantityStep,baseCurrency,estimate,editPartial,editMax,
   place,remove,submitExitAt,openEditor,applyPrice}=orders
 const menuPanel=ref<HTMLElement>(),editorPanel=ref<HTMLElement>()
 const menuSize=ref({width:236,height:300}),editorSize=ref({width:280,height:220})

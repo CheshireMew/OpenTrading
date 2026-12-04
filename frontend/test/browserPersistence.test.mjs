@@ -355,3 +355,102 @@ test('legacy documents, historical revisions, tombstones and drafts migrate with
     assert.deepEqual(result,{source:'plot(close)',previous:'plot(open)',draft:{source:'unsaved source',dirty:true},deletedStatus:404})
   } finally {await page.close()}
 })
+
+test('legacy acceptance layouts are removed without affecting user layouts or other documents', options, async () => {
+  const instance = await browser(), page = await instance.page(await instance.context())
+  try {
+    const result = await page.evaluate(`
+      const {personalDatabase,personalTransaction,idbValue}=await import('/src/modules/personal/browserDatabase.ts');
+      const {createBrowserDocuments}=await import('/src/modules/chartWorkspace/browserDocuments.ts');
+      const {readDraft}=await import('/src/modules/chartWorkspace/drafts.ts');
+      const retired=[['cda436c6-284e-413c-a7f6-58a9b15072bf','工作台验收'],['e3f14b4c-edec-4999-b3e1-fc0a34210f93','内置浏览器验收']];
+      const doc=(id,name)=>({id,name,data:{state:{charts:[]}},version:2,updated_at:1,readonly:false});
+      const current=doc('default','默认布局'),user=doc('user-layout','工作台验收');
+      const removed=retired.map(([id,name])=>doc(id,name));
+      await personalDatabase();
+      await personalTransaction(['documents','revisions','metadata','drafts'],'readwrite',tx=>{
+        for(const document of [current,user,...removed]){
+          tx.objectStore('documents').put({kind:'layouts',id:document.id,document,archived:false});
+          for(const version of [1,2])tx.objectStore('revisions').put({kind:'layouts',id:document.id,version,document:{...document,version}});
+          tx.objectStore('drafts').put({version:2,data:document.data,pending:true},'layout:'+document.id);
+        }
+        tx.objectStore('documents').put({kind:'scripts',id:removed[0].id,document:removed[0],archived:false});
+        tx.objectStore('metadata').put(true,'migrated:layouts');
+        tx.objectStore('drafts').put(removed[0].id,'last-layout');
+      });
+      const legacy={list:async()=>[],version:async()=>{throw Error('Removed history must not reach the legacy API')}};
+      const documents=createBrowserDocuments(legacy);
+      const layouts=await documents.list('layouts');
+      const revisions=await personalTransaction(['revisions'],'readonly',tx=>idbValue(tx.objectStore('revisions').getAllKeys()));
+      const lateWrites=await Promise.all(removed.map(async document=>{try{await documents.save('layouts',document.id,{...document,expected_version:2});return 200}catch(error){return error.status}}));
+      const history=await Promise.all(removed.map(async document=>{try{await documents.get('layouts',document.id,1);return 200}catch(error){return error.status}}));
+      const drafts=await Promise.all(removed.map(document=>readDraft('layout:'+document.id)));
+      const remaining=await createBrowserDocuments(legacy).list('layouts');
+      return {ids:layouts.map(row=>row.id).sort(),revisions:revisions.filter(key=>retired.some(([id])=>key[0]==='layouts'&&key[1]===id)).length,
+        lateWrites,history,draftsGone:drafts.every(value=>value===undefined),selectionGone:await readDraft('last-layout')===undefined,
+        defaultDraft:!!await readDraft('layout:default'),scriptKept:!!await documents.get('scripts',removed[0].id),
+        repeat:remaining.map(row=>row.id).sort()};
+    `)
+    assert.deepEqual(result, { ids: ['default', 'user-layout'], revisions: 0, lateWrites: [404, 404], history: [404, 404],
+      draftsGone: true, selectionGone: true, defaultDraft: true, scriptKept: true, repeat: ['default', 'user-layout'] })
+  } finally { await page.close() }
+})
+
+test('legacy acceptance layout cleanup also covers first import and preserves renamed layouts', options, async () => {
+  const instance = await browser(), page = await instance.page(await instance.context())
+  try {
+    const result = await page.evaluate(`
+      const {createBrowserDocuments}=await import('/src/modules/chartWorkspace/browserDocuments.ts');
+      const doc=(id,name)=>({id,name,data:{},version:1,updated_at:1,readonly:false});
+      const renamed=doc('cda436c6-284e-413c-a7f6-58a9b15072bf','My layout');
+      const retired=doc('e3f14b4c-edec-4999-b3e1-fc0a34210f93','内置浏览器验收');
+      const documents=createBrowserDocuments({list:async()=>[renamed,retired],version:async()=>{throw Error('Unexpected legacy read')}});
+      return {names:(await documents.list('layouts')).map(row=>row.name),renamed:(await documents.get('layouts',renamed.id)).name};
+    `)
+    assert.deepEqual(result, { names: ['My layout'], renamed: 'My layout' })
+  } finally { await page.close() }
+})
+
+test('Pine history pages, filters and atomically deletes finished results through its real management UI',options,async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context())
+  try{
+    const result=await page.evaluate(`
+      const {createApp,h,ref,nextTick}=await import('/test/helpers/vuePage.ts');
+      const {default:i18n}=await import('/src/i18n/index.ts');i18n.global.locale.value='en';
+      const {browserPineStore:store}=await import('/src/modules/personal/browserStore.ts');
+      const {browserPineRuns:api}=await import('/src/modules/chartWorkspace/browserPineRuns.ts');
+      const {personalTransaction,idbValue}=await import('/src/modules/personal/browserDatabase.ts');
+      const now=Date.now(),request={script_id:'history',script_version:1,symbol:'binance:spot:BTCUSDT',timeframe:'1h',start:0,end:3600000,inputs:{},props:{}};
+      for(let index=0;index<45;index++){
+        const run={id:'history-'+index,status:'completed',created_at:now-index,recording:'report',summary:{},provenance:{},request:{...request,script_name:index%2?'Alpha':'Beta'}};
+        await store.update(run.id,()=>({run}),{equity:[{time:1000,equity:100}],trades:[{profit:index}]});
+      }
+      const first=await api.runPage({offset:20,limit:20});
+      const busy={id:'busy',status:'running',created_at:now+100000,recording:'report',summary:{},provenance:{},request};
+      await store.update('busy',()=>({run:busy}));
+      let blocked=false;try{await store.remove(['history-0','busy'])}catch{blocked=true}
+      if(!blocked||!await store.get('history-0'))throw Error('Mixed batch was not atomic');
+      const removed=await api.removeRuns(['history-0','history-1']);
+      const keys=await personalTransaction(['pine-rows'],'readonly',tx=>idbValue(tx.objectStore('pine-rows').getAllKeys()));
+      if(keys.some(key=>['history-0','history-1'].includes(key[0])))throw Error('Orphaned report rows remained');
+      const {default:History}=await import('/src/components/chartWorkspace/PineRunHistory.vue');
+      const selected=ref(''),control=ref();
+      const app=createApp({render:()=>h(History,{ref:control,selectedId:selected.value,'onUpdate:selectedId':id=>selected.value=id})}).use(i18n);app.mount('#app');
+      window.confirm=()=>true;await control.value.refresh();await nextTick();
+      [...document.querySelectorAll('.pine-history-bar button')][0].click();await nextTick();
+      const search=document.querySelector('input[type=search]');search.value='Alpha';search.dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('.pine-history-filters').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
+      await nextTick();
+      const wait=async fn=>{const end=performance.now()+6000;while(!fn()){if(performance.now()>end)throw Error(document.body.textContent);await new Promise(requestAnimationFrame)}await nextTick()};
+      await wait(()=>document.querySelectorAll('.pine-history tbody tr').length===20&&!document.querySelector('.pine-history-panel').getAttribute('aria-busy').includes('true'));
+      const all=document.querySelector('input[aria-label="Select finished runs on this page"]');all.click();await nextTick();
+      const deletingButton=[...document.querySelectorAll('.pine-history-filters button')].find(node=>node.textContent.includes('Delete selected'));
+      if(deletingButton.disabled||!deletingButton.textContent.includes('20'))throw Error('Page selection failed: '+JSON.stringify({header:all.outerHTML,checked:all.checked,disabled:all.disabled,loading:document.querySelector('.pine-history-panel').getAttribute('aria-busy'),button:deletingButton.outerHTML}));
+      deletingButton.click();
+      await wait(()=>document.querySelectorAll('.pine-history tbody tr').length===1);
+      const remaining=await api.runPage({query:'Alpha'});app.unmount();
+      return {firstTotal:first.total,firstLength:first.items.length,firstId:first.items[0].id,deleted:removed.deleted,filteredRemaining:remaining.total,busyKept:!!await store.get('busy')};
+    `)
+    assert.deepEqual(result,{firstTotal:45,firstLength:20,firstId:'history-20',deleted:2,filteredRemaining:1,busyKept:true})
+  }finally{await page.close()}
+})

@@ -1,9 +1,10 @@
-import type { PineRun, PineRecords } from '@/modules/chartWorkspace/generatedContracts'
+import type { PineRun, PineRecords, PineRunPage } from '@/modules/chartWorkspace/generatedContracts'
 import { browserStorageError, sameStoredValue } from './browserPersistence'
 
 export const PINE_STORES = ['pine-runs', 'pine-rows']
 const [RUNS, ROWS] = ['pine-runs', 'pine-rows'] as const
 export type SavedPineRun = { run: PineRun; result?: Record<string, any>; counts?: Record<string, number> }
+export type PineHistoryQuery = { query?: string; status?: string; symbol?: string; offset?: number; limit?: number }
 // Only old-store upgrades and explicit backup imports accept the retired scalar.
 function migrateProgress(run: PineRun): PineRun {
   return { ...run, progress: typeof run.progress === 'object' ? run.progress : null }
@@ -93,6 +94,53 @@ export function createBrowserPineStore(database: () => Promise<IDBDatabase>) {
       return transact(await database(), [RUNS], 'readonly', (tx, done) => {
         const request = tx.objectStore(RUNS).getAll()
         request.onsuccess = () => done(request.result)
+      })
+    },
+    async pending(): Promise<SavedPineRun[]> {
+      return transact(await database(), [RUNS], 'readonly', (tx, done) => {
+        const rows: SavedPineRun[] = []
+        for (const status of ['queued', 'loading', 'running']) {
+          const request = tx.objectStore(RUNS).index('status').getAll(status)
+          request.onsuccess = () => rows.push(...request.result)
+        }
+        done(rows)
+      })
+    },
+    async page(options: PineHistoryQuery = {}): Promise<PineRunPage> {
+      const offset = Math.max(0, Math.trunc(options.offset ?? 0)), limit = Math.min(100, Math.max(1, Math.trunc(options.limit ?? 20)))
+      return transact(await database(), [RUNS], 'readonly', (tx, done) => {
+        const query = options.query?.trim().toLocaleLowerCase() ?? '', items: PineRun[] = []
+        let total = 0
+        const request = tx.objectStore(RUNS).index('created').openCursor(undefined, 'prev')
+        request.onsuccess = () => {
+          const row = request.result
+          if (!row) { done({ items, total, offset, limit }); return }
+          const run = (row.value as SavedPineRun).run
+          if ((!options.status || run.status === options.status) && (!options.symbol || run.request.symbol === options.symbol)
+            && (!query || [run.request.script_name ?? run.request.script_id, run.request.symbol].some(value => value.toLocaleLowerCase().includes(query)))) {
+            if (total >= offset && items.length < limit) items.push(run)
+            total++
+          }
+          row.continue()
+        }
+      })
+    },
+    async remove(ids: string[]): Promise<number> {
+      return transact(await database(), [RUNS, ROWS], 'readwrite', (tx, done, fail) => {
+        const store = tx.objectStore(RUNS)
+        let removed = 0
+        done(0)
+        for (const id of new Set(ids)) {
+          const request = store.get(id)
+          request.onsuccess = () => {
+            const value = request.result as SavedPineRun | undefined
+            if (!value) return
+            if (['queued', 'loading', 'running'].includes(value.run.status)) {
+              fail(new Error('Stop the backtest and wait for it to finish before deleting')); return
+            }
+            tx.objectStore(ROWS).delete(runRange(id)); store.delete(id); done(++removed)
+          }
+        }
       })
     },
     async update(id: string, change: (previous: SavedPineRun | undefined) => SavedPineRun, result?: Record<string, any>) {

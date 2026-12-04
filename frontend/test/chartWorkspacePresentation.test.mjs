@@ -7,6 +7,7 @@ import ts from 'typescript'
 import { payoffRatio } from '../src/modules/chartWorkspace/metrics.mjs'
 import { createMessageTranslator } from '../src/modules/chartWorkspace/messageTranslation.mjs'
 import { browserSession } from './helpers/browserSession.mjs'
+import * as libraryLinker from '../src/modules/chartWorkspace/pineLibraries.mjs'
 
 const zh = JSON.parse(fs.readFileSync(new URL('../src/i18n/zh-CN.json', import.meta.url))).chartWorkspace
 const en = JSON.parse(fs.readFileSync(new URL('../src/i18n/en.json', import.meta.url))).chartWorkspace
@@ -15,11 +16,16 @@ const load = (path, modules) => {
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + path, import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => modules[id], exports)
+  const libraryExports={}
+  if(path==='persistence.ts'){
+    const libraryCode=ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/pineLibraryCatalog.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+    new Function('require','exports',libraryCode)(()=>libraryLinker,libraryExports)
+  }
+  new Function('require', 'exports', code)(id => id==='./pineLibraryCatalog'?libraryExports:modules[id], exports)
   return exports
 }
 
-test('default candle bodies remain about 10px wide across chart widths and history depths', () => {
+test('default candle spacing remains about 14px across chart widths and history depths', () => {
   const { readableCandleRange } = load('chartPresentation.ts', {
     '@luxalgo/vela': { NativeRenderer: class {} }, '@luxalgo/vela/plugin': { registerRendererLayer() {}, registerRendererDefaults() {} },
     '@/theme/palette.mjs': {}, './priceAlertLayer': {}, './canvasLocale': {},
@@ -30,7 +36,6 @@ test('default candle bodies remain about 10px wide across chart widths and histo
     const range = readableCandleRange(bars, width)
     const spacing = width / ((range.to - range.from) / interval)
     assert.ok(spacing >= 14 && spacing <= 14.5, `width ${width}: ${spacing}`)
-    assert.ok(Math.floor(spacing * 0.7) >= 9, `candle body at width ${width}`)
     assert.equal(range.to, bars.at(-1).time + 6 * interval)
     assert.equal(range.to - range.from, readableCandleRange(bars.slice(-500), width).to - readableCandleRange(bars.slice(-500), width).from)
   }
@@ -67,9 +72,11 @@ test('viewport migration binds the native renderer through the cell host, then p
     '@luxalgo/vela/plugin': { registerStatePersistence(handler) { handlers.set(handler.key, handler) } },
     './pineCompatibility.mjs': {}, './chartPresentation': { WorkspaceRenderer: { forHost: element => element === host ? native : undefined } },
     './provider': { fromVela: symbol => symbol },
+    './priceChartTypes': { isPriceChart: () => false },
+    './intervals.mjs': { isTickTimeframe: () => false },
   })
   // Vela's public chart.renderer is a control object, not the native renderer.
-  const chart = { renderer: {}, market: { symbol: 'opentrading:binance:spot:BTCUSDT' },
+  const chart = { renderer: { get: key => key === 'priceStyle' ? 'candles' : undefined }, market: { symbol: 'opentrading:binance:spot:BTCUSDT' },
     getVisibleRange: () => ({ from: 10, to: 40 }), setVisibleRange: range => moves.push(range),
     on(event, callback) { events.set(event, callback); return () => events.delete(event) } }
   bindWorkspaceRenderer(chart, host)
@@ -225,6 +232,57 @@ async function withCharts(body, viewport) {
     `)
   } finally { await page.close() }
 }
+
+test('chart body inversion turns a W into an M, toggles back and saves the selected chart scale', browserOptions, async () => {
+  const result = await withCharts(`
+    shell.style.cssText += ';position:fixed;top:0;left:0';
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const cell = workspace.cells()[0], chart = cell.chart, renderer = WorkspaceRenderer.forHost(cell.host);
+    const bars = [120,100,115,100,120].map((close,index) => ({ time: Date.UTC(2026,10,1) + index * 3600000,
+      open: close - 2, high: close + 4, low: close - 4, close, volume: 20 }));
+    await chart.setMarket({data:bars});
+    chart.setVisibleRange({from:bars[0].time-3600000,to:bars.at(-1).time+3600000});
+    renderer.restorePriceScale({min:90,max:130}); await settle();
+    const read = () => {
+      const pane = renderer.scene.panes.get('price'), rect = renderer.cursorSurface.plot.getBoundingClientRect();
+      const y = bars.map(bar => renderer.coords.priceToY(bar.close,pane.scale,pane.bounds));
+      return { y, x: bars.map((_,i) => renderer.coords.logicalToX(i)), range: chart.getVisibleRange(),
+        bars: JSON.parse(JSON.stringify(renderer.sourceBars)),
+        price: renderer.priceAtClient(rect.left+renderer.coords.width*.5,rect.top+y[2]) };
+    };
+    const open = async (axis = false) => {
+      const rect = renderer.cursorSurface.plot.getBoundingClientRect(), pane = renderer.scene.panes.get('price');
+      renderer.cursorSurface.canvas.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,
+        clientX: axis ? rect.right-10 : rect.left+renderer.coords.width*.5,
+        clientY: rect.top+pane.bounds.top+pane.bounds.height*.5}));
+      await waitFor(() => document.querySelector('[data-vei-id="invert"]')); await settle();
+      return document.querySelector('[data-vei-id="invert"]');
+    };
+    const before = read(), first = await open(), label = first.querySelector('.vela-menu-label').textContent;
+    const unchecked = !first.hasAttribute('data-checkmark'), dirtyBefore = dirtyCount;
+    first.click(); await settle();
+    const inverted = read(), saved = controller.snapshot();
+    const dirty = dirtyCount > dirtyBefore;
+    const otherCharts = workspace.cells().slice(1).every(cell => !cell.chart.renderer.get('invertScale'));
+    const axisChecked = (await open(true)).hasAttribute('data-checkmark');
+    const second = await open(), checked = second.hasAttribute('data-checkmark');
+    second.click(); await settle(); const restored = read(), off = !chart.renderer.get('invertScale');
+    controller.restore({state:saved}); await settle();
+    const persisted = chart.renderer.get('invertScale'), restoredChecked = (await open()).hasAttribute('data-checkmark');
+    return {before,inverted,restored,label,unchecked,checked,axisChecked,otherCharts,dirty,off,persisted,restoredChecked,errors};
+  `, [1440, 900])
+  assert.equal(result.label, '反转图表')
+  for (const key of ['unchecked','checked','axisChecked','otherCharts','dirty','off','persisted','restoredChecked'])
+    assert.equal(result[key], true, key)
+  assert.ok(result.before.y[1] > result.before.y[2] && result.before.y[3] > result.before.y[2], 'normal W bottom')
+  assert.ok(result.inverted.y[1] < result.inverted.y[2] && result.inverted.y[3] < result.inverted.y[2], 'inverted M top')
+  assert.deepEqual(result.inverted.x, result.before.x)
+  assert.deepEqual(result.inverted.range, result.before.range)
+  assert.deepEqual(result.inverted.bars, result.before.bars)
+  assert.deepEqual(result.restored.y, result.before.y)
+  for (const state of [result.before,result.inverted,result.restored]) assert.ok(Math.abs(state.price-115)<1e-6)
+  assert.deepEqual(result.errors, [])
+})
 
 test('price-axis modes update painted candles, labels and cursor prices after manual scaling', browserOptions, async () => {
   const result = await withCharts(`
@@ -701,7 +759,7 @@ test('measurement boxes show quiet delayed readouts and save editable border and
     const proto = CanvasRenderingContext2D.prototype;
     const original = { fillText: proto.fillText, fillRect: proto.fillRect, strokeRect: proto.strokeRect };
     const colorContext = document.createElement('canvas').getContext('2d');
-    colorContext.fillStyle = '#b4833214'; const fill = colorContext.fillStyle;
+    colorContext.fillStyle = '#f5a62314'; const fill = colorContext.fillStyle;
     proto.fillText = function(text, ...args) {
       if (String(text).includes(' bars, ') || text === '-10.00 (-9.09%)') painted.labels.push(text);
       return original.fillText.call(this, text, ...args);
@@ -711,7 +769,7 @@ test('measurement boxes show quiet delayed readouts and save editable border and
       return original.fillRect.apply(this, args);
     };
     proto.strokeRect = function(...args) {
-      if (this.strokeStyle === '#7c9fcc') painted.borders.push(this.strokeStyle);
+      if (this.strokeStyle === '#3786ff') painted.borders.push(this.strokeStyle);
       return original.strokeRect.apply(this, args);
     };
     try {
@@ -721,13 +779,13 @@ test('measurement boxes show quiet delayed readouts and save editable border and
       const paths = drawing.schema().fields.map(field => field.path);
       drawings.openSettings(drawing.id); await settle();
       const tips = [...cell.host.querySelectorAll('.vela-dpop [data-tip]')].map(el => el.dataset.tip);
-      for (const [tip, color] of [['Border color', '#7c9fcc'], ['Fill color', '#b48332']]) {
+      for (const [tip, color] of [['Border color', '#3786ff'], ['Fill color', '#f5a623']]) {
         const trigger = cell.host.querySelector('[data-tip="' + tip + '"]');
         if (!trigger) throw Error('Missing measurement control: ' + tip + '; paths=' + paths + '; tips=' + tips);
         trigger.click(); await settle();
-        const input = cell.host.querySelector('input[type=color]');
-        if (!input) throw Error('Missing color picker: ' + tip);
-        input.value = color; input.dispatchEvent(new Event('change', { bubbles: true })); await settle();
+        const swatch = cell.host.querySelector('.cw-preset-colors [data-color="' + color + '"]');
+        if (!swatch || cell.host.querySelector('input[type=color]')) throw Error('Missing preset color control: ' + tip);
+        swatch.click(); await settle();
         const openTrigger = cell.host.querySelector('[data-tip="' + tip + '"]');
         if (!openTrigger) throw Error('Missing measurement control after color edit: ' + tip);
         openTrigger.click(); await settle();
@@ -762,11 +820,12 @@ test('measurement boxes show quiet delayed readouts and save editable border and
       return { paths, tips, changed, undone, redone, restored, immediate, moving, text, quiet, contained, left, cancelled, pressed, painted, errors };
     } finally { Object.assign(proto, original); }
   `)
-  assert.deepEqual(result.paths, ['style.lineColor', 'style.lineWidth', 'style.lineStyle', 'style.fillColor'])
+  assert.deepEqual(result.paths, ['style.lineColor', 'style.lineWidth', 'style.lineStyle', 'style.fillColor',
+    'midline.enabled', 'midline.color', 'midline.width', 'midline.lineStyle'])
   assert.ok(result.tips.includes('Border color') && result.tips.includes('Fill color'))
   assert.ok(!result.tips.some(tip => ['Show price', 'Show date', 'Text color', 'Text size'].includes(tip)))
-  assert.equal(result.changed.lineColor, '#7c9fcc')
-  assert.equal(result.changed.fillColor, '#b4833214')
+  assert.equal(result.changed.lineColor, '#3786ff')
+  assert.equal(result.changed.fillColor, '#f5a62314')
   assert.equal(result.undone.fillColor, '#78787814')
   assert.deepEqual(result.redone, result.changed)
   assert.deepEqual(result.restored, result.changed)

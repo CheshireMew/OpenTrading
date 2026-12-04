@@ -103,8 +103,8 @@ function applySettings(){
 </script>
 
 <style scoped>
-.pattern-scrim{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:32px;background:#0005;backdrop-filter:blur(2px)}
-.cw-pattern-dialog{--pattern-grid:color-mix(in srgb,var(--ui-text) 5%,transparent);width:min(1040px,calc(100vw - 64px));height:min(840px,calc(100dvh - 64px));box-sizing:border-box;display:flex;flex-direction:column;position:relative;background:var(--ui-panel);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:14px;box-shadow:0 24px 90px #0006;outline:none;font:12px/1.5 Arial,"Microsoft YaHei",sans-serif;overflow:hidden}
+.pattern-scrim{position:fixed;inset:0;z-index:90;display:grid;place-items:start center;padding:32px;background:#0005;backdrop-filter:blur(2px)}
+.cw-pattern-dialog{--pattern-grid:color-mix(in srgb,var(--ui-text) 5%,transparent);width:min(1040px,calc(100vw - 64px));height:auto;max-height:min(840px,calc(100dvh - 64px));box-sizing:border-box;display:flex;flex-direction:column;position:relative;background:var(--ui-panel);color:var(--ui-text);border:1px solid var(--ui-border);border-radius:14px;box-shadow:0 24px 90px #0006;outline:none;font:12px/1.5 Arial,"Microsoft YaHei",sans-serif;overflow:hidden}
 .cw-pattern-dialog button,.pattern-pick-toast button{font:inherit;color:inherit;cursor:pointer;border:0;background:transparent}.cw-pattern-dialog button:disabled{opacity:.4;cursor:default}.cw-pattern-dialog button:focus-visible,.pattern-pick-toast button:focus-visible{outline:2px solid #29bdd2;outline-offset:2px}
 .pattern-header{min-height:59px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 20px;border-bottom:1px solid var(--ui-border);flex-shrink:0}
 .pattern-heading{display:flex;align-items:center;gap:16px;min-width:0}.pattern-heading>strong{font-size:15px;letter-spacing:.2px;white-space:nowrap}.pattern-heading>span{display:flex;align-items:center;gap:8px;color:var(--ui-muted);white-space:nowrap;font-size:11px}.pattern-heading i{height:10px;border-left:1px solid var(--ui-border)}

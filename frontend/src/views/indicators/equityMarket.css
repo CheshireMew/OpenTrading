@@ -39,7 +39,7 @@ html.dark .equities-page .eq-layout-picker button[aria-pressed=true] { color: va
 .equities-page .eq-filters--bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
 .equities-page .eq-filters--bar .eq-filter-trading { order: -1; }
 .equities-page .eq-filter-shared { margin-left: auto; }
-.equities-page .eq-filter-count{min-width:6ch;box-sizing:content-box;text-align:right;font-variant-numeric:tabular-nums}
+.equities-page .eq-filter-count{min-width:2ch;box-sizing:content-box;text-align:right;font-variant-numeric:tabular-nums}
 .equities-page .eq-segmented { display: flex; align-items: stretch; gap: 2px; padding: 3px !important; border: 1px solid var(--ui-border) !important; border-radius: 5px; background: var(--ui-elevated); }
 .equities-page .eq-segmented label { position: relative; padding: 4px 10px; border-radius: 3px; color: var(--ui-muted); white-space: nowrap; }
 .equities-page .eq-segmented input { position: absolute; width: 1px; height: 1px; opacity: 0; }
@@ -72,7 +72,6 @@ html.dark .equities-page .eq-layout-picker button[aria-pressed=true] { color: va
 .equities-page .eq-market { margin-left: 8px; color: var(--ui-muted); font-size: 10px; font-weight: 400; }
 .equities-page .eq-list-count { font-size: 12px; color: var(--ui-muted); }
 .equities-page .eq-row-chevron { width: 14px !important; height: 14px !important; color: var(--ui-muted); transition: transform 160ms ease-out; }
-.equities-page .eq-row-chevron.is-open { transform: rotate(180deg); }
 .equities-page .eq-selection { min-width: 0; background: var(--ui-panel); border: 1px solid var(--ui-border); border-radius: 8px; overflow: hidden; }
 .equities-page .eq-selection-header { display: flex; flex-wrap: wrap; align-items: center; gap: 13px; padding: 22px; border-bottom: 1px solid var(--ui-border); }
 .equities-page .eq-selected-identity { min-width: 0; flex: 1; }
@@ -140,7 +139,6 @@ html.dark .equities-page .eq-layout-picker button[aria-pressed=true] { color: va
 .equities-page .eq-source-details summary::-webkit-details-marker { display: none; }
 .equities-page .eq-source-details summary > svg { width: 16px; height: 16px; color: var(--ui-accent); }
 .equities-page .eq-source-count { margin-left: auto; }
-.equities-page .eq-source-details[open] .eq-source-chevron { transform: rotate(180deg); }
 .equities-page .eq-source-body { padding: 10px 0; color: var(--ui-muted); font-size: 12px; line-height: 1.8; }
 .equities-page .eq-source-body > p { max-width: 80ch; margin-bottom: 14px; }
 .equities-page .eq-source-body li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; border-bottom: 1px solid var(--ui-border); padding-block: 12px; }

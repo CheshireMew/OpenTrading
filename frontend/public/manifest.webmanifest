@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "OpenTrading",
+  "short_name": "OpenTrading",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101215",
+  "theme_color": "#101215",
+  "icons": [{"src": "/opentrading.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}

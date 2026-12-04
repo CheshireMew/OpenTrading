@@ -6,7 +6,7 @@ export function freshObservation(observedAt: unknown, now = Date.now(), maxAge =
 }
 
 export function freshAlertQuote(quote: { id?: string; updated_at?: number }, now = Date.now()) {
-  // Index quotes explicitly carry a delayed source label. A new delayed sample
+  // These feeds explicitly carry a delayed source label. A new delayed sample
   // is usable for an alert; a previous closed session is still not a new sample.
-  return freshObservation(quote.updated_at, now, quote.id?.startsWith('index:') ? 20 * 60_000 : 120_000)
+  return freshObservation(quote.updated_at, now, /^(?:index:|fx:|commodity:|yahoo:(?:stock|etf):)/.test(quote.id??'') ? 20 * 60_000 : 120_000)
 }

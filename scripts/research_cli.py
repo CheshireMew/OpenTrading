@@ -12,6 +12,7 @@ from typing import Any
 from app.contracts.data_health import DataRepairCommand
 from app.contracts.research import MarketScreenerRunCommand
 from app.runtime import build_app_runtime_services
+from app.services.market.symbol_catalog import resolve_market_asset
 
 
 SCHEMA_VERSION = 1
@@ -81,11 +82,14 @@ async def execute(args: argparse.Namespace) -> Any:
     try:
         # CLI commands own only the market lifecycle. Starting the full API
         # runtime would compete with the running server for workspace ownership.
-        needs_market = (args.resource == "asset" or args.resource == "screener" and not args.as_of
+        asset = resolve_market_asset(args.symbol) if args.resource == "asset" else None
+        needs_market = (args.resource == "asset" and asset is not None and asset["asset_class"] == "crypto"
+                        or args.resource == "screener" and not args.as_of
                         or args.resource == "health" and args.repair in {"refresh_binance_snapshot", "evaluate_research_alerts"})
         if needs_market:
             await api.market.binance_intel.start()
-            await api.market.binance_intel.snapshot_service.get_ready_snapshot()
+            # Each use case decides which sources it requires. An unrelated
+            # failed market must not block independent history or partial results.
         if args.resource == "health":
             if args.repair:
                 return await api.data_health.repair(

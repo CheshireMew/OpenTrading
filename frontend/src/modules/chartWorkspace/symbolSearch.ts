@@ -1,11 +1,11 @@
 import type { ChartSymbol } from './api'
 
 export const marketLabelKey = (market?: ChartSymbol['market']) => ({
-  spot: 'spot', usdm: 'perpetual', alpha: 'alpha', web3: 'web3', index: 'index', fx: 'fx', commodity: 'commodity',
+  spot: 'spot', usdm: 'perpetual', alpha: 'alpha', web3: 'web3', index: 'index', fx: 'fx', commodity: 'commodity', stock:'stock',etf:'etf',
 })[market ?? 'spot']
 
 export const marketSymbolType = (market: ChartSymbol['market']) => ({
-  spot: 'crypto', usdm: 'futures', alpha: 'crypto', web3: 'crypto', index: 'index', fx: 'forex', commodity: 'futures',
+  spot: 'crypto', usdm: 'futures', alpha: 'crypto', web3: 'crypto', index: 'index', fx: 'forex', commodity: 'futures', stock:'stock',etf:'fund',
 })[market]
 
 export function matchesChartSymbol(symbol: ChartSymbol, query: string): boolean {

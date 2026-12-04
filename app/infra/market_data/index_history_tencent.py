@@ -6,6 +6,7 @@ import httpx
 from app.domain.market.index_fetch import IndexFetchResult
 from app.domain.market.index_history_policy import live_index_rows, live_start_ms, utc_datetime, valid_index_row
 from config import settings
+from app.infra.executor import check_external_cancellation
 
 
 class TencentIndexHistoryProvider:
@@ -21,6 +22,7 @@ class TencentIndexHistoryProvider:
         with httpx.Client(timeout=settings.INDEX_HISTORY_REQUEST_TIMEOUT,
             headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}) as client:
             while cursor >= start_dt.date():
+                check_external_cancellation()
                 response = client.get("https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
                     params={"param": f"{code},day,{start_dt:%Y-%m-%d},{cursor:%Y-%m-%d},640,qfq"})
                 response.raise_for_status()

@@ -1,7 +1,7 @@
 <template>
   <div class="comparison-rows" @pointerdown.stop @keydown.stop>
     <div v-for="item in items" :key="item.id" class="comparison-row" :class="{ 'is-hidden': !item.visible, 'with-mode': editableMode }" :data-comparison-symbol="item.symbol" :data-status="item.status">
-      <input type="color" :value="item.color" :aria-label="cw('comparisonColor', { symbol: item.name })" @input="emit('edit', item.id, 'color', ($event.target as HTMLInputElement).value)" />
+      <PresetColorPicker class="comparison-color" :value="item.color" :label="cw('comparisonColor', { symbol: item.name })" @change="emit('edit', item.id, 'color', $event)" />
       <span class="comparison-name" :title="item.name + ' · ' + workspaceMarketLabel(item.symbol) + ' · ' + cw(comparisonModeLabel(item.mode))">{{ item.name }}</span>
       <span v-if="!item.visible" class="comparison-value">{{ cw('comparisonHidden') }}</span>
       <button v-else-if="item.status === 'error'" type="button" class="comparison-retry" :title="messageText(item.error)" :aria-label="cw('comparisonRetry', { symbol: item.name })" @click="emit('edit', item.id, 'retry')">{{ cw('retryRequest') }}</button>
@@ -23,6 +23,7 @@ import { EyeIcon, EyeSlashIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import type { ComparisonRow } from '@/modules/chartWorkspace/workspaceComparisons'
 import { cw, formatDate, formatNumber, messageText, workspaceMarketLabel } from '@/modules/chartWorkspace/locale'
 import { COMPARISON_MODES, comparisonModeLabel } from '@/modules/chartWorkspace/comparisonSeries'
+import PresetColorPicker from './PresetColorPicker.vue'
 defineProps<{ items: ComparisonRow[]; editableMode?: boolean }>()
 const emit = defineEmits<{ edit: [id: string, action: 'toggle' | 'remove' | 'color' | 'mode' | 'retry', value?: string] }>()
 function valueHint(item: ComparisonRow) {
@@ -38,9 +39,8 @@ function valueHint(item: ComparisonRow) {
 .comparison-row:hover { background: var(--vela-hover, var(--cw-hover, var(--ui-hover))); }
 .comparison-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .comparison-row.is-hidden .comparison-name { opacity: .55; }
-.comparison-row input[type=color] { width: 14px; height: 14px; min-height: 0; padding: 0; border: 0; border-radius: 2px; background: transparent; cursor: pointer; }
-.comparison-row input::-webkit-color-swatch-wrapper { padding: 0; }
-.comparison-row input::-webkit-color-swatch { border: 0; border-radius: 2px; }
+.comparison-color { width: 14px; height: 14px; }
+.comparison-color :deep(.cw-color-trigger) { width: 14px; height: 14px; min-height: 14px; padding: 0; border: 0; border-radius: 2px; background: transparent; }
 .comparison-value { color: var(--vela-fg-muted, var(--cw-muted, var(--ui-muted))); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .comparison-row select { width: 100%; min-width: 0; min-height: 26px; border: 1px solid var(--cw-border); border-radius: 3px; background: var(--cw-panel); color: inherit; font: inherit; }
 .comparison-row button { display: inline-flex; align-items: center; justify-content: center; height: 24px; min-height: 24px; padding: 3px; border: 0; border-radius: 3px; background: transparent; color: inherit; cursor: pointer; }

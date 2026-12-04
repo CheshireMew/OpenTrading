@@ -15,7 +15,7 @@
   .editor-section { @apply space-y-3 border p-3; background: var(--ui-panel); border-color: var(--ui-border); border-radius: 8px; }
   .editor-card { @apply border p-3; background: var(--ui-toolbar); border-color: var(--ui-border); border-radius: 6px; }
   .app-page { @apply min-h-full; background: var(--ui-canvas); color: var(--ui-text); }
-  .app-page-inner, .app-page-inner-wide { @apply w-full space-y-6; padding: 28px 32px 40px; max-width: 1760px; margin-inline: auto; }
+  .app-page-inner, .app-page-inner-wide { @apply w-full; display: flex; flex-direction: column; gap: 24px; padding: 28px 32px 40px; max-width: 1760px; margin-inline: auto; }
   .app-page-header { @apply border-b pb-5; border-color: var(--ui-border); }
   .app-hero-panel { @apply border p-6; background: var(--ui-panel); border-color: var(--ui-border); border-radius: 8px; }
   .app-panel { @apply border; background: var(--ui-panel); border-color: var(--ui-border); border-radius: 8px; }
@@ -51,7 +51,7 @@
 .app-tabs > button:hover { color: var(--ui-title); }
 .app-tabs > button.is-active { color: var(--ui-accent); background: var(--ui-elevated); font-weight: 600; }
 .app-tabs > button:focus-visible { outline-offset: -3px; }
-.app-tab-count { min-width:6ch; box-sizing:content-box; text-align:center; padding: 2px 6px; border-radius: 4px; background: var(--ui-elevated); color: var(--ui-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.app-tab-count { min-width:2ch; box-sizing:content-box; text-align:center; padding: 2px 6px; border-radius: 4px; background: var(--ui-elevated); color: var(--ui-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .app-empty-state { display: flex; min-height: 220px; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 40px 24px; text-align: center; }
 .app-empty-state .app-subtitle { max-width: 36rem; }
 .app-empty-icon { width: 32px; height: 32px; margin-bottom: 4px; color: var(--ui-faint); }
@@ -109,6 +109,42 @@ button, input, select, textarea { font: inherit; }
 button, select, summary { -webkit-tap-highlight-color: transparent; }
 button:not(:disabled), summary { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
+/* Menus have purpose-specific icons; expandable content uses a quiet plus/minus. */
+summary { list-style: none; }
+summary::marker { content: ''; }
+summary::-webkit-details-marker { display: none; }
+details:not(.workspace-popover):not(.cw-drawing-template) > summary { display: flex; align-items: center; gap: 9px; }
+details:not(.workspace-popover):not(.cw-drawing-template) > summary::after {
+  content: ''; flex: 0 0 14px; width: 14px; height: 14px; margin-inline-start: auto; margin-inline-end: 2px;
+  color: var(--ui-muted); background: linear-gradient(currentColor,currentColor) center / 10px 1px no-repeat, linear-gradient(currentColor,currentColor) center / 1px 10px no-repeat;
+}
+details:not(.workspace-popover):not(.cw-drawing-template)[open] > summary::after { background-size: 10px 1px, 0 0; }
+/* Keep native selection and keyboard behavior, with the same fine-line affordance. */
+select:not([multiple]):not([size]), select[size='1'] {
+  appearance: none !important; padding-inline-end: 26px !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%23858a94' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E") !important;
+  background-position: right 7px center !important; background-size: 14px 14px !important; background-repeat: no-repeat !important;
+}
+/* Size the open list from its options, independently of the closed field's
+   arrow padding and form-column width. Native select behavior is retained. */
+@supports (appearance: base-select) {
+  select:not([multiple]):not([size]), select[size='1'] { appearance: base-select !important; column-gap: 0; }
+  select:not([multiple]):not([size])::picker-icon, select[size='1']::picker-icon { display: none; }
+  select:not([multiple]):not([size])::picker(select), select[size='1']::picker(select) {
+    appearance: base-select; inline-size: max-content; min-inline-size: 0; max-inline-size: calc(100vw - 16px);
+    max-block-size: min(420px,60dvh); padding: 4px; margin-block: 4px; border: 1px solid var(--vela-border,var(--ui-border)); border-radius: 5px;
+    background: var(--vela-surface-elev,var(--cw-panel,var(--ui-panel))); color: var(--vela-fg,var(--cw-text,var(--ui-text)));
+    font: inherit; box-shadow: 0 6px 24px #0003; scrollbar-width: thin;
+  }
+  select:not([multiple]):not([size]) > option, select[size='1'] > option {
+    display: flex; gap: 0; padding: 5px 8px; min-block-size: 28px; border: 0; white-space: nowrap; line-height: 1.4;
+    background: transparent; color: inherit;
+  }
+  select:not([multiple]):not([size]) > option::checkmark, select[size='1'] > option::checkmark { display: none; }
+  select:not([multiple]):not([size]) > option:is(:checked,:hover), select[size='1'] > option:is(:checked,:hover) {
+    background: var(--vela-hover,var(--cw-hover,var(--ui-hover))); color: var(--vela-fg-bright,var(--cw-text,var(--ui-text)));
+  }
+}
 /* UI icons use a light stroke. Keep 16px Vela glyphs at their native 1.2;
    the 24px icon sets share 1.25, including menus rendered outside the shell. */
 svg[stroke="currentColor"][viewBox="0 0 24 24"]:not(.symbol-avatar svg) { stroke-width: 1.25; }
@@ -256,12 +292,12 @@ html { scrollbar-color: var(--ui-borderStrong) transparent; scrollbar-width: thi
   html.dark .app-responsive-table tr.app-table-row td::before { color: var(--ui-muted); }
 }
 
-.workspace-dialog-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: #0008; }
-.workspace-dialog { border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-panel); color: var(--ui-text); box-shadow: 0 16px 48px #0004; }
+.workspace-dialog-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; padding: 16px; overflow: auto; background: #0008; }
+.workspace-dialog { min-height: 0; max-width: calc(100vw - 32px); max-height: calc(100dvh - 32px); overflow: auto; overflow-wrap: anywhere; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--ui-panel); color: var(--ui-text); box-shadow: 0 16px 48px #0004; }
 
-/* Drawing tool and flyout controls have separate, non-overlapping hit areas. */
+/* Keep the tool and flyout controls adjacent, with separate hit areas. */
 .cw-chart .vela-dtb{--cw-tool-hit:32px;--cw-tool-arrow:10px;--cw-tool-row:40px;--cw-tool-pad:2px;border-right:0!important;box-shadow:inset -1px 0 0 var(--ui-border);overflow-y:auto;overscroll-behavior:contain}
-.cw-chart .vela-dtb-cell{height:var(--cw-tool-row)!important;flex-shrink:0;justify-content:space-between!important;padding:0 0 0 var(--cw-tool-pad)}
+.cw-chart .vela-dtb-cell{height:var(--cw-tool-row)!important;flex-shrink:0;justify-content:flex-start!important;gap:0;padding:0 0 0 var(--cw-tool-pad)}
 /* Vela's unclassed dividers align with the icon column, excluding the flyout arrow. */
 .cw-chart .vela-dtb>div:not([class]){align-self:flex-start;margin-left:calc(var(--cw-tool-pad) + (var(--cw-tool-hit) - 24px)/2)!important;margin-right:0!important}
 .cw-chart .vela-dtb-icon{width:var(--cw-tool-hit)!important;height:var(--cw-tool-row)!important;flex:0 0 var(--cw-tool-hit);opacity:1!important}
@@ -269,7 +305,9 @@ html { scrollbar-color: var(--ui-borderStrong) transparent; scrollbar-width: thi
 .cw-chart .vela-dtb-cell:is(:hover,:focus-within,.vela-open) .vela-dtb-arrow{opacity:1!important}
 .cw-chart .vela-dtb-btn{display:grid;grid-template-columns:var(--cw-tool-hit) 1fr;justify-items:center;padding:0 0 0 var(--cw-tool-pad);height:var(--cw-tool-row)!important;min-height:var(--cw-tool-row)!important;flex-shrink:0;opacity:1!important}
 .cw-chart .vela-dtb-hit{width:var(--cw-tool-hit);height:var(--cw-tool-hit);border-radius:6px}
-.cw-chart .vela-dtb-arrow .vela-dtb-hit{width:var(--cw-tool-arrow);height:var(--cw-tool-hit);border-radius:3px}
+.cw-chart .cw-drawing-utility .vela-dtb-hit{width:var(--cw-tool-hit);height:var(--cw-tool-hit)}
+.cw-chart .vela-dtb-cell:has(>.vela-dtb-arrow)>.vela-dtb-icon .vela-dtb-hit{border-top-right-radius:0;border-bottom-right-radius:0}
+.cw-chart .vela-dtb-arrow .vela-dtb-hit{width:var(--cw-tool-arrow);height:var(--cw-tool-hit);border-radius:0 3px 3px 0}
 .cw-chart .vela-dtb-icon .vela-dtb-hit>span,.cw-chart .vela-dtb-btn:not(.vela-dtb-collapse) .vela-dtb-hit>span{width:24px!important;height:24px!important}
 .cw-chart .vela-dtb-arrow .vela-dtb-hit>span{width:9px!important;height:9px!important}
 .cw-chart .vela-dtb[data-collapsed='1'] .vela-dtb-collapse{display:flex;justify-content:center;padding:0;min-width:0!important}

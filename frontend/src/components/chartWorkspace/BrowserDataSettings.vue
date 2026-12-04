@@ -12,6 +12,7 @@
       <AppFeedback :message="error" />
     </div>
   </section>
+  <PersonalSyncSettings />
 </template>
 
 <script setup lang="ts">
@@ -19,6 +20,7 @@ import AppFeedback from '@/components/AppFeedback.vue'
 import { ref } from 'vue'
 import { cw } from '@/modules/chartWorkspace/locale'
 import { exportBrowserData, importBrowserData } from '@/modules/chartWorkspace/browserDataBackup'
+import PersonalSyncSettings from './PersonalSyncSettings.vue'
 
 const input = ref<HTMLInputElement>(), busy = ref(false), imported = ref(false), status = ref(''), error = ref('')
 const reload = () => window.location.reload()

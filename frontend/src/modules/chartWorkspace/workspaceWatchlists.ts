@@ -2,6 +2,7 @@ import { computed, ref, watch, type Ref } from 'vue'
 import { chartApi, type ChartQuote, type WorkspaceDocument } from './api'
 import { deleteDraft, readDraft, writeDraft } from './drafts'
 import { cw } from './locale'
+import { watchlistSettings, WATCH_FLAGS, type WatchSort, type WatchColumn } from './watchlistModel'
 
 const createWatchlistState = () => ({
   watchlists: ref<WorkspaceDocument[]>([]),
@@ -29,13 +30,17 @@ export function createWorkspaceWatchlists(deps: {
   const watchSymbols = computed(() => (watchlist.value?.data.symbols as string[] | undefined) ?? [])
   let disposed = false, paused = false, quoteEpoch = 0
   let timer: ReturnType<typeof setTimeout> | undefined
+  let quoteRequest: AbortController | undefined
   async function refreshQuotes() {
     clearTimeout(timer)
+    quoteRequest?.abort()
     if (disposed || paused) return
+    const request = new AbortController()
+    quoteRequest = request
     const epoch = ++quoteEpoch, keys = [...new Set([...watchSymbols.value, deps.activeSymbolId.value])]
     try {
       for (let i = 0; i < keys.length; i += 100) {
-        const data = await chartApi.quotes(keys.slice(i, i + 100))
+        const data = await chartApi.quotes(keys.slice(i, i + 100), request.signal)
         if (disposed || paused || epoch !== quoteEpoch) return
         for (const quote of data) {
           const current = quotes.value[quote.id]
@@ -46,8 +51,11 @@ export function createWorkspaceWatchlists(deps: {
           if (!current || !(current.updated_at > quote.updated_at)) quotes.value[quote.id] = quote
         }
       }
-    } catch (error) { if (!disposed && !paused && epoch === quoteEpoch) deps.onError(error) }
-    finally { if (!disposed && !paused && epoch === quoteEpoch) timer = setTimeout(refreshQuotes, 5000) }
+    } catch (error) { if (!request.signal.aborted && !disposed && !paused && epoch === quoteEpoch) deps.onError(error) }
+    finally {
+      if (quoteRequest === request) quoteRequest = undefined
+      if (!disposed && !paused && epoch === quoteEpoch) timer = setTimeout(refreshQuotes, 5000)
+    }
   }
   function receiveQuote(id: string, quote: { price: number; observedAt: number }) {
     if (disposed || paused || !Number.isFinite(quote.price) || !Number.isFinite(quote.observedAt)) return
@@ -58,10 +66,12 @@ export function createWorkspaceWatchlists(deps: {
     quotes.value[id] = { ...current, id, price: quote.price, updated_at: quote.observedAt, error: null,
       ...(basis !== undefined && basis > 0 ? { change: quote.price - basis, change_pct: (quote.price / basis - 1) * 100 } : {}) }
   }
-  async function persistWatch(items: string[]) {
+  async function persistWatch(items: string[], patch: Record<string, unknown> = {}) {
     const list = watchlist.value
     if (!list || disposed || managing.value) return
-    list.data = { ...list.data, symbols: [...items] }
+    list.data = { ...list.data, ...patch, symbols: [...new Set(items)] }
+    for (const field of ['symbolGroups','flags']) if (list.data[field])
+      list.data[field] = Object.fromEntries(Object.entries(list.data[field] as Record<string,string>).filter(([id]) => items.includes(id)))
     pendingWatch.value = [...new Set([...pendingWatch.value, list.id])]
     const data = { ...list.data }
     const operation = state.saveQueue.then(async () => {
@@ -79,12 +89,64 @@ export function createWorkspaceWatchlists(deps: {
     await operation
   }
   const removeWatch = (id: string) => void persistWatch(watchSymbols.value.filter(key => key !== id))
-  function moveWatch(index: number) {
+  function moveWatch(index: number, groupId?: string) {
     if (dragIndex.value < 0) return
     const list = [...watchSymbols.value], item = list.splice(dragIndex.value, 1)[0]
     if (item) list.splice(index, 0, item)
     dragIndex.value = -1
-    void persistWatch(list)
+    const settings = watchlistSettings(watchlist.value?.data)
+    const symbolGroups = { ...settings.symbolGroups }
+    if (item && groupId !== undefined) { if (groupId) symbolGroups[item] = groupId; else delete symbolGroups[item] }
+    void persistWatch(list, { sort: null, ...(groupId !== undefined ? {symbolGroups} : {}) })
+  }
+  const settings = computed(() => watchlistSettings(watchlist.value?.data))
+  const patchWatch = (patch: Record<string, unknown>) => persistWatch(watchSymbols.value, patch)
+  const setSort = (sort: WatchSort) => patchWatch({ sort })
+  const setColumns = (columns: WatchColumn[]) => patchWatch({ columns })
+  async function addGroup() {
+    const list = watchlist.value
+    if (!list) return
+    const name = await deps.requestName(cw('watchGroupName'), '')
+    if (name?.trim() && watchlist.value === list) await patchWatch({ groups: [...settings.value.groups, { id: crypto.randomUUID(), name: name.trim() }] })
+  }
+  async function renameGroup(id: string) {
+    const list = watchlist.value, group = settings.value.groups.find(item => item.id === id)
+    if (!list || !group) return
+    const name = await deps.requestName(cw('watchGroupName'), group.name)
+    if (name?.trim() && watchlist.value === list) await patchWatch({ groups: settings.value.groups.map(item => item.id === id ? { ...item, name: name.trim() } : item) })
+  }
+  async function removeGroup(id: string) {
+    const current = settings.value
+    await patchWatch({ groups: current.groups.filter(item => item.id !== id), symbolGroups: Object.fromEntries(Object.entries(current.symbolGroups).filter(([, value]) => value !== id)) })
+  }
+  async function assignGroup(symbol: string, groupId: string) {
+    if (!watchSymbols.value.includes(symbol) || groupId && !settings.value.groups.some(group => group.id === groupId)) return
+    const symbolGroups = { ...settings.value.symbolGroups }
+    if (groupId) symbolGroups[symbol] = groupId; else delete symbolGroups[symbol]
+    await patchWatch({ symbolGroups })
+  }
+  async function cycleFlag(symbol: string) {
+    const flags = { ...settings.value.flags }, next = WATCH_FLAGS[(WATCH_FLAGS.indexOf(flags[symbol] ?? '') + 1) % WATCH_FLAGS.length]!
+    if (next) flags[symbol] = next; else delete flags[symbol]
+    await patchWatch({ flags })
+  }
+  async function createList(name: string, data: Record<string, unknown>) {
+    if (disposed) return
+    const snapshot = JSON.parse(JSON.stringify(data))
+    const operation = state.saveQueue.then(async () => {
+      if (disposed) return
+      const list = await chartApi.save('watchlists', crypto.randomUUID(), { name, data: snapshot, expected_version: 0 })
+      watchlists.value.push(list)
+      if (!disposed) watchlistId.value = list.id
+    })
+    state.saveQueue = operation.catch(deps.onError)
+    await operation
+  }
+  async function copyWatchlist() {
+    const list = watchlist.value
+    if (!list) return
+    const data = JSON.parse(JSON.stringify(list.data)), name = await deps.requestName(cw('watchlistName'), list.name + ' ' + cw('watchCopySuffix'))
+    if (name?.trim()) await createList(name.trim(), data)
   }
   async function newWatchlist() {
     const name = await deps.requestName(cw('watchlistName'), cw('newWatchlist'))
@@ -158,10 +220,11 @@ export function createWorkspaceWatchlists(deps: {
     if (watchlists.value.some(list => list.id === id)) selectedId.value = id
   }
   const stopWatch = watch(watchlistId, () => void refreshQuotes())
-  function pause() { paused = true; quoteEpoch++; clearTimeout(timer) }
+  function pause() { paused = true; quoteEpoch++; clearTimeout(timer); quoteRequest?.abort() }
   function resume() { if (!disposed && paused) { paused = false; void refreshQuotes() } }
-  function dispose() { disposed = true; quoteEpoch++; clearTimeout(timer); stopWatch() }
+  function dispose() { disposed = true; quoteEpoch++; clearTimeout(timer); quoteRequest?.abort(); stopWatch() }
   return { watchlists, watchlistId, watchlist, watchSymbols, pendingWatch, quotes, dragIndex, managing, deleteWatchlist,
+    settings, setSort, setColumns, addGroup, renameGroup, removeGroup, assignGroup, cycleFlag, createList, copyWatchlist,
     persistWatch, removeWatch, moveWatch, newWatchlist, renameWatchlist, refreshQuotes, receiveQuote, initialize, loadWatchlists, restoreSelection, pause, resume, dispose }
 }
 

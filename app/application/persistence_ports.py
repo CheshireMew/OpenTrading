@@ -19,7 +19,9 @@ class KlineStorePort(Protocol):
     def get_after(self, symbol: str, timeframe: str, start_ts: int, limit: int) -> list[list[float]]: ...
     def get_range(self, symbol: str, timeframe: str, start_ts: int, end_ts: int) -> list[list[float]]: ...
     def get_latest(self, symbol: str, timeframe: str, limit: int) -> list[list[float]]: ...
-    def save(self, symbol: str, timeframe: str, rows: list[list[float]]) -> None: ...
+    def save(
+        self, symbol: str, timeframe: str, rows: list[list[float]], *, close_times: dict[int, int] | None = None
+    ) -> None: ...
 
 
 class IndicatorRepositoryPort(Protocol):
@@ -57,7 +59,12 @@ class ResearchWorkbenchReadPort(Protocol):
     def list_notes(self, symbol: str, *, offset: int, limit: int) -> tuple[list[dict[str, Any]], int]: ...
 
     def list_events(
-        self, *, kind: str | None, unacknowledged_only: bool, since: datetime | None, limit: int,
+        self,
+        *,
+        kind: str | None,
+        unacknowledged_only: bool,
+        since: datetime | None,
+        limit: int,
         before: tuple[datetime, datetime, str] | None = None,
     ) -> tuple[list[dict[str, Any]], int]: ...
 
@@ -97,11 +104,22 @@ class ResearchAlertWritePort(Protocol):
 
 
 class ResearchAlertEvaluationPort(Protocol):
+    def list_chart_delivery_events(
+        self, after: datetime, after_id: str = "", limit: int = 100
+    ) -> list[dict[str, Any]]: ...
     def list_enabled_alerts(self) -> list[dict[str, Any]]: ...
 
     def record_alert_evaluation(
         self, alert_id: str, *, value: float, evaluated_at: datetime, expected_version: int
     ) -> dict[str, Any] | None: ...
+
+    def record_technical_evaluation(
+        self, alert_id: str, *, symbol: str, result: Any, expected_version: int
+    ) -> dict[str, Any] | None: ...
+
+    def record_technical_error(
+        self, alert_id: str, *, message: str, expected_version: int, symbol: str = ""
+    ) -> None: ...
 
 
 class ResearchRepositoryPort(

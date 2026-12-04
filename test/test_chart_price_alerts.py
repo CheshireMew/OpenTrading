@@ -105,7 +105,7 @@ def test_chart_alert_rechecks_an_edited_or_paused_rule(installed_database_runtim
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("chart_symbol", ["binance:usdm:BTCUSDT", "index:index:SPX"])
+@pytest.mark.parametrize("chart_symbol", ["binance:usdm:BTCUSDT", "index:index:SPX", "fx:otc:EUR/USD", "commodity:comex:GC1.COMEX"])
 async def test_chart_alert_subscription_ignores_history_and_closes_cleanly(chart_symbol):
     class Market:
         queue = None

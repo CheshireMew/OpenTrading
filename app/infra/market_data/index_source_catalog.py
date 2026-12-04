@@ -17,6 +17,7 @@ class IndexSourceBinding:
 
 
 INDEX_SOURCE_CATALOG: dict[str, IndexSourceBinding] = {
+    "DE_DAX": IndexSourceBinding(yfinance_symbol="^GDAXI"),
     "US_SP500": IndexSourceBinding(
         pricing_provider="sina_us_etf",
         eastmoney_secid="100.SPX",

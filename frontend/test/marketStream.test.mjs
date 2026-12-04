@@ -3,13 +3,15 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
+import * as tickData from '../src/modules/chartWorkspace/tickData.mjs'
 
 const sharedModules = new Map()
 function load(name, modules = {}) {
   if (name === 'marketObservation' && sharedModules.has(name)) return sharedModules.get(name)
   const code = ts.transpileModule(readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => ['./marketSeriesCache', './marketObservation', './quoteFreshness'].includes(id) ? load(id.slice(2)) : modules[id], exports)
+  new Function('require', 'exports', code)(id => id==='./intervals.mjs'?intervals:id==='./tickData.mjs'?tickData:['./tickSeries','./paperMargin','./marketSeriesCache', './marketObservation', './quoteFreshness', './paperCapital', './executionCosts', './fundingHistory'].includes(id) ? load(id.slice(2), modules) : modules[id], exports)
   if (name === 'marketObservation') sharedModules.set(name, exports)
   return exports
 }
@@ -71,6 +73,17 @@ test('a warm symbol switch reuses the connection while releasing its previous su
   second(); t.mock.timers.tick(250)
   assert.equal(wires[0].readyState, 3)
   assert.equal(stream.inspect().channels, 0)
+})
+
+test('a missing tick-channel envelope repairs before the next bar and rejects older duplicates',t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const wires=sockets(t),stream=createMarketStream(),events=[]
+  const release=stream.subscribe('binance:spot:BTCUSDT','10T',{bar:message=>events.push(message.bar.time),status(){},reset:()=>events.push('repair')})
+  wires[0].open();const channel=wires[0].sent[0]
+  wires[0].emit({...channel,type:'bar',sequence:1,bar:bar(1)})
+  wires[0].emit({...channel,type:'bar',sequence:3,bar:bar(3)})
+  wires[0].emit({...channel,type:'bar',sequence:2,bar:bar(2)})
+  assert.deepEqual(events,[1,'repair',3]);release();t.mock.timers.tick(250)
 })
 
 test('reconnect resubscribes once, rejects old generations and releases its retry after the last consumer', t => {

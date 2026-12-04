@@ -1,5 +1,6 @@
 import type { OHLCV } from '@luxalgo/vela'
 import { BASE } from './api'
+import {isTickTimeframe} from './intervals.mjs'
 
 export type MarketBarMessage = { type: 'bar'; symbol: string; timeframe: string; bar: OHLCV; live?: boolean; observed_at?: number }
 export type MarketStatusMessage = { type: 'status'; symbol: string; timeframe: string; status: string; error?: string }
@@ -54,6 +55,7 @@ export function createMarketStream() {
       if (!channel || envelope.generation !== channel.generation) return
       if (envelope.sequence != null) {
         if (!Number.isFinite(envelope.sequence) || envelope.sequence <= channel.sequence) return
+        if(isTickTimeframe(channel.timeframe)&&channel.sequence>0&&envelope.sequence>channel.sequence+1)notify(channel,listener=>listener.reset())
         channel.sequence = envelope.sequence
       }
       if (message.type === 'bar' && message.bar && ['time', 'open', 'high', 'low', 'close', 'volume'].every(key =>

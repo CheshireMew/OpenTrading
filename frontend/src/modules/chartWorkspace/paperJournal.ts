@@ -13,12 +13,15 @@ export function createPaperJournal() {
   const records = shallowRef<PaperRecord[]>([]), error = ref(''), saving = ref(false), available = ref(false)
   const pending = new Map<string, PaperRecord>(), revisions = new Map<string, number>()
   const replayLeases = new Map<string, () => void>(), endingReplays = new Set<string>()
+  const replayLeaseTasks=new Map<string,Promise<unknown>>()
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
   const leaseName = (sessionId: string) => 'opentrading-paper-replay:' + sessionId
   function holdReplay(sessionId: string) {
     if (!locks || replayLeases.has(sessionId)) return
     const held = new Promise<void>(resolve => replayLeases.set(sessionId, resolve))
-    void locks.request(leaseName(sessionId), () => held).catch(report)
+    const task=locks.request(leaseName(sessionId), () => held).catch(report)
+    replayLeaseTasks.set(sessionId,task)
+    void task.finally(()=>{if(replayLeaseTasks.get(sessionId)===task)replayLeaseTasks.delete(sessionId)})
   }
   let writing: Promise<void> | undefined
   const report = (cause: unknown) => { error.value = browserStorageError(cause).message }
@@ -33,16 +36,21 @@ export function createPaperJournal() {
     if (writing) return writing
     saving.value = true
     const operation = (async () => {
-      while (pending.size) {
-        const record = pending.values().next().value!
-        const saved = await paperStore.save(record, revisions.get(record.id) ?? 0)
-        revisions.set(record.id, saved.revision)
-        if (pending.get(record.id) === record) pending.delete(record.id)
-        const current = records.value.find(row => row.id === record.id)
-        if (current) publish({ ...current, note: saved.note, noteUpdatedAt: saved.noteUpdatedAt })
+      while (pending.size||endingReplays.size) {
+        while(pending.size){
+          const record = pending.values().next().value!
+          const saved = await paperStore.save(record, revisions.get(record.id) ?? 0)
+          revisions.set(record.id, saved.revision)
+          if (pending.get(record.id) === record) pending.delete(record.id)
+          const current = records.value.find(row => row.id === record.id)
+          if (current) publish({ ...current, note: saved.note, noteUpdatedAt: saved.noteUpdatedAt })
+        }
+        const ending=[...endingReplays];endingReplays.clear()
+        for (const id of ending) { replayLeases.get(id)?.(); replayLeases.delete(id) }
+        // A resolved callback can still appear in navigator.locks.query until
+        // its request settles. Exit/restore must observe the actual release.
+        await Promise.all(ending.map(id=>replayLeaseTasks.get(id)))
       }
-      for (const id of endingReplays) { replayLeases.get(id)?.(); replayLeases.delete(id) }
-      endingReplays.clear()
       error.value = ''
     })()
     writing = operation
@@ -84,7 +92,7 @@ export function createPaperJournal() {
     } catch (cause) { report(cause) }
   }
   const ready = load()
-  function track(account: Pick<ReplayAccount, 'onChange' | 'trades' | 'position' | 'pending' | 'order' | 'price'>, context: () => PaperContext | undefined, restored?: PaperRecord) {
+  function track(account: Pick<ReplayAccount, 'onChange' | 'trades' | 'entries' | 'position' | 'pending' | 'pendingOrders' | 'order' | 'price' | 'initialBalance' | 'funding' | 'pointValue'>, context: () => PaperContext | undefined, restored?: PaperRecord, resumeAt?:number) {
     let current = restored ? paperCopy(restored) : undefined
     let firstFill = account.trades.length - (restored?.fills.length ?? 0)
     const listener = (change: AccountChange) => {
@@ -92,7 +100,25 @@ export function createPaperJournal() {
       const info = context()
       if (!info) return
       const recordedAt = Date.now()
-      if (change.type === 'placed' && change.order) {
+      if (change.type === 'funding' && change.funding) {
+        // Settlements may arrive after this book closed and another one opened.
+        const payment = change.funding
+        const saved = records.value.find(row => row.sessionId === info.sessionId && row.entries?.some(entry => entry.bookId === payment.bookId))
+        if (!saved || saved.funding?.some(row => row.id === payment.id)) return
+        const updated = paperCopy(saved)
+        updated.funding = [...(updated.funding ?? []), payment]; updated.revision++; updated.updatedAt = recordedAt
+        updated.events.push({ type: 'funding', time: change.time, recordedAt, fills: [], funding: payment })
+        if (current?.id === updated.id) current = updated
+        enqueue(updated); return
+      }
+      if (change.type === 'rejected' && change.order && (!current || !['open', 'pending'].includes(current.state))) {
+        enqueue({ ...paperCopy(info), id: crypto.randomUUID(), revision: 1, createdAt: recordedAt, updatedAt: recordedAt,
+          state: 'rejected', placed: paperCopy(change.order), pendingOrders: [], entries: [], fills: [],
+          events: [{ type: 'rejected', time: change.time, recordedAt, order: paperCopy(change.order), fills: [], reason: change.reason }],
+          initialBalance: account.initialBalance,pointValue:account.pointValue, lastPrice: account.price, note: '', noteUpdatedAt: 0 })
+        return
+      }
+      if (change.type === 'placed' && change.order && (!current || !['open', 'pending'].includes(current.state))) {
         if (info.mode === 'replay') holdReplay(info.sessionId)
         firstFill = account.trades.length
         current = { ...paperCopy(info), id: crypto.randomUUID(), revision: 0, createdAt: recordedAt, updatedAt: recordedAt,
@@ -102,14 +128,26 @@ export function createPaperJournal() {
       const fills = paperCopy(account.trades.slice(firstFill)), added = fills.slice(current.fills.length)
       current.revision++; current.updatedAt = recordedAt; current.lastPrice = account.price
       current.pending = account.pending ? paperCopy(account.pending) : undefined
+      current.pendingOrders = paperCopy(account.pendingOrders)
+      current.entries = paperCopy(account.entries)
+      current.funding = paperCopy(account.funding.filter(payment => account.entries.some(entry => entry.bookId === payment.bookId)))
+      current.initialBalance = account.initialBalance
+      current.pointValue=account.pointValue
       current.position = account.position ? paperCopy(account.position) : undefined
-      current.state = account.position ? 'open' : account.pending ? 'pending' : change.type === 'cancelled' ? 'cancelled' : 'closed'
+      current.state = account.position ? 'open' : account.pending ? 'pending' : account.entries.length ? 'closed' : change.type==='rejected'?'rejected':'cancelled'
       current.fills = fills
       current.events.push({ type: change.type, time: change.time, recordedAt,
-        order: account.order ? paperCopy(account.order) : undefined, fills: added })
+        order: change.order ? paperCopy(change.order) : account.order ? paperCopy(account.order) : undefined, fills: added, reason: change.reason })
       enqueue(current)
     }
     account.onChange = listener
+    if(restored&&context()?.mode==='replay'){
+      holdReplay(restored.sessionId)
+      current!.state=account.position?'open':account.pending?'pending':current!.state
+      current!.revision++;current!.updatedAt=Date.now()
+      current!.events.push({type:'resumed',time:resumeAt??current!.events[current!.events.length-1]!.time,recordedAt:Date.now(),fills:[]})
+      enqueue(current!)
+    }
     return { finish(time?: number) {
       if (current) {
         current.lastPrice = account.price
@@ -118,6 +156,7 @@ export function createPaperJournal() {
       }
       current = undefined
     },
+      get recordId(){return current?.id},
       dispose() { if (account.onChange === listener) account.onChange = undefined } }
   }
   async function saveNote(id: string, note: string) {

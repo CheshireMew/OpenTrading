@@ -1,18 +1,21 @@
 <template>
-  <details ref="surface" @toggle="toggled">
-    <summary><slot name="trigger">{{ label }}</slot></summary>
+  <details ref="surface" class="workspace-popover" @toggle="toggled">
+    <summary :aria-label="label" aria-haspopup="true" :aria-expanded="expanded"><slot name="trigger"><span>{{ label }}</span><IconDots :size="16" aria-hidden="true" /></slot></summary>
     <slot />
   </details>
 </template>
 
 <script setup lang="ts">
 import { nextTick, onMounted, onBeforeUnmount, onDeactivated, ref } from 'vue'
+import IconDots from '@tabler/icons-vue/icons/IconDots'
 defineProps<{ label: string }>()
 const surface = ref<HTMLDetailsElement>()
+const expanded = ref(false)
 let panel: HTMLElement | undefined, observer: ResizeObserver | undefined
 const close = (restoreFocus = true) => {
   if (!surface.value?.open) return
   surface.value.open = false
+  expanded.value = false
   if (panel?.matches(':popover-open')) panel.hidePopover()
   if (restoreFocus) surface.value.querySelector('summary')?.focus()
 }
@@ -27,6 +30,7 @@ function place() {
   panel.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px'
 }
 async function toggled() {
+  expanded.value = !!surface.value?.open
   if (!surface.value?.open) { observer?.disconnect(); if (panel?.matches(':popover-open')) panel.hidePopover(); return }
   await nextTick()
   if (!surface.value?.open) return
@@ -53,3 +57,8 @@ onMounted(() => { document.addEventListener('pointerdown', pointer); document.ad
 onDeactivated(() => close(false))
 onBeforeUnmount(() => { close(false); observer?.disconnect(); document.removeEventListener('pointerdown', pointer); document.removeEventListener('keydown', keyboard); window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); window.removeEventListener('opentrading:modal-open', modal) })
 </script>
+<style scoped>
+.workspace-popover>summary{display:inline-flex;align-items:center;gap:6px;list-style:none;border-radius:4px}
+.workspace-popover>summary:hover,.workspace-popover[open]>summary{background:var(--cw-hover,var(--ui-hover))}
+.workspace-popover>summary:focus-visible{outline:2px solid var(--ui-accent);outline-offset:1px}
+</style>

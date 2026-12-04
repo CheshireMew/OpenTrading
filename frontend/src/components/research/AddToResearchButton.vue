@@ -15,13 +15,13 @@
         </div>
 
         <div class="research-add-body">
-          <div v-if="loading" class="text-sm app-muted">{{ t('research.loading') }}</div>
-          <form v-else class="space-y-4" @submit.prevent="submit">
-            <template v-if="activeLists.length">
+          <form class="space-y-4" @submit.prevent="submit">
+            <template v-if="loading || activeLists.length">
               <label class="block space-y-1">
                 <span class="label">{{ t('research.watchlists') }}</span>
-                <select v-model="watchlistId" class="app-control w-full">
-                  <option v-for="list in activeLists" :key="list.id" :value="list.id">{{ list.name }}</option>
+                <select v-model="watchlistId" class="app-control w-full" :disabled="loading">
+                  <option v-if="loading" :value="watchlistId">{{ t('research.loading') }}</option>
+                  <template v-else><option v-for="list in activeLists" :key="list.id" :value="list.id">{{ list.name }}</option></template>
                 </select>
               </label>
             </template>
@@ -40,7 +40,7 @@
             <AppFeedback :message="error" />
             <div class="flex justify-end gap-2">
               <button type="button" class="app-button-secondary" @click="closeDialog">{{ t('research.cancel') }}</button>
-              <button type="submit" class="app-button-primary" :disabled="saving || (!watchlistId && !newListName)"><AppActionLabel :busy="saving" :idle="t('research.add')" :pending="t('research.saving')" /></button>
+              <button type="submit" class="app-button-primary" :disabled="loading || saving || (!watchlistId && !newListName)"><AppActionLabel :busy="saving" :idle="t('research.add')" :pending="t('research.saving')" /></button>
             </div>
           </form>
         </div>
@@ -133,6 +133,6 @@ const submit = async () => {
 </script>
 
 <style scoped>
-.research-add-dialog { display: flex; flex-direction: column; height: min(560px, calc(100dvh - 24px)); overflow: hidden; }
+.research-add-dialog { display: flex; flex-direction: column; height: auto; max-height: min(560px, calc(100dvh - 24px)); overflow: hidden; }
 .research-add-body { flex: 1; min-height: 0; margin-top: 24px; overflow: auto; scrollbar-gutter: stable; overscroll-behavior: contain; }
 </style>

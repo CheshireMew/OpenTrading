@@ -20,7 +20,7 @@
     <aside
       ref="sidebarRef"
       class="app-sidebar fixed inset-y-0 left-0 z-50 flex w-64 flex-shrink-0 flex-col overflow-hidden transition-transform duration-200 md:static md:z-auto md:translate-x-0"
-      :class="sidebarOpen ? 'translate-x-0' : '-translate-x-full'"
+      :class="[sidebarOpen ? 'translate-x-0' : '-translate-x-full', {'app-sidebar--collapsed': sidebarCollapsed}]"
       :inert="!desktopNavigation && !sidebarOpen"
       :aria-hidden="!desktopNavigation && !sidebarOpen ? 'true' : undefined"
       :role="navigationModalOpen ? 'dialog' : undefined"
@@ -29,15 +29,19 @@
       tabindex="-1"
     >
       <div class="app-sidebar-header flex items-start justify-between">
-        <div>
+        <div class="app-sidebar-brand">
           <span class="app-brand">OpenTrading</span>
         </div>
+        <button type="button" class="app-sidebar-toggle" :aria-label="t(sidebarCollapsed ? 'app.expandSidebar' : 'app.collapseSidebar')" :title="t(sidebarCollapsed ? 'app.expandSidebar' : 'app.collapseSidebar')" :aria-expanded="!sidebarCollapsed" aria-controls="app-sidebar-navigation" @click="sidebarCollapsed = !sidebarCollapsed">
+          <IconChevronRight v-if="sidebarCollapsed" :size="12" stroke="1.25" aria-hidden="true" />
+          <IconChevronLeft v-else :size="12" stroke="1.25" aria-hidden="true" />
+        </button>
         <button type="button" class="app-icon-button inline-flex md:hidden" :aria-label="t('app.closeMenu')" @click="closeSidebar">
           <XMarkIcon class="h-5 w-5" />
         </button>
       </div>
 
-      <nav class="app-sidebar-navigation min-h-0 flex-1 overflow-y-auto" :aria-label="t('app.primaryNavigation')">
+      <nav id="app-sidebar-navigation" class="app-sidebar-navigation min-h-0 flex-1 overflow-y-auto" :aria-label="t('app.primaryNavigation')">
         <template v-for="section in navSections" :key="section.key">
           <div v-if="section.titleKey" class="app-nav-section shrink-0 font-semibold">
             {{ $t(section.titleKey) }}
@@ -120,6 +124,9 @@ import AppToastHost from '@/components/AppToastHost.vue'
 import { applyPageMetadata, getSearchPage } from '@/app/seo.mjs'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import { IconBrandGithubFilled, IconBrandXFilled } from '@tabler/icons-vue'
+import IconChevronLeft from '@tabler/icons-vue/icons/IconChevronLeft'
+import IconChevronRight from '@tabler/icons-vue/icons/IconChevronRight'
+import { getLocalStorage } from '@/utils/storage'
 import ResearchNavigation from '@/components/research/ResearchNavigation.vue'
 import { useMoney } from '@/composables/useMoney'
 import { useSymbolCatalog } from '@/modules/market'
@@ -131,6 +138,9 @@ const { locale, t } = useI18n()
 const route = useRoute()
 const seoPage = computed(() => getSearchPage(route.path, locale.value, t(typeof route.meta.titleKey === 'string' ? route.meta.titleKey : 'app.title')))
 const sidebarOpen = ref(false)
+const SIDEBAR_COLLAPSED_KEY = 'opentrading:sidebar-collapsed'
+const sidebarCollapsed = ref((() => { try { return getLocalStorage()?.getItem(SIDEBAR_COLLAPSED_KEY) === 'true' } catch { return false } })())
+watch(sidebarCollapsed, collapsed => { try { getLocalStorage()?.setItem(SIDEBAR_COLLAPSED_KEY, String(collapsed)) } catch { /* Keep the toggle usable without storage. */ } })
 const mainContentRef = ref<HTMLElement | null>(null)
 const bootstrapError = ref(false)
 const bootstrapLoading = ref(false)
@@ -256,12 +266,24 @@ onBeforeUnmount(() => {
   background: var(--app-sidebar-bg);
 }
 
-.app-sidebar-header { padding: 12px 10px; }
+.app-sidebar-header { position:relative;flex-shrink:0;min-height:48px;padding:12px 10px; }
+.app-sidebar-toggle{display:none;position:absolute;inset:0 1px 0 auto;place-items:center;width:16px;padding:0;border:0;border-radius:3px;background:transparent;color:var(--app-muted);cursor:pointer}
+.app-sidebar-toggle>svg{width:12px;height:12px;stroke-width:1.25}
+.app-sidebar-toggle:hover{background:var(--app-nav-hover-bg);color:var(--app-nav-hover)}
+.app-sidebar-toggle:focus-visible{outline:2px solid var(--ui-accent);outline-offset:-2px}
 .app-sidebar-navigation { display: flex; flex-direction: column; gap: 2px; padding: 8px 8px 12px; }
 .app-nav-link { min-height: 36px; border-radius: 3px; padding: 6px; font-size: 13px; line-height: 20px; font-weight: 500; }
 .app-nav-link--active { font-weight: 600; }
 .app-nav-section { margin-top: 10px; padding: 4px 6px; font-size: 11px; letter-spacing: 0.02em; }
-@media(min-width:768px){.app-sidebar{width:max-content;max-width:220px}}
+@media(min-width:768px){
+  .app-sidebar{width:max-content;max-width:220px}
+  .app-sidebar-header{padding-right:24px}
+  .app-sidebar-brand{white-space:nowrap}
+  .app-sidebar-toggle{display:grid}
+  .app-sidebar.app-sidebar--collapsed{width:18px;max-width:18px}
+  .app-sidebar--collapsed .app-sidebar-header{height:48px;padding:0}
+  .app-sidebar--collapsed :is(.app-sidebar-brand,.app-sidebar-navigation,.app-sidebar-footer){display:none}
+}
 .app-sidebar-footer{display:flex;flex:none;flex-direction:column;align-items:center;gap:6px;padding:10px 8px max(10px,env(safe-area-inset-bottom));border-top:1px solid var(--app-sidebar-border)}
 .app-project-links{display:flex;align-items:center;justify-content:center;gap:12px}
 .app-project-links>a{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:4px;color:var(--app-nav)}

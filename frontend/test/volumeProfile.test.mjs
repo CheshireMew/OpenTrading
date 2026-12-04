@@ -4,6 +4,8 @@ import path from 'node:path'
 import test, { after } from 'node:test'
 import ts from 'typescript'
 import { browserSession } from './helpers/browserSession.mjs'
+import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
+import * as tradeProfiles from '../src/modules/chartWorkspace/tradeVolumeProfile.mjs'
 
 const MINUTE = 60000
 const duration = timeframe => {
@@ -32,6 +34,8 @@ function fixture(options = {}) {
     './provider': { fromVela: id => id.replace(/^(?:opentrading|replay\d*):/, ''), timeframes: { '1': '1m', '5': '5m', '15': '15m', '30': '30m', '60': '1h', '240': '4h', D: '1d', '1D': '1d', W: '1w', '1W': '1w', M: '1M', '1M': '1M' } },
     './replayModel': { periodDuration: duration, periodEnd: (time, tf) => time + duration(tf) },
     './api': { chartApi: { bars: load, replayBars: load } },
+    './intervals.mjs':intervals,
+    './tradeVolumeProfile.mjs':tradeProfiles,
   }
   const exports = {}
   new Function('require', 'exports', code)(name => { assert.ok(name in modules, name); return modules[name] }, exports)
@@ -68,9 +72,21 @@ test('visible windows include partial chart candles and stop at the replay clock
   assert.equal(volumeProfileWindow(main, { from: 50 * MINUTE, to: 60 * MINUTE }, '5m'), undefined)
 })
 
+test('tick profiles preserve measured aggressor volumes and use original prices beneath Heikin Ashi',()=>{
+  const raw=[{...bar(0),key:'tick:0:0:1',open:100,high:100,low:100,close:100,volume:3,buyVolume:0,sellVolume:3},
+    {...bar(0),key:'tick:0:1:1',open:102,high:102,low:102,close:102,volume:2,buyVolume:2,sellVolume:0}]
+  const fx=fixture({main:raw.map(bar=>({...bar,high:999,low:1})),timeframe:'1T'})
+  fx.runtime.sourceBars=()=>raw
+  try{
+    fx.start();assert.equal(fx.requests.length,0);assert.equal(fx.source().bars,raw)
+    const profile=fx.buildVolumeProfile(fx.source().bars,10)
+    assert.equal(profile.total,5);assert.equal(profile.rows.reduce((sum,row)=>sum+row.up,0),2);assert.equal(profile.rows.reduce((sum,row)=>sum+row.down,0),3)
+  }finally{fx.instance.stop()}
+})
+
 test('profile source timeframes scale with the main chart instead of always requesting minutes', () => {
   const { volumeProfileTimeframe } = fixture()
-  for (const [chart, expected] of Object.entries({ '1': '1m', '5': '1m', '15': '1m', '30': '5m', '60': '5m', '240': '15m', D: '1h', '1D': '1h', '1d': '1h', W: '4h', '1w': '4h', M: '1d', '1M': '1d' }))
+  for (const [chart, expected] of Object.entries({ '1': '1m', '5': '1m', '15': '1m', '30': '5m', '60': '5m', '240': '15m', D: '1h', '1D': '1h', '1d': '1h', W: '4h', '1w': '4h', M: '1d', '1M': '1d','7m':'1m','2h':'5m','2d':'1h','3w':'4h' }))
     assert.equal(volumeProfileTimeframe(chart), expected, chart)
 })
 

@@ -131,7 +131,7 @@ async def test_screener_never_saves_a_pending_page_as_an_empty_result():
 
 
 @pytest.mark.asyncio
-async def test_cli_waits_for_market_readiness_without_owning_the_api_workspace(monkeypatch):
+async def test_cli_delegates_required_source_readiness_without_owning_the_api_workspace(monkeypatch):
     import scripts.research_cli as cli
     events = []
 
@@ -143,7 +143,22 @@ async def test_cli_waits_for_market_readiness_without_owning_the_api_workspace(m
         market_screeners=SimpleNamespace(run=lambda *_: record("run")))
     monkeypatch.setattr(cli, "build_app_runtime_services", lambda *_: SimpleNamespace(require_api=lambda: api, shutdown=lambda: record("shutdown")))
     await cli.execute(SimpleNamespace(resource="screener", id="probe", as_of=None))
-    assert events == ["start", "ready", "run", "shutdown"]
+    assert events == ["start", "run", "shutdown"]
+
+
+@pytest.mark.asyncio
+async def test_index_research_cli_never_starts_or_waits_for_binance(monkeypatch):
+    import scripts.research_cli as cli
+    from unittest.mock import AsyncMock
+    source = SimpleNamespace(start=AsyncMock(side_effect=AssertionError('Unrelated exchange was started')))
+    asset = AsyncMock(return_value={'symbol': 'HK_HSI'})
+    api = SimpleNamespace(market=SimpleNamespace(binance_intel=source), asset_research=SimpleNamespace(get_asset=asset))
+    runtime = SimpleNamespace(require_api=lambda: api, shutdown=AsyncMock())
+    monkeypatch.setattr(cli, 'build_app_runtime_services', lambda *_: runtime)
+    result = await cli.execute(SimpleNamespace(resource='asset', symbol='HK_HSI', timeframe='1d', history_days=365))
+    assert result == {'symbol': 'HK_HSI'}
+    source.start.assert_not_called()
+    runtime.shutdown.assert_awaited_once()
 
 
 def test_indicator_ingress_and_http_dates_use_one_utc_instant(installed_database_runtime):

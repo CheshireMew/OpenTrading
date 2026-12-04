@@ -1,14 +1,29 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar, copy_context
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import TypeVar
+from threading import Event
 
 from config import settings
 
 T = TypeVar("T")
+
+
+class BlockingWorkCancelled(BaseException):
+    """Stop abandoned I/O without treating cancellation as a provider failure."""
+
+
+_cancelled_work: ContextVar[Event | None] = ContextVar("cancelled_blocking_work", default=None)
+
+
+def check_external_cancellation() -> None:
+    cancelled = _cancelled_work.get()
+    if cancelled is not None and cancelled.is_set():
+        raise BlockingWorkCancelled()
 
 
 @dataclass(slots=True)
@@ -63,7 +78,22 @@ def shutdown_blocking_executors() -> None:
 
 async def _run(executor: ThreadPoolExecutor, action: Callable[[], T]) -> T:
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(executor, action)
+    cancelled = Event()
+    context = copy_context()
+
+    def invoke():
+        token = _cancelled_work.set(cancelled)
+        try:
+            check_external_cancellation()
+            return action()
+        finally:
+            _cancelled_work.reset(token)
+
+    try:
+        return await loop.run_in_executor(executor, context.run, invoke)
+    except asyncio.CancelledError:
+        cancelled.set()
+        raise
 
 
 async def run_database(action: Callable[[], T]) -> T:

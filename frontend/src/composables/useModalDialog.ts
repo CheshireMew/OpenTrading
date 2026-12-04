@@ -12,7 +12,27 @@ const FOCUSABLE_SELECTOR = [
 const modalStack: symbol[] = []
 const modalHosts = new Map<symbol, HTMLElement>()
 export const activeModalHost = ref<HTMLElement | null>(null)
-const syncModalHost = () => { activeModalHost.value = modalHosts.get(modalStack[modalStack.length - 1]!) ?? null }
+const modalLayers = new Map<HTMLElement, string>()
+const syncModalHost = () => {
+  activeModalHost.value = modalHosts.get(modalStack[modalStack.length - 1]!) ?? null
+  const activeLayers = new Map<HTMLElement, number>()
+  for (const [index, id] of modalStack.entries()) {
+    let layer = modalHosts.get(id)
+    if (!layer) continue
+    // Raise the backdrop as well as the panel: a child's z-index cannot escape
+    // a lower parent stacking context. Inline drawers keep their page layering.
+    while (layer.parentElement && layer.parentElement !== document.body && getComputedStyle(layer).position !== 'fixed') layer = layer.parentElement
+    if (layer.id === 'app' || !layer.style ||
+      (layer.parentElement !== document.body && getComputedStyle(layer).position !== 'fixed')) continue
+    if (!modalLayers.has(layer)) modalLayers.set(layer, layer.style.zIndex)
+    activeLayers.set(layer, 1000 + index * 10)
+  }
+  for (const [layer, original] of modalLayers) {
+    const order = activeLayers.get(layer)
+    if (order !== undefined) layer.style.zIndex = String(order)
+    else { layer.style.zIndex = original; modalLayers.delete(layer) }
+  }
+}
 let unlockedBodyOverflow = ''
 const isolatedElements = new Map<HTMLElement, { owners: number; inert: boolean }>()
 const inactiveDialogRoots = new WeakMap<HTMLElement, number>()

@@ -1,9 +1,13 @@
 import { computed, ref, shallowRef, watch, type Ref } from 'vue'
-import { VelaWorkspace } from '@luxalgo/vela/workspace'
-import { type Vela, type OHLCV } from '@luxalgo/vela'
+import { VelaWorkspace, type ChartCell } from '@luxalgo/vela/workspace'
+import { type Vela, type OHLCV, type ChartConfig } from '@luxalgo/vela'
 import { applyChartAppearance, chartTheme, WorkspaceRenderer } from './chartPresentation'
 import { OpenTradingPineEngine } from './pineEngine'
-import { OpenTradingProvider, fromVela, velaSymbol, timeframes } from './provider'
+import { OpenTradingProvider, fromVela, velaSymbol, velaTimeframe, timeframes } from './provider'
+import { periodDuration } from './replayModel'
+import {supportsTimeframe,isTickTimeframe} from './intervals.mjs'
+import {isPriceChart} from './priceChartTypes'
+import { stableTemplateStudies } from './indicatorTemplates'
 import { chartApi, type ChartSymbol, type PineRun } from './api'
 import { bindWorkspaceRenderer, installMarketDrawings } from './persistence'
 import { localizeChart } from './localize'
@@ -17,6 +21,9 @@ import { registerWorkspaceIndicatorDefinitions } from './workspaceIndicatorDefin
 import { registerMovingAverageDefinitions } from './movingAverages'
 import { installIndicatorHelp } from './indicatorHelp'
 import { registerWorkspaceDrawingDefaults } from './drawingDefaults'
+import { workspaceDrawingOptions } from './drawingToolCatalog'
+import { installDrawingSettings } from './drawingSettings'
+import { installDrawingToolbarUtilities } from './drawingToolbarUtilities'
 import { installCellTimeframe } from './cellTimeframes'
 import { installChartHistory } from './chartHistory'
 import { createWorkspaceComparisons } from './workspaceComparisons'
@@ -41,17 +48,18 @@ export function createWorkspaceChart(deps: {
   log: (message: string) => void
   onError: (error: unknown) => void
   onQuote?: (symbol: string, quote: { price: number; observedAt: number }) => void
+  onSymbolSearch?: (query: string) => void
 }) {
   const workspace = shallowRef<VelaWorkspace>(), symbols = ref<ChartSymbol[]>([])
   const cursor = createWorkspaceCursor({ workspace, host: deps.host })
   const activeCell = ref('c1'), activeSymbolId = ref('binance:spot:BTCUSDT'), activeTimeframe = ref('60')
   const layout = ref('1'), historyDepth = ref(1000), snapshotRun = ref('')
   const journal = createPaperJournal()
-  const replay = createWorkspaceReplay({ workspace, symbols, journal, settled:async()=>{await Promise.all([...engines].map(engine=>engine.settled()))} })
+  const replay = createWorkspaceReplay({ workspace, symbols, journal, changed:deps.dirty, settled:async()=>{await Promise.all([...engines].map(engine=>engine.settled()))} })
   const comparisons = createWorkspaceComparisons({ workspace, symbols, replayTime: () => replay.active.value ? replay.actualTime() : undefined, dirty: deps.dirty, onError: deps.onError })
   const historyByCell = ref<Record<string, { loaded: number; state: string }>>({})
   const feedStatus = ref('connecting'), feedError = ref('')
-  const sync = ref<Record<string, boolean>>({ viewport: false, crosshair: true, symbol: false, timeframe: false })
+  const sync = ref<Record<string, boolean>>({ viewport: false, crosshair: true, symbol: false, timeframe: false, drawings:false })
   const activeSymbol = computed(() => symbols.value.find(symbol => symbol.id === activeSymbolId.value))
   const backendPeriod = computed(() => timeframes[activeTimeframe.value] ?? activeTimeframe.value)
   const historyText = computed(() => {
@@ -67,9 +75,50 @@ export function createWorkspaceChart(deps: {
   let provider: OpenTradingProvider | undefined, snapshotChart: Vela | undefined
   const paper = createWorkspacePaper({ workspace, symbols, journal, symbolId: activeSymbolId, timeframe: backendPeriod,
     subscribe: (id, tf, onQuote) => provider!.subscribeQuotes(id, tf, onQuote), latestQuote: id => provider?.latestQuote(id) })
-  let disposeDrawings: (() => void) | undefined, disposeLocale: (() => void) | undefined, disposeToolbarIcons: (() => void) | undefined
+  let disposeDrawings: ReturnType<typeof installMarketDrawings> | undefined, disposeLocale: (() => void) | undefined, disposeToolbarIcons: (() => void) | undefined
   let disposeIndicatorHelp: (() => void) | undefined
+  let disposeDrawingSettings: (() => void) | undefined
+  let disposeDrawingUtilities: (() => void) | undefined
+  let closeStyleMenu: (() => void) | undefined, disposeStyleMenu: (() => void) | undefined
   let disposed = false, paused = false, marketPaused = false, marketEpoch = 0
+  const marketSelections = new Map<string, number>()
+  let navigationDepth = 0, restoringMarkets = false
+  type RangeRequest = { bars: number; preset: Parameters<Vela['setVisibleRangePreset']>[0] }
+  function marketRequest(event: Event) {
+    const request = event as CustomEvent<{ cellId: string; symbol?: string; timeframe?: string; range?: RangeRequest }>
+    request.preventDefault()
+    const { cellId, symbol, timeframe, range } = request.detail
+    if (symbol !== undefined) void selectSymbol(fromVela(symbol), cellId)
+    else if (timeframe !== undefined) void setPeriod(timeframe, cellId, range)
+  }
+  function marketSync(event: Event) {
+    event.preventDefault()
+    const chart = workspace.value
+    if (!chart || disposed || navigationDepth || restoringMarkets) return
+    const state = chart.sync.state()
+    for (const key of Object.keys(sync.value)) if(key!=='drawings')sync.value[key] = !!state[key as 'symbol']
+    const origin = navigationCell((event as CustomEvent<{ cellId: string }>).detail.cellId)
+    if (!origin) return
+    if (sync.value.symbol && chart.cells().some(cell => fromVela(cell.symbol) !== fromVela(origin.symbol)))
+      void selectSymbol(fromVela(origin.symbol), origin.id)
+    else if (sync.value.timeframe && chart.cells().some(cell => cell.timeframe !== origin.timeframe))
+      void setPeriod(origin.timeframe, origin.id)
+  }
+  function symbolSearch(event: Event) {
+    if (!deps.onSymbolSearch) return
+    event.preventDefault()
+    deps.onSymbolSearch((event as CustomEvent<{ query: string }>).detail.query)
+  }
+  function navigationCell(id?: string) { return id ? workspace.value?.cells().find(cell => cell.id === id) : workspace.value?.active }
+  function linkedCells(origin: ChartCell, kind: 'symbol' | 'timeframe') {
+    return workspace.value?.sync.state()[kind] ? workspace.value.cells() : [origin]
+  }
+  function assertPeriod(info: ChartSymbol | undefined, value: string) {
+    const tf = timeframes[value] ?? value
+    if (!info || !supportsTimeframe(info,tf)) throw new Error(cw('unsupportedTimeframe', { symbol: info ? symbolNameForError(info) : '', timeframe: tf }))
+    return velaTimeframe(tf)
+  }
+  const symbolNameForError = (info: ChartSymbol) => String(info.metadata?.display_symbol ?? info.name)
   let preloadTimer: ReturnType<typeof setTimeout> | undefined, preloadAbort: AbortController | undefined, preloadKey = ''
   function cancelPreload() { clearTimeout(preloadTimer); preloadAbort?.abort(); preloadKey = '' }
   function preload(id: string, timeframe: string) {
@@ -86,7 +135,7 @@ export function createWorkspaceChart(deps: {
   }
   function preloadSymbol(id: string) {
     const info = symbols.value.find(symbol => symbol.id === id)
-    if (info && id !== activeSymbolId.value) preload(id, info.timeframes.includes(backendPeriod.value) ? activeTimeframe.value : 'D')
+    if (info && id !== activeSymbolId.value) preload(id, supportsTimeframe(info,backendPeriod.value) ? activeTimeframe.value : 'D')
   }
   function preloadPeriod(timeframe: string) {
     if (timeframe !== activeTimeframe.value) preload(activeSymbolId.value, timeframe)
@@ -101,6 +150,7 @@ export function createWorkspaceChart(deps: {
     refresh()
   }
   function pause(keepLive = false) {
+    closeStyleMenu?.()
     paused = true; clearInterval(catalogTimer); catalogTimer = undefined
     marketPaused = !keepLive
     comparisons.setPaused(true)
@@ -129,10 +179,11 @@ export function createWorkspaceChart(deps: {
     if (provider) provider.catalog = symbols.value
   }
   function initializationFailed() { feedStatus.value = 'error' }
-  function returnLive() {
-    if (snapshotChart) void snapshotChart.setMarket({ data: undefined })
+  async function returnLive() {
+    const chart = snapshotChart
     snapshotChart = undefined
     snapshotRun.value = ''
+    if (chart) await chart.setMarket({ data: undefined })
   }
   function projectActive() {
     const cell = workspace.value?.active
@@ -152,7 +203,9 @@ export function createWorkspaceChart(deps: {
       const profile = volumeProfileRuntime(cell.chart.data)
       profile.paused = paused
       profile.replayTime = replay.actualTime
+      profile.timezone=()=>WorkspaceRenderer.forHost(cell.host)?.getConfig().timeScale.timezone??'Etc/UTC'
       profile.visibleRange = () => cell.chart.getVisibleRange()
+      profile.sourceBars = () => WorkspaceRenderer.forHost(cell.host)?.sourceBars??[]
       profile.onError = deps.onError
       upgradeVolumeProfileInputs(cell.chart)
       cellTimeframes.set(cell.id, installCellTimeframe(cell, {
@@ -161,6 +214,7 @@ export function createWorkspaceChart(deps: {
         onError: deps.onError,
       }))
       bindWorkspaceRenderer(cell.chart, cell.host)
+      WorkspaceRenderer.forHost(cell.host)?.enableTradingSettings()
       WorkspaceRenderer.forHost(cell.host)?.onPriceScaleChange(deps.dirty)
       WorkspaceRenderer.forHost(cell.host)?.bindIndicatorInteraction({
         activate: () => workspace.value?.setActiveCell(cell.id),
@@ -212,93 +266,157 @@ export function createWorkspaceChart(deps: {
   function applyChartTheme(preserveAppearance = false) {
     const chart = workspace.value
     if (!chart) return
-    const appearances = preserveAppearance ? new Map(chart.cells().map(cell => [cell.id, cell.chart.renderer.getConfig()])) : undefined
+    const appearances = preserveAppearance ? new Map<string,ChartConfig>(chart.cells().map(cell => [cell.id, cell.chart.renderer.getConfig() as ChartConfig] as const)) : undefined
     chart.setTheme(chartTheme(deps.theme.value))
     for (const cell of chart.cells()) {
-      applyChartAppearance(cell.chart, deps.theme.value)
-      const appearance = appearances?.get(cell.id)
-      if (appearance) cell.chart.renderer.applyConfig(appearance)
+      applyChartAppearance(cell.chart, deps.theme.value, appearances?.get(cell.id))
     }
   }
-  async function setLayout(value: string) { if (replay.active.value) await replay.exit(); workspace.value?.setLayout(value); applyChartTheme(true); projectActive() }
-  function setSync(key: string, on: boolean) { sync.value[key] = on; workspace.value?.sync.set(key as 'symbol', on) }
-  async function setPeriod(timeframe: string) {
-    marketEpoch++
-    if (replay.active.value) { await replay.setTimeframe(timeframe);projectActive();return }
-    if (snapshotRun.value) returnLive()
-    workspace.value?.context().setTimeframe(timeframe)
-    projectActive()
+  async function setLayout(value: string) { const playing=replay.playing.value;await replay.quiesce();workspace.value?.setLayout(value);if(replay.active.value)await replay.reconcileLayout();applyChartTheme(true);projectActive();if(playing&&!replay.error.value)replay.play() }
+  function setSync(key: string, on: boolean) {
+    const chart = workspace.value
+    if (!chart) return
+    if(key==='drawings'){sync.value.drawings=on;disposeDrawings?.synchronize();deps.dirty();return}
+    try {
+      if (on && key === 'timeframe') for (const cell of chart.cells())
+        assertPeriod(symbols.value.find(info => info.id === fromVela(cell.symbol)), chart.active.timeframe)
+      sync.value[key] = on; chart.sync.set(key as 'symbol', on)
+      if (on && key === 'timeframe') void setPeriod(chart.active.timeframe)
+      else if (on && key === 'symbol') void selectSymbol(fromVela(chart.active.symbol))
+      deps.dirty()
+    } catch (cause) { deps.onError(cause) }
   }
-  async function selectSymbol(id: string) {
-    const replaying = replay.active.value, date = replay.now.value
-    if (replaying) await replay.exit()
-    const epoch = ++marketEpoch
+  async function setPeriod(timeframe: string, cellId?: string, range?: RangeRequest) {
+    const origin = navigationCell(cellId)
+    if (!origin || disposed) return
+    let committing = false
+    const wasPlaying=replay.playing.value
+    try {
+      // Validate the entire synchronization group before changing any chart.
+      const cells = linkedCells(origin, 'timeframe')
+      const value = assertPeriod(symbols.value.find(info => info.id === fromVela(origin.symbol)), timeframe)
+      for (const cell of cells) assertPeriod(symbols.value.find(info => info.id === fromVela(cell.symbol)), value)
+      if(isTickTimeframe(value)&&replay.active.value)throw Error(cw('tickReplayUnavailable'))
+      if(isTickTimeframe(value)&&cells.some(cell=>{const style=cell.chart.renderer.get('priceStyle');return isPriceChart(style)&&style!=='range'}))throw Error(cw('tickChartTypeUnavailable'))
+      if(replay.active.value)await replay.quiesce()
+      navigationDepth++; committing = true
+      marketEpoch++
+      if (snapshotRun.value) await returnLive()
+      await Promise.all(cells.map(async cell => {
+        const epoch = (marketSelections.get(cell.id) ?? 0) + 1
+        marketSelections.set(cell.id, epoch)
+        if (replay.active.value && replay.cellId.value === cell.id) await replay.setTimeframe(value)
+        else await cell.chart.setMarket({ timeframe: value, ...(range ? { bars: Math.max(range.bars, cell.chart.market.bars ?? 1000) } : {}) })
+        if (!disposed && marketSelections.get(cell.id) === epoch && range) cell.chart.setVisibleRangePreset(range.preset)
+      }))
+      if(replay.active.value)await replay.reconcileLayout()
+      if (!disposed) { projectActive(); deps.dirty() }
+    } catch (cause) { if (!disposed) deps.onError(cause) }
+    finally { if (committing) navigationDepth--;if(wasPlaying&&!replay.error.value)replay.play() }
+  }
+  async function selectSymbol(id: string, cellId?: string) {
+    id = fromVela(id)
+    const origin = navigationCell(cellId)
+    if (!origin || disposed) return
+    const epoch = (marketSelections.get(origin.id) ?? 0) + 1
+    marketSelections.set(origin.id, epoch)
+    marketEpoch++
+    const current = () => !disposed && marketSelections.get(origin.id) === epoch && navigationCell(origin.id) === origin
     let info = symbols.value.find(symbol => symbol.id === id)
-    if (!info) {
-      try {
+    let committing = false
+    try {
+      if (!info) {
         const catalog = await chartApi.symbols(id)
-        if (disposed || epoch !== marketEpoch) return
+        if (!current()) return
         const found = catalog.find(symbol => symbol.id === id)
         if (!found) throw new Error(cw('symbolUnavailable', { symbol: id }))
         registerSymbols([found]); info = found
-      } catch (error) { if (!disposed && epoch === marketEpoch) deps.onError(error); return }
-    }
-    const context = workspace.value?.context()
-    if (!info || !context) return
-    if (!info.timeframes.includes(backendPeriod.value)) context.setTimeframe('D')
-    if (snapshotRun.value) returnLive()
-    context.setSymbol(velaSymbol(id))
-    context.setPriceStyle(info.close_only ? 'line' : 'candles')
-    projectActive()
-    deps.refreshQuotes()
-    if (replaying) await replay.start(date)
+      }
+      if (!current()) return
+      const cells = linkedCells(origin, 'symbol'), replaying = replay.active.value && cells.some(cell => cell.id === replay.cellId.value)
+      const date = replay.now.value, changed = cells.some(cell => fromVela(cell.symbol) !== id)
+      if (!changed) return
+      navigationDepth++; committing = true
+      if (replaying) await replay.exit()
+      if (!current()) return
+      if (snapshotRun.value) await returnLive()
+      const target = info
+      await Promise.all(cells.map(async cell => {
+        const value = supportsTimeframe(target,timeframes[cell.timeframe] ?? cell.timeframe)
+          ? cell.timeframe : velaTimeframe(target.timeframes.includes('1d') ? '1d' : target.timeframes[0]!)
+        await cell.chart.setMarket({ symbol: velaSymbol(id), timeframe: value, data: undefined })
+        // A symbol pick must not overwrite the user's price style. A source
+        // without OHLC is the only case that requires a closing-price line.
+        if (current() && target.close_only) cell.setPriceStyle('line')
+      }))
+      if (!current()) return
+      projectActive(); deps.refreshQuotes(); deps.dirty()
+      if (replaying) await replay.start(date,false,{exact:true})
+      else if(replay.active.value)await replay.reconcileLayout()
+    } catch (cause) { if (current()) deps.onError(cause) }
+    finally { if (committing) navigationDepth-- }
   }
   async function locateTrade({ time, run }: { time: number; run: PineRun }) {
     if (replay.active.value) await replay.exit()
     const cell = workspace.value?.active
     if (!cell || disposed) return
     await selectSymbol(run.request.symbol)
-    await setPeriod(Object.keys(timeframes).find(key => timeframes[key] === run.request.timeframe) ?? '60')
+    await setPeriod(velaTimeframe(run.request.timeframe))
     const epoch = marketEpoch
     try {
-      const first = await chartApi.records(run.id, 'bars', 0, 10000), bars = [...first.items]
+      const first = run.recording === 'report' || run.provenance?.recording === 'report'
+        ? { items: [], total: 0 } : await chartApi.records(run.id, 'bars', 0, 10000)
+      const bars: OHLCV[] = [...first.items] as unknown as OHLCV[]
       for (let offset = bars.length; offset < first.total; offset += 10000) {
         if (disposed || epoch !== marketEpoch || workspace.value?.active !== cell) return
-        bars.push(...(await chartApi.records(run.id, 'bars', offset, 10000)).items)
+        bars.push(...(await chartApi.records(run.id, 'bars', offset, 10000)).items as unknown as OHLCV[])
       }
+      const size = run.request.timeframe === '1M' ? 31 * 86400000 : periodDuration(run.request.timeframe)
+      if (!bars.length) {
+        const result = await chartApi.bars({ symbol: run.request.symbol, timeframe: run.request.timeframe,
+          start: Math.max(run.request.start, time - size * 50), end: Math.min(run.request.end, time + size * 50), limit: 200 })
+        bars.push(...result.bars)
+      }
+      if (!bars.length) throw new Error(cw('loadFailed'))
       if (disposed || epoch !== marketEpoch || workspace.value?.active !== cell) return
       await cell.chart.setMarket({ symbol: velaSymbol(run.request.symbol), timeframe: cell.timeframe, data: bars as unknown as OHLCV[] })
       if (disposed || epoch !== marketEpoch) return
       snapshotChart = cell.chart
       snapshotRun.value = run.id
-      cell.chart.setVisibleRange({ from: time - 12 * 3600000, to: time + 12 * 3600000 })
+      cell.chart.setVisibleRange({ from: time - size * 20, to: time + size * 20 })
       deps.log(cw('locatedTrade', { run: run.id.slice(0, 8), time: formatDate(time) }))
     } catch (error) { if (!disposed && epoch === marketEpoch) deps.onError(error) }
   }
   function snapshot() {
     const state = workspace.value?.getState()
+    if(state)state.sync={...state.sync,drawings:sync.value.drawings}
     if (state) for (const saved of state.charts) {
       if (saved.symbol && /^replay\d*:/.test(saved.symbol)) saved.symbol = velaSymbol(fromVela(saved.symbol))
       const live = workspace.value?.cells().find(cell => cell.id === saved.id)
-      if (live) saved.bars = live.chart.market.bars ?? saved.bars
+      if (live) {
+        saved.bars = live.chart.market.bars ?? saved.bars
+        const stable = stableTemplateStudies(live.chart)
+        if (stable) {
+          saved.indicators = stable.indicators
+          saved.ext = { ...saved.ext, 'opentrading.pine': stable.ext?.['opentrading.pine'] ?? [] }
+        }
+      }
     }
-    return state ? { ...state, viewportSyncVersion: 1 } : undefined
+    return state ? { ...state, viewportSyncVersion: 1, replay:replay.snapshot() } : undefined
   }
   function restore(data: Record<string, any>) {
     // A background save/merge must never replace the running replay market.
     // Explicit layout selection exits replay in the page before restoring it.
-    if (replay.active.value) return
+    if (replay.active.value||replay.loading.value) return
     if (data.state) {
       const { viewportSyncVersion, ...state } = data.state
       // Older layouts saved the former linked-zoom default automatically.
       // Migrate it once; subsequent explicit sync choices are kept in snapshots.
       if (viewportSyncVersion !== 1) state.sync = { ...state.sync, viewport: false }
-      // Retired object/data panels must not reopen from an older layout.
-      if (state.panels) state.panels = { ...state.panels,
-        open: ['objects', 'dataWindow'].includes(state.panels.open) ? undefined : state.panels.open,
-        pinned: state.panels.pinned?.filter((id: string) => id !== 'objects' && id !== 'dataWindow'),
-      }
-      workspace.value?.applyState(state)
+      sync.value.drawings=!!state.sync?.drawings
+      state.sync={...state.sync,drawings:false}
+      restoringMarkets = true
+      try { workspace.value?.applyState(state) } finally { restoringMarkets = false }
     }
     // In-place layout restores keep the chart instance and overwrite its config.
     for (const cell of workspace.value?.cells() ?? []) {
@@ -307,12 +425,14 @@ export function createWorkspaceChart(deps: {
     }
     applyChartTheme(true)
     const state = workspace.value?.getState()
-    if (state) for (const key of Object.keys(sync.value)) sync.value[key] = !!state.sync?.[key as 'symbol']
+    if (state) for (const key of Object.keys(sync.value)) if(key!=='drawings')sync.value[key] = !!state.sync?.[key as 'symbol']
     projectActive()
+    if(data.state?.replay)void replay.restoreSession(data.state.replay).catch(deps.onError)
   }
   function initialize(catalog: ChartSymbol[]) {
     if (disposed || workspace.value || !deps.host.value) return
     disposeIndicatorHelp = installIndicatorHelp(deps.host.value, () => workspace.value)
+    disposeDrawingSettings = installDrawingSettings(deps.host.value, () => workspace.value)
     symbols.value = catalog
     provider = new OpenTradingProvider((symbol, status, message, timeframe) => {
       if (!disposed && symbol === activeSymbolId.value && timeframe === (timeframes[activeTimeframe.value] ?? activeTimeframe.value)) { feedStatus.value = status; feedError.value = message ?? '' }
@@ -331,7 +451,7 @@ export function createWorkspaceChart(deps: {
       animations: { ...DIRECT_CHART_MOTION, scroll: false },
       layoutMode: 'desktop', persist: false, sync: { viewport: false, crosshair: true, symbol: false, timeframe: false },
       topbar: { left: ['style', 'undo-redo'], right: [] },
-      drawings: { tools: ['trendline', 'ray', 'hline', 'vline', 'parallelchannel', 'box', 'fibretracement', 'text', 'arrow', 'freehand', 'datepricerange'] },
+      drawings: workspaceDrawingOptions(),
       providers: { opentrading: () => provider! },
       engines: { pine: () => { const engine = new OpenTradingPineEngine(() => symbols.value, replay.actualTime); engines.add(engine); return engine } },
     })
@@ -341,6 +461,9 @@ export function createWorkspaceChart(deps: {
     registerVolumeProfileDefinition()
     registerWorkspaceDrawingDefaults()
     workspace.value = chart
+    deps.host.value.addEventListener('opentrading:market-request', marketRequest)
+    deps.host.value.addEventListener('opentrading:market-sync', marketSync)
+    deps.host.value.addEventListener('opentrading:symbol-search', symbolSearch)
     if (initial.close_only) chart.context().setPriceStyle('line')
     configureCells()
     applyChartTheme()
@@ -349,20 +472,52 @@ export function createWorkspaceChart(deps: {
       cellTimeframes.get(id)?.(); cellTimeframes.delete(id)
       cellHistories.get(id)?.dispose(); cellHistories.delete(id)
     })
-    disposeDrawings = installMarketDrawings(chart, deps.dirty)
+    disposeDrawings = installMarketDrawings(chart, deps.dirty,()=>sync.value.drawings)
     // Keep Vela's live controls and history bindings, inside the main header.
     const controlsHost = deps.controlsHost?.value
     const nativeBar = deps.host.value.querySelector<HTMLElement>('.vela-widget-topbar')
     if (controlsHost && nativeBar) controlsHost.appendChild(nativeBar)
+    // Keep the clock and settings reachable while range/indicator shortcuts scroll.
+    const bottomBar = deps.host.value.querySelector('.vela-widget-bottombar')
+    const clock = bottomBar?.querySelector('.vela-bb-tz')
+    if (bottomBar && clock) {
+      const shortcuts = bottomBar.ownerDocument.createElement('div')
+      shortcuts.className = 'cw-bottom-shortcuts'
+      while (bottomBar.firstChild && bottomBar.firstChild !== clock) shortcuts.append(bottomBar.firstChild)
+      bottomBar.prepend(shortcuts)
+    }
+    // The trigger lives in the scrolling header; its native menu stays in the
+    // chart for theme and locale inheritance, but paints above both clip areas.
+    const styleTrigger = nativeBar?.querySelector<HTMLButtonElement>('.vela-widget-style')
+    const styleMenu = styleTrigger?.ownerDocument.getElementById(styleTrigger.getAttribute('aria-controls') ?? '')
+    const styleLayer = styleMenu?.parentElement
+    if (styleTrigger && styleMenu && styleLayer) {
+      styleLayer.popover = 'manual'
+      styleLayer.classList.add('cw-chart-style-menu')
+      const project = () => {
+        const open = styleMenu.dataset.state === 'open'
+        if (open && !styleLayer.matches(':popover-open')) styleLayer.showPopover()
+        else if (!open && styleLayer.matches(':popover-open')) styleLayer.hidePopover()
+      }
+      const observer = new MutationObserver(project)
+      observer.observe(styleMenu, { attributes: true, attributeFilter: ['data-state'] })
+      closeStyleMenu = () => { if (styleMenu.dataset.state === 'open') styleTrigger.click() }
+      disposeStyleMenu = () => {
+        closeStyleMenu?.(); observer.disconnect()
+        if (styleLayer.matches(':popover-open')) styleLayer.hidePopover()
+      }
+      project()
+    }
     const chromeHosts = controlsHost ? [deps.host.value, controlsHost] : [deps.host.value]
     const locales = chromeHosts.map(host => localizeChart(host, () => symbols.value))
     const icons = chromeHosts.map(installDrawingToolbarIcons)
     disposeLocale = () => locales.forEach(dispose => dispose())
     disposeToolbarIcons = () => icons.forEach(dispose => dispose())
+    disposeDrawingUtilities = installDrawingToolbarUtilities(deps.host.value, () => workspace.value, deps.dirty)
     cursor.initialize()
     chart.sync.set('drawings', false)
     chart.on('state:changed', () => { projectActive(); deps.dirty() })
-    chart.on('cell:active', () => { marketEpoch++; if (replay.active.value && chart.active.id !== replay.cellId.value) void replay.exit(); projectActive() })
+    chart.on('cell:active', () => { marketEpoch++; projectActive() })
     chart.on('layout:changed', projectActive)
     chart.on('script:run', event => { if (event.first) for (const warning of event.warnings) deps.log(String(warning.message)) })
     projectActive()
@@ -377,11 +532,14 @@ export function createWorkspaceChart(deps: {
     paper.dispose()
     journal.dispose()
     disposed = true
+    deps.host.value?.removeEventListener('opentrading:market-request', marketRequest)
+    deps.host.value?.removeEventListener('opentrading:market-sync', marketSync)
+    deps.host.value?.removeEventListener('opentrading:symbol-search', symbolSearch)
     marketEpoch++
     stopTheme()
     clearInterval(catalogTimer); catalogTimer = undefined
     cancelPreload()
-    disposeIndicatorHelp?.(); disposeLocale?.(); disposeDrawings?.(); disposeToolbarIcons?.()
+    disposeStyleMenu?.(); disposeDrawingUtilities?.(); disposeDrawingSettings?.(); disposeIndicatorHelp?.(); disposeLocale?.(); disposeDrawings?.(); disposeToolbarIcons?.()
     for (const dispose of cellTimeframes.values()) dispose()
     cellTimeframes.clear()
     for (const history of cellHistories.values()) history.dispose()

@@ -91,11 +91,13 @@ class HistoryRangeCoordinator:
             # request also avoids one upstream download per weekend.
             missing = [(min(start for start, _ in missing), max(end for _, end in missing))]
         observed_at = int(time.time() * 1000)
-        fetched = closed_candles([
-            row
-            for gap_start, gap_end in missing
-            for row in fetch_gap(gap_start, gap_end)
-        ], timeframe, observed_at)
+        from app.infra.executor import check_external_cancellation
+        acquired = []
+        for gap_start, gap_end in missing:
+            check_external_cancellation()
+            acquired.extend(fetch_gap(gap_start, gap_end))
+        check_external_cancellation()
+        fetched = closed_candles(acquired, timeframe, observed_at)
         self._persist(storage_symbol, timeframe, fetched, persist)
         result = self._result(cached, fetched, timeframe, start_ts, end_ts_exclusive)
         if missing_ranges is not None:

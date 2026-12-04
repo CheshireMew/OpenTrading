@@ -7,7 +7,6 @@
         <select v-model="watchlistId" :aria-label="cw('watchlists')" :disabled="!watchlists.length">
           <option v-for="item in watchlists" :key="item.id" :value="item.id">{{ item.name }}</option>
         </select>
-        <IconChevronDown :size="14" stroke="1.25" aria-hidden="true" />
       </div>
       <button v-if="editing" class="watch-icon" type="button" :aria-label="cw('finishWatchlistEditing')" :title="cw('finishWatchlistEditing')" @click="editing = false"><IconCheck /></button>
       <button class="watch-icon" type="button" :aria-label="cw('addWatchSymbol')" :title="cw('addWatchSymbol')" :disabled="!watchlist" @click="emit('add')"><IconPlus /></button>
@@ -16,6 +15,12 @@
         <div class="watch-menu">
           <button type="button" @click="listAction(controller.newWatchlist)"><IconPlaylistAdd />{{ cw('createWatchlist') }}</button>
           <button type="button" :disabled="!watchlist" @click="listAction(controller.renameWatchlist)"><IconPencil />{{ cw('renameList') }}</button>
+          <button type="button" :disabled="!watchlist" @click="listAction(controller.copyWatchlist)"><IconCopy />{{ cw('watchCopyList') }}</button>
+          <button type="button" :disabled="!watchlist" @click="listAction(controller.addGroup)"><IconFolderPlus />{{ cw('watchAddGroup') }}</button>
+          <button type="button" :disabled="importing" @click="listAction(()=>importFile?.click())"><IconFileImport />{{ cw('watchImportList') }}</button>
+          <button type="button" :disabled="!watchlist" @click="listAction(()=>downloadList(false))"><IconFileExport />{{ cw('watchExportList') }}</button>
+          <button type="button" :disabled="!watchlist" @click="listAction(()=>downloadList(true))"><IconFileExport />{{ cw('watchExportText') }}</button>
+          <details class="watch-columns"><summary>{{ cw('watchColumns') }}</summary><label v-for="column in WATCH_COLUMNS" :key="column"><input type="checkbox" :checked="settings.columns.includes(column)" @change="toggleColumn(column,($event.target as HTMLInputElement).checked)" />{{ columnLabel(column) }}</label></details>
           <button type="button" :disabled="!watchlist || controller.managing.value" @click="removeList"><IconTrash />{{ cw('deleteWatchlist') }}</button>
           <button type="button" :disabled="!watchlist" @click="listAction(() => { editing = !editing })"><IconListDetails />{{ cw(editing ? 'finishWatchlistEditing' : 'editWatchlist') }}</button>
         </div>
@@ -23,21 +28,24 @@
       <button v-if="closable || (compact && !embedded)" class="watch-icon watch-close" type="button" :aria-label="cw('close')" :title="cw('close')" @click="emit('close')"><IconX /></button>
     </header>
     <AppFeedback :message="pendingWatch.includes(watchlistId)?cw('pendingWatch'):''" kind="warning" :action-label="cw('retrySave')" @action="controller.persistWatch(watchSymbols)" />
+    <AppFeedback :message="importError" />
+    <input ref="importFile" type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json" hidden @change="importList" />
     <div class="watch-rows">
-      <table v-if="watchSymbols.length" :class="{ 'watch-editing': editing }">
-        <colgroup><col class="watch-symbol-column" /><col class="watch-price-column" /><col class="watch-change-column" /><col class="watch-percent-column" /><col class="watch-remove-column" /></colgroup>
-        <thead><tr><th scope="col">{{ cw('symbol') }}</th><th scope="col">{{ cw('lastPrice') }}</th><th scope="col">{{ cw('change') }}</th><th scope="col">{{ cw('changePercent') }}</th><th scope="col"><span class="sr-only">{{ cw('editWatchlist') }}</span></th></tr></thead>
+      <table v-if="watchSymbols.length" :class="{ 'watch-editing': editing }" :style="{minWidth:Math.max(320,120+settings.columns.length*72)+'px'}">
+        <colgroup><col class="watch-symbol-column" /><col v-for="column in settings.columns" :key="column" :class="'watch-'+column+'-column'" /><col class="watch-remove-column" /></colgroup>
+        <thead><tr><th scope="col" :aria-sort="sortDirection('symbol')"><button type="button" @click="sortBy('symbol')">{{ cw('symbol') }}{{ sortArrow('symbol') }}</button></th><th v-for="column in settings.columns" :key="column" scope="col" :aria-sort="sortDirection(column)"><button type="button" @click="sortBy(column)">{{ columnLabel(column) }}{{ sortArrow(column) }}</button></th><th scope="col"><span class="sr-only">{{ cw('editWatchlist') }}</span></th></tr></thead>
         <tbody>
-          <tr v-for="(id, index) in watchSymbols" :key="id" :class="{ selected: activeSymbolId === id }" draggable="true"
-            @dragstart="startDrag($event, index)" @dragend="dragIndex = -1" @dragover.prevent @drop.prevent="controller.moveWatch(index)" @pointerenter="emit('preload', id)" @click="emit('select', id)">
-            <td :title="symbolTitle(id)"><button class="watch-symbol" type="button" :aria-label="symbolTitle(id)" :aria-pressed="activeSymbolId === id" @focus="emit('preload', id)" @click.stop="emit('select', id)">
+          <template v-for="group in rowGroups" :key="group.id">
+          <tr v-if="settings.groups.length" class="watch-group" @dragover.prevent @drop.prevent="dropGroup(group.id)"><td :colspan="settings.columns.length+2"><div><strong>{{ group.name }}</strong><button v-if="group.id" type="button" :aria-label="cw('watchRenameGroup')" @click="controller.renameGroup(group.id)"><IconPencil :size="13" /></button><button v-if="group.id" type="button" :aria-label="cw('watchRemoveGroup')" @click="removeGroup(group.id)"><IconX :size="13" /></button></div></td></tr>
+          <tr v-for="id in group.symbols" :key="id" :class="{ selected: activeSymbolId === id }" draggable="true"
+            @dragstart="startDrag($event, id)" @dragend="dragIndex = -1" @dragover.prevent @drop.prevent="controller.moveWatch(watchSymbols.indexOf(id),group.id)" @pointerenter="emit('preload', id)" @click="emit('select', id)">
+            <td :title="symbolTitle(id)"><div class="watch-symbol-cell"><button type="button" class="watch-flag" :class="{'watch-flag-set':!!settings.flags[id]}" :style="{color:settings.flags[id]||undefined}" :aria-label="cw('watchFlag')" :title="cw('watchFlag')" @click.stop="controller.cycleFlag(id)"><IconFlag :size="12" :fill="settings.flags[id]?'currentColor':'none'" /></button><button class="watch-symbol" type="button" :aria-label="symbolTitle(id)" :aria-pressed="activeSymbolId === id" @focus="emit('preload', id)" @click.stop="emit('select', id)">
               <WorkspaceSymbolIcon :symbol="symbolsById.get(id)" :fallback="id" /><span>{{ displaySymbol(id) }}</span>
-            </button></td>
-            <td :class="quoteClass(id)" :title="priceText(quotes[id]?.price)">{{ priceText(quotes[id]?.price) }}</td>
-            <td :class="quoteClass(id)" :title="signedText(quotes[id]?.change)">{{ signedText(quotes[id]?.change) }}</td>
-            <td :class="quoteClass(id)" :title="messageText(quotes[id]?.error ?? quotes[id]?.basis)">{{ percentText(quotes[id]?.change_pct) }}</td>
+            </button></div></td>
+            <td v-for="column in settings.columns" :key="column" :class="['price','change','change_pct'].includes(column)?quoteClass(id):''" :title="column==='change_pct'?messageText(quotes[id]?.error ?? quotes[id]?.basis):cellText(id,column)">{{ cellText(id,column) }}</td>
             <td><button class="watch-remove" type="button" :disabled="controller.managing.value" :aria-label="cw('removeSymbol', { symbol: displaySymbol(id) })" :title="cw('removeSymbol', { symbol: displaySymbol(id) })" @click.stop="controller.removeWatch(id)"><IconX :size="14" stroke="1.25" /></button></td>
           </tr>
+          </template>
         </tbody>
       </table>
       <div v-else-if="watchlist" class="watch-empty"><p>{{ cw('emptyWatchlist') }}</p><button type="button" class="mt-2 underline" @click="emit('add')">{{ cw('addWatchSymbol') }}</button></div>
@@ -49,7 +57,7 @@
 
       <AppFeedback :message="messageText(activeQuote?.error)" />
       <dl>
-        <dt>{{ cw('unit') }}</dt><dd>{{ activeSymbol.metadata?.quote_unit === 'points' ? symbolUnit(activeSymbol) : activeSymbol.metadata?.basecurrency ?? cw('notProvided') }}</dd>
+        <dt>{{ cw('unit') }}</dt><dd>{{ activeSymbol.metadata?.quote_unit ? symbolUnit(activeSymbol) : activeSymbol.metadata?.basecurrency ?? cw('notProvided') }}</dd>
         <dt>{{ cw(activeSymbol.metadata?.quote_unit === 'points' ? 'quoteUnit' : 'quoteCurrency') }}</dt><dd>{{ symbolUnit(activeSymbol) }}</dd>
         <dt>{{ cw('change') }}</dt><dd>{{ priceText(activeQuote?.change) }}</dd>
         <dt>{{ cw('minimumTick') }}</dt><dd>{{ activeSymbol.metadata?.mintick ?? cw('notProvided') }}</dd>
@@ -63,12 +71,16 @@
 
 <script setup lang="ts">
 import AppFeedback from '@/components/AppFeedback.vue'
-import { computed, ref } from 'vue'
+import { computed, ref, onBeforeUnmount } from 'vue'
 import IconPlus from '@tabler/icons-vue/icons/IconPlus'
 import IconX from '@tabler/icons-vue/icons/IconX'
 import IconDots from '@tabler/icons-vue/icons/IconDots'
 import IconCheck from '@tabler/icons-vue/icons/IconCheck'
-import IconChevronDown from '@tabler/icons-vue/icons/IconChevronDown'
+import IconCopy from '@tabler/icons-vue/icons/IconCopy'
+import IconFolderPlus from '@tabler/icons-vue/icons/IconFolderPlus'
+import IconFileImport from '@tabler/icons-vue/icons/IconFileImport'
+import IconFileExport from '@tabler/icons-vue/icons/IconFileExport'
+import IconFlag from '@tabler/icons-vue/icons/IconFlag'
 import IconPlaylistAdd from '@tabler/icons-vue/icons/IconPlaylistAdd'
 import IconPencil from '@tabler/icons-vue/icons/IconPencil'
 import IconListDetails from '@tabler/icons-vue/icons/IconListDetails'
@@ -81,6 +93,8 @@ import { useModalDialog } from '@/composables/useModalDialog'
 import { cw, formatDate, formatNumber, messageText, workspaceMarketLabel, symbolName, symbolUnit, symbolTicker } from '@/modules/chartWorkspace/locale'
 import type { ChartSymbol } from '@/modules/chartWorkspace/api'
 import type { WorkspaceWatchlists } from '@/modules/chartWorkspace/workspaceWatchlists'
+import { WATCH_COLUMNS, importWatchlist, watchlistText, type WatchColumn, type WatchSort } from '@/modules/chartWorkspace/watchlistModel'
+import { chartApi } from '@/modules/chartWorkspace/api'
 
 const props = defineProps<{
   controller: WorkspaceWatchlists
@@ -98,13 +112,16 @@ const sourceHint = computed(() => {
   return cw('delayedIndexSource', { source: String(metadata?.intraday_source ?? 'Yahoo Finance'),
     minuteDays: days?.['1m'] ?? 29, otherDays: days?.['5m'] ?? 59, hourDays: days?.['1h'] ?? 729 })
 })
-const emit = defineEmits<{ add: []; select: [id: string]; preload: [id: string]; close: [] }>()
-const { watchlists, watchlist, watchlistId, watchSymbols, pendingWatch, quotes, dragIndex } = props.controller
+const emit = defineEmits<{ add: []; select: [id: string]; preload: [id: string]; close: []; discovered: [symbols: ChartSymbol[]] }>()
+const { watchlists, watchlist, watchlistId, watchSymbols, pendingWatch, quotes, dragIndex, settings } = props.controller
 const { dialogRef } = useModalDialog(computed(() => props.visible && props.compact && !props.embedded), () => emit('close'))
 const symbolsById = computed(() => new Map(props.symbols.map(item => [item.id, item])))
 const activeSymbol = computed(() => symbolsById.value.get(props.activeSymbolId))
 const activeQuote = computed(() => quotes.value[props.activeSymbolId])
 const editing = ref(false)
+const importFile = ref<HTMLInputElement>(), importing = ref(false), importError = ref('')
+let disposed = false
+onBeforeUnmount(() => { disposed = true })
 const optionsMenu = ref<InstanceType<typeof WorkspacePopover>>()
 const {t}=useI18n(),confirmation=ref<InstanceType<typeof AppConfirmDialog>>()
 async function removeList(){optionsMenu.value?.close();const list=watchlist.value;if(list&&await confirmation.value?.confirm(list.name,t('ui.deleteWatchlistContents')))await props.controller.deleteWatchlist()}
@@ -123,14 +140,66 @@ const quoteClass = (id: string) => {
   const change = quotes.value[id]?.change ?? 0
   return change > 0 ? 'watch-up' : change < 0 ? 'watch-down' : ''
 }
-function startDrag(event: DragEvent, index: number) {
-  dragIndex.value = index
-  event.dataTransfer?.setData('text/plain', watchSymbols.value[index])
+const columnLabel = (column: WatchColumn) => cw(({price:'lastPrice',change:'change',change_pct:'changePercent',market:'watchMarketColumn',currency:'quoteCurrency',updated_at:'updatedAt'})[column])
+function cellText(id: string, column: WatchColumn) {
+  const quote = quotes.value[id]
+  return column === 'price' ? priceText(quote?.price) : column === 'change' ? signedText(quote?.change)
+    : column === 'change_pct' ? percentText(quote?.change_pct) : column === 'market' ? workspaceMarketLabel(id)
+    : column === 'currency' ? symbolUnit(symbolsById.value.get(id)) : quote?.updated_at ? formatDate(quote.updated_at, true) : '—'
+}
+const rowGroups = computed(() => {
+  const sort = settings.value.sort, ids = [...watchSymbols.value]
+  if (sort) ids.sort((a,b) => {
+    const value = (id: string): string | number | null => sort.column === 'symbol' ? displaySymbol(id) : ['market','currency'].includes(sort.column)
+      ? cellText(id,sort.column as WatchColumn) : (quotes.value[id]?.[sort.column as 'price'] as number | null | undefined) ?? null
+    const left=value(a),right=value(b)
+    if (left==null||typeof left==='number'&&!Number.isFinite(left)) return right==null?0:1
+    if (right==null||typeof right==='number'&&!Number.isFinite(right)) return -1
+    const compare=typeof left==='number'&&typeof right==='number'?left-right:String(left).localeCompare(String(right))
+    return (sort.direction==='asc'?compare:-compare)||watchSymbols.value.indexOf(a)-watchSymbols.value.indexOf(b)
+  })
+  return [{id:'',name:cw('watchUngrouped')},...settings.value.groups].map(group=>({...group,symbols:ids.filter(id=>(settings.value.symbolGroups[id]??'')===group.id)}))
+})
+function sortBy(column: NonNullable<WatchSort>['column']) {
+  const current=settings.value.sort
+  void props.controller.setSort(current?.column===column?current.direction==='asc'?{column,direction:'desc'}:null:{column,direction:'asc'})
+}
+const sortDirection = (column: string) => settings.value.sort?.column===column?settings.value.sort.direction==='asc'?'ascending':'descending':'none'
+const sortArrow = (column: string) => settings.value.sort?.column===column?settings.value.sort.direction==='asc'?' ↑':' ↓':''
+function toggleColumn(column: WatchColumn, visible: boolean) { void props.controller.setColumns(visible?WATCH_COLUMNS.filter(key=>key===column||settings.value.columns.includes(key)):settings.value.columns.filter(key=>key!==column)) }
+async function removeGroup(id: string) { const group=settings.value.groups.find(item=>item.id===id);if(group&&await confirmation.value?.confirm(group.name,cw('watchRemoveGroupHint')))await props.controller.removeGroup(id) }
+function dropGroup(group: string) { const id=watchSymbols.value[dragIndex.value];dragIndex.value=-1;if(id)void props.controller.assignGroup(id,group) }
+async function importList(event: Event) {
+  const field=event.target as HTMLInputElement,file=field.files?.[0];field.value=''
+  if (!file||importing.value) return
+  importing.value=true;importError.value=''
+  try {
+    const catalog=await chartApi.symbols(undefined,{waitForRefresh:true})
+    const imported=importWatchlist(await file.text(),catalog,file.name.replace(/\.[^.]+$/,''))
+    if(disposed)return
+    emit('discovered',catalog);await props.controller.createList(imported.name,imported.data)
+  } catch(cause) {
+    const error=cause as Error&{symbols?:string[]}
+    importError.value=cause instanceof SyntaxError?cw('watchImportInvalid'):['watchImportInvalid','watchImportEmpty'].includes(error.message)?cw(error.message)
+      :error.message==='watchImportUnknown'?cw('watchImportUnknown',{symbols:error.symbols?.join(', ')??''}):messageText(error.message)
+  } finally {importing.value=false}
+}
+function downloadList(plain: boolean) {
+  const list=watchlist.value;if(!list)return
+  const text=plain?watchlistText(list.data,props.symbols):JSON.stringify({format:'opentrading-watchlist',version:1,name:list.name,data:list.data},null,2)
+  const url=URL.createObjectURL(new Blob([text],{type:plain?'text/plain;charset=utf-8':'application/json;charset=utf-8'})),link=document.createElement('a')
+  link.href=url;link.download=list.name.replace(/[<>:"/\\|?*]/g,'_')+(plain?'.txt':'.json');link.click();setTimeout(()=>URL.revokeObjectURL(url),1000)
+}
+function startDrag(event: DragEvent, id: string) {
+  dragIndex.value = watchSymbols.value.indexOf(id)
+  if(settings.value.sort)void props.controller.setSort(null)
+  event.dataTransfer?.setData('text/plain', id)
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
 }
 </script>
 
 <style scoped>
+.watch-symbol-cell{display:flex;align-items:center;min-width:0}.watch-rows .watch-symbol-cell .watch-symbol{min-width:0;flex:1;width:auto}.watch-flag{display:grid;place-items:center;flex:0 0 16px;min-width:16px;height:28px;padding:0!important;color:var(--ui-muted);opacity:0}.watch-flag-set,.watch-rows tr:hover .watch-flag,.watch-rows tr:focus-within .watch-flag{opacity:1}.watch-group>td{height:32px;background:var(--ui-toolbar);color:var(--ui-muted)}.watch-group>td>div{display:flex;align-items:center;gap:4px}.watch-group strong{font-size:11px;font-weight:600;flex:1}.watch-group button{display:grid;place-items:center;width:24px;height:24px}.watch-rows th>button{width:100%;height:100%;padding:0;font:inherit;text-align:inherit}.watch-columns summary{padding:8px 10px;cursor:pointer}.watch-columns label{display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 12px;font-size:12px}.watch-columns input{accent-color:var(--ui-accent)}@media(pointer:coarse){.watch-flag{opacity:1;flex-basis:32px;min-width:32px;height:44px}.watch-group button{width:44px;height:44px}}
 .watch-panel { display: flex; flex: 0 0 auto; flex-direction: column; min-width: 320px; max-width: 520px; min-height: 0; background: var(--ui-panel); color: var(--ui-text); font-size: 13px; outline: none; }
 .watch-panel.watch-embedded { flex: 1; min-width: 0; max-width: none; }
 .watch-header { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 48px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--ui-border); }

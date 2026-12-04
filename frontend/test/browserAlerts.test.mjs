@@ -324,7 +324,7 @@ test('chart alerts add directly and reuse settings saved through the alert dialo
         const action=()=>document.querySelector('.vela-menu[data-state="open"] [data-vei-id*="opentrading-price-alert-"]');
         await wait(action);
         const rows=[...action().parentElement.querySelectorAll(':scope > .vela-menu-item')];
-        if(rows[0]?.dataset.veiId!=='reset-view'||rows[1]!==action())throw Error('Add alert must directly follow reset view');
+        if(rows[0]?.dataset.veiId!=='reset-view'||rows[1]?.dataset.veiId!=='invert'||rows[2]!==action())throw Error('Expected reset view, invert chart, then add alert');
         action().click();await wait(()=>!controller.saving.value&&controller.alerts.value.length===expected);await settle();
       };
       const errors=[];window.addEventListener('error',e=>errors.push(e.message));

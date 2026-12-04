@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { browserSession } from './helpers/browserSession.mjs'
+import { mountWorkspace } from './helpers/workspaceHarness.mjs'
 
 test('workspace panels, layout links, settings and themes stay consistent across active charts', {
   timeout: 60_000, skip: process.env.OPENTRADING_TEST_COLLECT === '1' || !process.env.OPENTRADING_TEST_BROWSER,
@@ -47,8 +48,8 @@ test('workspace panels, layout links, settings and themes stay consistent across
       await waitFor(() => workspace.active.chart.getVisibleRange()); await settle();
       return { tabs: document.querySelectorAll('.cw-sidebar [role=tab]').length,
         watchlist: document.querySelector('.cw-sidebar .watch-header select').selectedOptions[0].textContent,
-        directWatchlist: document.querySelector('.cw-sidebar').firstElementChild.classList.contains('watch-panel'),
-        nativePanelButtons: document.querySelectorAll('.cw-native-tools [data-panel]').length,
+        directWatchlist: !!document.querySelector('.cw-sidebar > .watch-panel.watch-embedded'),
+        nativePanelButtons: document.querySelectorAll('.cw-native-tools .vela-widget-panels button').length,
         oldSettings: !!document.querySelector('.cw-header .cw-sync'), sync: workspace.sync.state(), errors };
     `)
     assert.equal(initial.tabs, 0)
@@ -73,18 +74,23 @@ test('workspace panels, layout links, settings and themes stay consistent across
       const secondSelection = selected();
       workspace.setActiveCell(first.id); await settle();
       const firstSelection = selected(), saved = setup.panels.snapshot();
-      for (const rightTab of ['objects', 'dataWindow']) {
+      for (const rightTab of ['news', 'economic', 'objects', 'dataWindow']) {
         const legacy = setup.chart.snapshot(); legacy.panels = { open: rightTab, pinned: ['objects', 'dataWindow'] };
         setup.chart.restore({ state: legacy }); setup.panels.restore({ ...saved, rightTab, state: legacy }); await settle();
       }
+      workspace.active.chart.renderer.applyConfig({marks:{groups:{news:true,'news-notifications':true,economic:true}}});
+      const removedEventDetails={nodes:document.querySelectorAll('.cw-sidebar-tabs,.cw-market-events,.cw-news-toast').length,cells:workspace.cells().map(cell=>({id:cell.id,marks:cell.chart.marks.all().map(mark=>mark.id),groups:cell.chart.marks.groups().map(group=>group.id)}))};
+      const removedEvents = !removedEventDetails.nodes && removedEventDetails.cells.every(cell => !cell.marks.length && !cell.groups.length);
       const retiredPanels = document.querySelectorAll('.cw-sidebar [role=tab],.cw-sidebar .vela-ot,.cw-sidebar .vela-dw').length;
       const duplicateDock = !!document.querySelector('.cw-chart .vela-panel:not([hidden])');
+      const restoredPanel = workspace.getState().panels?.open;
+      const cleared = setup.chart.snapshot(); cleared.panels = { ...cleared.panels, open: undefined, pinned: [] }; setup.chart.restore({ state: cleared }); await settle();
       document.querySelector('.cw-sidebar .watch-close').click(); await settle();
       const closed = getComputedStyle(document.querySelector('.cw-sidebar')).display === 'none';
       setup.panels.restore({ ...saved, rightOpen: false, state: { panels: { open: 'objects' } } }); await settle();
       const remainsClosed = getComputedStyle(document.querySelector('.cw-sidebar')).display === 'none';
       [...document.querySelectorAll('.cw-header > button')].find(button => button.getAttribute('aria-label') === '右侧栏').click(); await settle();
-      return { rows, secondSelection, firstSelection, savedTab: Object.hasOwn(saved, 'rightTab'), retiredPanels, duplicateDock, closed, remainsClosed,
+      return { rows, secondSelection, firstSelection, savedTab: Object.hasOwn(saved, 'rightTab'), retiredPanels, removedEvents, removedEventDetails, duplicateDock, restoredPanel, closed, remainsClosed,
         reopened: getComputedStyle(document.querySelector('.cw-sidebar')).display !== 'none', errors };
     `)
     assert.deepEqual(panels.rows, ['BTCUSDT', 'ETHUSDT'])
@@ -92,7 +98,9 @@ test('workspace panels, layout links, settings and themes stay consistent across
     assert.equal(panels.firstSelection, 'BTCUSDT')
     assert.equal(panels.savedTab, false)
     assert.equal(panels.retiredPanels, 0)
-    assert.equal(panels.duplicateDock, false)
+    assert.equal(panels.removedEvents, true,JSON.stringify(panels.removedEventDetails))
+    assert.equal(panels.duplicateDock, true)
+    assert.equal(panels.restoredPanel, 'dataWindow')
     assert.equal(panels.closed, true)
     assert.equal(panels.remainsClosed, true)
     assert.equal(panels.reopened, true)
@@ -113,7 +121,7 @@ test('workspace panels, layout links, settings and themes stay consistent across
       menu.querySelector('input[value="4"]').click(); await waitFor(() => workspace.cells().length === 4); await settle(); menu.open = false;
       return { defaultLinks, linked, independent, restoredIndependent, singleHasSync, errors };
     `)
-    assert.deepEqual(layout.defaultLinks, { crosshair: true, viewport: false, symbol: false, timeframe: false })
+    assert.deepEqual(layout.defaultLinks, { crosshair: true, viewport: false, symbol: false, timeframe: false, drawings: false })
     assert.deepEqual(layout.linked, ['15', '15'])
     assert.deepEqual(layout.independent, ['240', '15'])
     assert.equal(layout.restoredIndependent, true)
@@ -193,8 +201,8 @@ test('workspace panels, layout links, settings and themes stay consistent across
       assert.ok(mode.fields.every(field => field.contrast >= 4.5), JSON.stringify(mode))
       assert.ok(mode.labelContrast >= 4.5, JSON.stringify(mode))
       assert.ok(mode.floatingContrast >= 4.5, JSON.stringify(mode))
-      assert.equal(mode.width, 600)
-      assert.equal(mode.height, 440)
+      assert.ok(mode.width <= 480, JSON.stringify(mode))
+      assert.ok(mode.height < 440, JSON.stringify(mode))
     }
     assert.equal(themes.afterLayout, '#000000')
     assert.equal(themes.afterRestore, '#000000')
@@ -221,7 +229,8 @@ test('workspace panels, layout links, settings and themes stay consistent across
       theme.value = 'light'; await settle();
       const themeColor = getComputedStyle(sidebar).getPropertyValue('--ui-panel').trim();
       const header = sidebar.querySelector('.watch-header');
-      const directHeader = Math.abs(header.getBoundingClientRect().top - bounds.top) < 1;
+      const views = sidebar.querySelector('.cw-sidebar-views');
+      const directHeader = Math.abs(header.getBoundingClientRect().top - (views?.getBoundingClientRect().bottom ?? bounds.top)) < 1;
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); await settle();
       return { initiallyClosed, left: bounds.left, right: bounds.right, role, themeColor, directHeader,
         closed: getComputedStyle(sidebar).display === 'none', inert: document.querySelector('.cw-center').inert, errors };
@@ -235,5 +244,54 @@ test('workspace panels, layout links, settings and themes stay consistent across
     assert.equal(compact.inert, false)
     assert.deepEqual(compact.errors, [])
     await page.evaluate('app.unmount(); await settle()')
+  } finally { await page.close(); await session.close() }
+})
+
+test('workspace header stays on one row and its chart-style menu remains visible when the toolbar scrolls', {
+  timeout: 60_000, skip: process.env.OPENTRADING_TEST_COLLECT === '1' || !process.env.OPENTRADING_TEST_BROWSER,
+}, async () => {
+  const session = await browserSession({ publicSite: false })
+  const page = await session.page(await session.context())
+  try {
+    await page.viewport(1760, 900)
+    assert.deepEqual(await mountWorkspace(page), [])
+    for (const width of [1760, 1440, 390]) {
+      await page.viewport(width, 900)
+      const result = await page.evaluate(`
+        await settle();
+        const header=document.querySelector('.cw-header');
+        const groups=[...header.children].map(node=>node.getBoundingClientRect()).filter(rect=>rect.width&&rect.height);
+        const rows=new Set(groups.map(rect=>Math.round(rect.top+rect.height/2))).size;
+        const trigger=header.querySelector('.vela-widget-style');
+        trigger.scrollIntoView({block:'nearest',inline:'nearest'});await settle();
+        trigger.click();
+        const menu=document.getElementById(trigger.getAttribute('aria-controls'));
+        await waitFor(()=>menu.dataset.state==='open');await settle();
+        const exposed=node=>{const rect=node.getBoundingClientRect();return node.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))};
+        const items=[...menu.querySelectorAll('.vela-menu-item')];
+        const first=exposed(items[0]),second=exposed(items[1]);
+        menu.scrollTop=menu.scrollHeight;await settle();const last=exposed(items.at(-1));
+        const bounds=menu.getBoundingClientRect();
+        const inside=bounds.left>=0&&bounds.right<=innerWidth&&bounds.top>=0&&bounds.bottom<=innerHeight;
+        menu.querySelector('[data-vei-id="line"]').click();await waitFor(()=>workspace.getState().charts.find(cell=>cell.id===workspace.active.id).priceStyle==='line');
+        trigger.click();await waitFor(()=>menu.dataset.state==='open');await settle();
+        menu.querySelector('[data-vei-id="candles"]').click();await waitFor(()=>workspace.getState().charts.find(cell=>cell.id===workspace.active.id).priceStyle==='candles');
+        trigger.click();await waitFor(()=>menu.dataset.state==='open');await settle();
+        menu.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+        await waitFor(()=>menu.dataset.state==='closed');await settle();
+        const escaped=!menu.parentElement.matches(':popover-open');
+        trigger.click();await waitFor(()=>menu.dataset.state==='open');await settle();
+        setup.chart.pause(true);await waitFor(()=>menu.dataset.state==='closed');await settle();
+        const paused=!menu.parentElement.matches(':popover-open');
+        return {rows,height:header.getBoundingClientRect().height,scrollable:header.scrollWidth>header.clientWidth,first,second,last,inside,escaped,paused,errors};
+      `)
+      assert.equal(result.rows, 1, JSON.stringify({ width, ...result }))
+      assert.ok(result.height <= 50, JSON.stringify({ width, ...result }))
+      assert.equal(result.first && result.second && result.last && result.inside, true, JSON.stringify({ width, ...result }))
+      assert.equal(result.escaped && result.paused, true)
+      if (width === 390) assert.equal(result.scrollable, true)
+      assert.deepEqual(result.errors, [])
+    }
+    await page.evaluate('app.unmount();await settle()')
   } finally { await page.close(); await session.close() }
 })

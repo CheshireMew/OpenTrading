@@ -16,6 +16,7 @@ const observationSymbol = (symbol: string) => {
 const archive = (kind: ResearchKind, id: string, expectedVersion: number, archived: boolean) => researchSetArchived(kind, id, expectedVersion, archived)
 
 export function alertTriggers(rule: ResearchAlertResponse, price: number, time: number) {
+  if(rule.configuration?.expiresAt&&Date.parse(String(rule.configuration.expiresAt))<=time)return false
   const threshold = rule.threshold, previous = rule.lastValue, second = rule.secondaryThreshold
   const above = previous != null && (previous < threshold && price >= threshold || previous === threshold && price > threshold)
   const below = previous != null && (previous > threshold && price <= threshold || previous === threshold && price < threshold)
@@ -27,6 +28,7 @@ export function alertTriggers(rule: ResearchAlertResponse, price: number, time: 
 const alertsChanged = () => window.dispatchEvent(new Event('opentrading:alerts-changed'))
 
 async function recordObservation(tx: IDBTransaction, rule: ResearchAlertResponse, price: number, observedAt: number, candidates = [price], checkedAt = observedAt) {
+  if(rule.configuration?.expiresAt&&Date.parse(String(rule.configuration.expiresAt))<=checkedAt){rule.enabled=false;await researchPut(tx,'alerts',rule);alertsChanged();return false}
   // Source time orders quotes/ticks; receipt time controls cooldown and the UI.
   // Keep browser-only metadata separate so existing saved rules need no migration.
   const stored = rule as ResearchAlertResponse & { lastObservedAt?: number; lastObservedVersion?: number }
@@ -40,8 +42,10 @@ async function recordObservation(tx: IDBTransaction, rule: ResearchAlertResponse
   if (matched !== undefined) {
     rule.lastTriggeredAt = evaluatedAt
     if (rule.configuration?.once ?? !!rule.configuration?.chartSymbolId) rule.enabled = false
-    await researchEvent(tx, 'alert', rule, 'alert_triggered', { value: matched, threshold: rule.threshold,
-      notificationChannels: rule.notificationChannels, configuration: rule.configuration })
+    const pushed = (await researchAll(tx,'events','entity',rule.id)).some(event => event.kind === 'alert_triggered' && event.payload?.push &&
+      event.payload.ruleVersion === rule.version && ((rule.configuration?.once ?? false) || Math.abs(Date.parse(event.occurredAt)-checkedAt)<10000))
+    if (!pushed) await researchEvent(tx, 'alert', rule, 'alert_triggered', { value: matched, threshold: rule.threshold,
+      notificationChannels: rule.notificationChannels, configuration: rule.configuration, ruleVersion: rule.version })
   }
   if (finishedAlert(rule)) researchObjectStore(tx, 'alerts').delete(rule.id)
   else await researchPut(tx, 'alerts', rule)
@@ -57,7 +61,7 @@ export async function evaluateBrowserPriceAlerts(message: MarketBarMessage, snap
     let triggered = 0
     for (const snapshot of snapshots) {
       const rule = await researchGet(tx, 'alerts', snapshot.id)
-      if (!rule?.enabled || rule.archivedAt || rule.version !== snapshot.version || rule.configuration?.chartSymbolId !== message.symbol) continue
+      if (!rule?.enabled || rule.archivedAt || rule.version !== snapshot.version || rule.configuration?.technical || rule.configuration?.chartSymbolId !== message.symbol) continue
       const baselineAt = Number(rule.configuration.initialObservedAt)
       if (baselineAt && observedAt <= baselineAt) continue
       const delayed = message.symbol.startsWith('index:')
@@ -77,7 +81,7 @@ export async function evaluateBrowserPriceAlerts(message: MarketBarMessage, snap
 }
 async function evaluateAlerts(signal?: AbortSignal) {
   const started = Date.now()
-  const rules = await researchTransaction('readonly', tx => researchAll(tx, 'alerts', 'enabled', 1))
+  const rules = (await researchTransaction('readonly', tx => researchAll(tx, 'alerts', 'enabled', 1))).filter(rule=>!rule.configuration?.technical)
   if (!rules.length) return { evaluatedAt: now(), ruleCount: 0, evaluatedCount: 0, triggeredCount: 0, unavailableCount: 0 }
   const ids = [...new Set(rules.filter(row => row.configuration?.chartSymbolId).map(row => String(row.configuration!.chartSymbolId)))]
   const prices = new Map<string, Record<string, any>>()

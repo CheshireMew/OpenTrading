@@ -136,7 +136,7 @@
               </div>
             </details>
           </template>
-          <div v-else class="flex min-h-[28rem] items-center justify-center p-8 text-center app-muted">
+          <div v-else class="app-empty-state app-muted">
             <p>{{ t('research.chooseOrCreateWatchlist') }}</p>
           </div>
         </section>
@@ -262,7 +262,7 @@
               <p v-if="!filteredEvents.length" class="py-8 text-center text-sm app-muted">{{ t('research.noEvents') }}</p>
             </div>
           </template>
-          <div v-else class="flex min-h-[28rem] items-center justify-center p-8 text-center app-muted">
+          <div v-else class="app-empty-state app-muted">
             <p>{{ t('research.chooseAsset') }}</p>
           </div>
         </section>

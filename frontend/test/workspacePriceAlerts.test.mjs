@@ -30,6 +30,7 @@ function setup(api = {}, options = {}) {
     '@/modules/research/api': { researchApi }, '@/modules/research/alertDelivery': { prepareAlertAudio: async () => true, enableAlertDelivery: options.enableDelivery ?? (async () => {}), deliverAlertEvent: async event => { delivered.push(event) } },
     './chartPresentation': { WorkspaceRenderer: { forHost: () => renderer } }, './api': { chartApi: { quotes: async () => { quoteCalls++; return options.quotes ?? [{ price: 95, updated_at: Date.now() }] } } },
     './replayPriceAlerts': replayMatcher,
+    './technicalAlertRules': { armTechnicalSpec: async () => { throw Error('Unexpected technical computation in a price-alert test') } },
     './provider': { fromVela: () => 'binance:spot:BTCUSDT' }, './locale': { cw: key => key, formatNumber: String, workspaceMarketLabel: id => id },
   }
   const cache = new Map()

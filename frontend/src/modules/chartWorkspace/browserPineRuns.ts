@@ -1,7 +1,11 @@
 import type { PineRun, PineRunRequest, PineRecords, ChartBars } from './generatedContracts'
 import { browserPineStore } from '@/modules/personal/browserStore'
 import type { SavedPineRun } from '@/modules/personal/browserPineStore'
+import type { PineHistoryQuery } from '@/modules/personal/browserPineStore'
 import { ApiRequestError } from '@/api/request'
+import {validatePineHistoryPage} from './pineHistory.mjs'
+import {periodEnd,hasTradingSessions,isTickTimeframe} from './intervals.mjs'
+import {cw} from './locale'
 
 type RunControl = {
   worker?: Worker; abort: AbortController; timer?: ReturnType<typeof setTimeout>; stop?: () => void
@@ -96,30 +100,23 @@ async function compute(id: string, request: PineRunRequest, control: RunControl)
       const query = new URLSearchParams({ symbol: request.symbol, timeframe: request.timeframe, start: String(cursor), end: String(request.end), limit: '1000' })
       const response = await fetch('/api/v1/chart-workspace/bars?' + query, { signal: control.abort.signal })
       if (!response.ok) throw new Error(`Market history unavailable (${response.status})`)
-      const data: ChartBars = await response.json()
-      symbol = data.symbol
-      if (symbol.close_only || !['spot', 'usdm'].includes(symbol.market)) throw new Error('Strategy testing requires full OHLC data')
-      const batch = data.bars.filter(bar => bar.closed && bar.closeTime <= request.end)
-      if (!batch.length) break
-      if (batch[0]!.time < cursor || batch[batch.length - 1]!.closeTime <= cursor) throw new Error('Market history pagination did not advance')
-      for (let index = 0; index < batch.length; index++) {
-        const bar = batch[index]!, previous = index ? batch[index - 1] : bars[bars.length - 1]
-        if (previous && previous.closeTime !== bar.time) throw new Error('Market history contains a gap')
-        if (![bar.open, bar.high, bar.low, bar.close, bar.volume ?? 0].every(Number.isFinite) || bar.low > Math.min(bar.open, bar.close) || Math.max(bar.open, bar.close) > bar.high || (bar.volume ?? 0) < 0) throw new Error('Invalid OHLCV data')
+      let data: ChartBars = await response.json()
+      if(hasTradingSessions(data.symbol)&&!data.replay_coverage){
+        const verified=await fetch('/api/v1/chart-workspace/replay/bars?'+query,{signal:control.abort.signal})
+        if(!verified.ok)throw new Error(`Market history unavailable (${verified.status})`)
+        data=await verified.json()
       }
+      symbol = data.symbol
+      const {bars:batch,nextStart}=validatePineHistoryPage(data,{start:cursor,end:request.end,previous:bars[bars.length-1]})
+      if (!batch.length){if(nextStart!=null&&nextStart>cursor&&nextStart<request.end){cursor=nextStart;continue}break}
       bars.push(...batch)
       cursor = batch[batch.length - 1]!.closeTime
       await patch(id, { progress: { phase: 'loading', mode: 'indeterminate', completed: bars.length, total: null, unit: 'candles' } })
     }
     if (!active.has(id) || control.closing) return
     if (!symbol || bars.length < 2) throw new Error('At least two closed candles are required')
-    const nextBoundary = (time: number) => {
-      if (request.timeframe === '1M') { const date = new Date(time); date.setUTCMonth(date.getUTCMonth() + 1, 1); date.setUTCHours(0, 0, 0, 0); return +date }
-      const match = /^(\d+)([mhdw])$/.exec(request.timeframe)
-      if (!match) throw new Error('Unsupported timeframe')
-      return time + Number(match[1]) * ({ m: 60000, h: 3600000, d: 86400000, w: 604800000 }[match[2]!]!)
-    }
-    if (bars[0]!.time >= nextBoundary(request.start) || nextBoundary(bars[bars.length - 1]!.closeTime) <= request.end) throw new Error('The requested history is incomplete')
+    const nextBoundary = (time:number)=>periodEnd(time,request.timeframe)
+    if (!hasTradingSessions(symbol)&&!['alpha','web3'].includes(symbol.market)&&(bars[0]!.time >= nextBoundary(request.start) || nextBoundary(bars[bars.length - 1]!.closeTime) <= request.end)) throw new Error('The requested history is incomplete')
     await patch(id, { status: 'running', progress: { phase: 'computing', mode: 'indeterminate', completed: null, total: null, unit: null } })
     const worker = control.worker = new Worker(new URL('./backtest.worker.ts', import.meta.url), { type: 'module' })
     await new Promise<void>((resolve, reject) => {
@@ -145,6 +142,7 @@ async function compute(id: string, request: PineRunRequest, control: RunControl)
   }
 }
 async function run(request: PineRunRequest): Promise<PineRun> {
+  if(isTickTimeframe(request.timeframe))throw Error(cw('tickStrategyUnavailable'))
   if (active.size >= 2) throw new Error('Wait for the current backtest to finish')
   if (!request.script_source || !Number.isFinite(request.start) || !Number.isFinite(request.end) || request.start >= request.end) throw new Error('Invalid backtest request')
   const id = crypto.randomUUID(), value: PineRun = { id, status: 'loading', progress: { phase: 'loading', mode: 'indeterminate', completed: null, total: null, unit: null }, created_at: Date.now(), request: copy(request), recording: 'report', summary: {}, provenance: {} }
@@ -178,6 +176,25 @@ export const browserPineRuns = {
   runs: async (): Promise<PineRun[]> => {
     const entries = await browserPineStore.list()
     return Promise.all(entries.map(async row => (await recover(row)).run)).then(rows => rows.sort((a, b) => b.created_at - a.created_at))
+  },
+  runPage: async (query: PineHistoryQuery = {}) => {
+    await Promise.all((await browserPineStore.pending()).map(recover))
+    return browserPineStore.page(query)
+  },
+  removeRuns: async (ids: string[]) => {
+    const keys = [...new Set(ids)].sort()
+    if (!keys.length || keys.length > 200) throw new Error('Select between 1 and 200 backtests')
+    const remove = async (index: number): Promise<number> => {
+      const id = keys[index]
+      if (id === undefined) return browserPineStore.remove(keys)
+      if (active.has(id)) throw new Error('Stop the backtest and wait for it to finish before deleting')
+      if (!navigator.locks) return remove(index + 1)
+      return navigator.locks.request(prefix + id, { ifAvailable: true }, lock => {
+        if (!lock) throw new Error('Stop the backtest and wait for it to finish before deleting')
+        return remove(index + 1)
+      })
+    }
+    return { deleted: await remove(0) }
   },
   getRun: async (id: string): Promise<PineRun> => copy((await saved(id)).run),
   cancel: async (id: string): Promise<PineRun> => {

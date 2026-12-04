@@ -1,6 +1,6 @@
 <template>
   <div class="app-page">
-    <div class="app-page-inner-wide flex flex-col gap-6">
+    <div class="app-page-inner-wide settings-page-inner">
       <header class="app-workspace-header"><h1 class="app-title">{{ $t('settings.title') }}</h1></header>
       <nav class="settings-section-nav" :aria-label="$t('settings.title')"><a href="#settings-preferences">{{ $t('workspaceViews.preferences') }}</a><a href="#settings-browser-data">{{ $t('chartWorkspace.browserDataTitle') }}</a><a v-if="!PUBLIC_SITE" href="#settings-model">{{ $t('workspaceViews.model') }}</a><a href="#settings-runtime">{{ $t('ui.runtime') }}</a></nav>
 
@@ -169,7 +169,8 @@ const {
 </style>
 
 <style scoped>
-.settings-section-nav { display:flex; flex-wrap:wrap; gap:8px 24px; border-bottom:1px solid var(--ui-border); }
+.settings-page-inner { gap:0; }
+.settings-section-nav { display:flex; flex-wrap:wrap; gap:8px 24px; margin-top:12px; border-bottom:1px solid var(--ui-border); }
 .settings-section-nav a { display:block; padding:10px 0 14px; font-size:13px; color:var(--ui-muted); }
 .settings-section-nav a:hover { color:var(--ui-accent); }
 .app-settings-section { scroll-margin-top:16px; }

@@ -9,6 +9,7 @@ import { periodEnd } from './replayModel'
 import { cw } from './locale'
 import { PATTERN_RANGE_LAYER, type PatternRangeSource } from './patternRangeLayer'
 import { readPatternDefaults, writePatternDefaults } from './patternDefaults'
+import {isTickTimeframe} from './intervals.mjs'
 
 const CURRENT_BARS = 20
 
@@ -24,7 +25,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
   const layers = new Map<string, { renderer: WorkspaceRenderer; source: PatternRangeSource; remove: () => void }>()
   const busy = computed(() => submitting.value || ['queued', 'running'].includes(job.value?.status ?? ''))
   const symbol = computed(() => { revision.value; return deps.symbols.value.find(info => info.id === fromVela(deps.workspace.value?.active.symbol ?? '')) })
-  const available = computed(() => { const info=symbol.value; return !!info && ['spot','usdm'].includes(info.market) && info.symbol.toUpperCase().replace(/[-/]/g,'')==='BTC'+info.currency.toUpperCase() })
+  const available = computed(() => { const info=symbol.value; return !isTickTimeframe(timeframe.value)&&!!info && ['spot','usdm'].includes(info.market) && info.symbol.toUpperCase().replace(/[-/]/g,'')==='BTC'+info.currency.toUpperCase() })
   const timeframe = computed(() => { revision.value; return timeframes[deps.workspace.value?.active.timeframe ?? ''] ?? deps.workspace.value?.active.timeframe ?? '1h' })
   const timeZone = computed(() => { revision.value; const config = deps.workspace.value?.active.chart.renderer.getConfig() as ChartConfig | undefined; return config?.timeScale.timezone ?? symbol.value?.timezone ?? 'Asia/Shanghai' })
   const result = computed(() => job.value?.result)
@@ -39,6 +40,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
     revision.value; open.value
     const source = layers.get(deps.workspace.value?.active.id ?? '')?.source
     const tf = timeframe.value, ceiling = cutoff(), bounds = range.value
+    if(isTickTimeframe(tf))return []
     const rows = (source?.bars ?? []).filter(bar => periodEnd(bar.time, tf) <= ceiling &&
       (!bounds || (bar.time >= bounds.start && bar.time < bounds.end)))
     return (bounds ? rows : rows.slice(-bars.value)).map(bar => ({ ...bar, closeTime: periodEnd(bar.time, tf), closed: true }))
@@ -47,6 +49,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
   const current = computed(() => {
     revision.value; open.value
     const id = deps.workspace.value?.active.id ?? '', tf = timeframe.value, ceiling = cutoff()
+    if(isTickTimeframe(tf))return []
     const source = layers.get(id)?.source
     const rows = (source?.bars ?? []).filter(bar => bar.time < ceiling).slice(-CURRENT_BARS)
       .map(bar => ({ ...bar, closeTime: periodEnd(bar.time, tf), closed: periodEnd(bar.time, tf) <= ceiling }))
@@ -109,6 +112,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
         cell.chart.on('bar', bar => {
           if (deps.workspace.value?.active.id !== cell.id) return
           const tf = timeframes[cell.timeframe] ?? cell.timeframe
+          if(isTickTimeframe(tf))return
           tick.value = { cell: cell.id, timeframe: tf, bar: { ...bar, closeTime: periodEnd(bar.time, tf), closed: periodEnd(bar.time, tf) <= cutoff() } }
           revision.value++
         }),

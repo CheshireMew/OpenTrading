@@ -20,6 +20,155 @@ const prepare = `
 const request = { script_id: 'progress', script_version: 1, script_source: '//@version=6\nstrategy("Progress")\nplot(close)',
   symbol: 'binance:spot:BTCUSDT', timeframe: '1m', start: Date.UTC(2026, 0, 1), end: Date.UTC(2026, 0, 1) + 4001 * 60000, inputs: {}, props: {} }
 
+test('the real browser strategy worker honors daily trading-calendar coverage',options,async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context())
+  try{
+    const result=await page.evaluate(`
+      const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
+      const stamp=day=>Date.UTC(2024,0,day),days=[5,8,9,10];
+      const symbol={id:'fx:FX:EUR/USD',symbol:'EUR/USD',name:'EUR/USD',exchange:'FX',market:'fx',currency:'USD',timezone:'Etc/UTC',session:'regular',timeframes:['1d'],metadata:{mintick:.0001,pointvalue:1}};
+      const bars=days.map((day,i)=>({time:stamp(day),closeTime:stamp(day+1),open:100+i,high:102+i,low:99+i,close:101+i,volume:1,closed:true}));
+      let invalid=false;const endpoints=[];
+      window.fetch=async url=>{const address=new URL(url,location.origin),cursor=Number(address.searchParams.get('start'));endpoints.push(address.pathname);return new Response(JSON.stringify({symbol,timeframe:'1d',source:'fixture',bars:bars.filter(bar=>bar.time>=cursor),...address.pathname.includes('/replay/')?{replay_coverage:{complete:!invalid,non_trading_ranges:[{start:stamp(6),end:stamp(8)}]}}:{}}))};
+      const request={script_id:'daily',script_version:1,script_source:'//@version=6\\nstrategy("Daily",initial_capital=10000)\\nif bar_index==0\\n    strategy.entry("L",strategy.long,qty=1)\\nif bar_index==2\\n    strategy.close("L")',symbol:symbol.id,timeframe:'1d',start:stamp(5),end:stamp(11),inputs:{},props:{}};
+      const run=async()=>{const item=await pine.run(request);let report;const deadline=Date.now()+10000;do{report=await pine.getRun(item.id);if(Date.now()>deadline)throw Error('Daily run timed out');if(['queued','loading','running'].includes(report.status))await new Promise(resolve=>setTimeout(resolve,10))}while(['queued','loading','running'].includes(report.status));return report};
+      const completed=await run();invalid=true;const rejected=await run();return {status:completed.status,error:completed.error,trades:completed.summary?.analysis?.all?.trades,profit:completed.summary?.netprofit,rejected:rejected.status,rejection:rejected.error,verified:endpoints.includes('/api/v1/chart-workspace/replay/bars')};
+    `)
+    assert.equal(result.status,'completed',result.error);assert.equal(result.trades,1);assert.equal(result.profit,2);assert.equal(result.verified,true)
+    assert.equal(result.rejected,'failed');assert.match(result.rejection,/gap|calendar/)
+  }finally{await page.close()}
+})
+
+test('the browser Pine worker honors the close execution property with actual prices and bar indices',options,async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context())
+  try{
+    const result=await page.evaluate(`
+      const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
+      const symbol={id:input.symbol,symbol:'BTCUSDT',name:'BTC',exchange:'binance',market:'spot',currency:'USDT',timezone:'Etc/UTC',session:'24x7',metadata:{mintick:.01,pointvalue:1,mincontract:1},timeframes:['1m']};
+      const values=[[100,112,90,110],[120,135,115,130],[140,145,137,140]],bars=values.map(([open,high,low,close],i)=>({time:input.start+i*60000,closeTime:input.start+(i+1)*60000,open,high,low,close,volume:1,closed:true}));
+      window.fetch=async url=>{const cursor=Number(new URL(url,location.origin).searchParams.get('start'));return new Response(JSON.stringify({symbol,timeframe:'1m',source:'fixture',bars:bars.filter(bar=>bar.time>=cursor)}))};
+      const results=[];
+      for(const onClose of [false,true]){
+        const run=await pine.run({...input,end:input.start+3*60000,props:{process_orders_on_close:onClose},script_source:'//@version=6\\nstrategy("Closing property",initial_capital=10000)\\nif bar_index==0\\n    strategy.entry("L",strategy.long,qty=1)\\nif bar_index==1\\n    strategy.close("L")'});
+        let current;const deadline=Date.now()+10000;
+        do{current=await pine.getRun(run.id);if(Date.now()>deadline)throw Error('Closing worker timed out');if(['queued','loading','running'].includes(current.status))await new Promise(resolve=>setTimeout(resolve,10))}while(['queued','loading','running'].includes(current.status));
+        if(current.status!=='completed')throw Error(current.error);const trade=(await pine.records(run.id,'trades')).items[0];
+        results.push({entry:trade.entry_price,exit:trade.exit_price,entryBar:trade.entry_bar_index,exitBar:trade.exit_bar_index,entryTime:trade.entry_time,exitTime:trade.exit_time,adapter:current.provenance.adapter});
+      }
+      return results;
+    `,request)
+    assert.deepEqual(result,[{entry:120,exit:140,entryBar:1,exitBar:2,entryTime:request.start+60000,exitTime:request.start+120000,adapter:'opentrading-25'},
+      {entry:110,exit:130,entryBar:0,exitBar:1,entryTime:request.start+60000,exitTime:request.start+120000,adapter:'opentrading-25'}])
+  }finally{await page.close()}
+})
+
+test('the browser Pine worker applies OCA cancellation and records the extended adapter',options,async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context())
+  try{
+    const result=await page.evaluate(`
+      const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
+      const request={...input,end:input.start+3*60000,script_source:'//@version=6\\nstrategy("OCA",initial_capital=10000)\\nif bar_index==0\\n    strategy.order("sell",strategy.short,qty=1,stop=95,oca_name="entry",oca_type=strategy.oca.cancel)\\n    strategy.order("buy",strategy.long,qty=1,stop=105,oca_name="entry",oca_type=strategy.oca.cancel)'};
+      const symbol={id:request.symbol,symbol:'BTCUSDT',name:'BTC',exchange:'binance',market:'spot',currency:'USDT',timezone:'Etc/UTC',session:'24x7',metadata:{mintick:.01,pointvalue:1,mincontract:1},timeframes:['1m']};
+      const bars=Array.from({length:3},(_,i)=>({time:request.start+i*60000,closeTime:request.start+(i+1)*60000,open:100,high:106,low:94,close:100,volume:1,closed:true}));
+      window.fetch=async url=>{const cursor=Number(new URL(url,location.origin).searchParams.get('start'));return new Response(JSON.stringify({symbol,timeframe:'1m',source:'fixture',bars:bars.filter(bar=>bar.time>=cursor)}))};
+      const run=await pine.run(request);let current;const deadline=Date.now()+10000;
+      do{current=await pine.getRun(run.id);if(Date.now()>deadline)throw Error('OCA worker timed out');if(['queued','loading','running'].includes(current.status))await new Promise(resolve=>setTimeout(resolve,10))}while(['queued','loading','running'].includes(current.status));
+      return {status:current.status,error:current.error,size:current.summary.position_size,adapter:current.provenance.adapter};
+    `,request)
+    assert.equal(result.status,'completed',result.error);assert.equal(result.size,1);assert.equal(result.adapter,'opentrading-25')
+  }finally{await page.close()}
+})
+
+test('the tester account-currency control reaches the real browser worker and applies historical FX',options,async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context())
+  const start=Date.UTC(2026,0,5),day=86400000
+  instance.respond('/api/v1/chart-workspace/currency-rates',{from_currency:'USDT',to_currency:'EUR',rates:[.5,.8,.9,1].map((rate,index)=>({time:start+index*day,rate})),
+    sources:[{symbol:'EUR/USD',provider:'fixture',snapshot_hash:'browser-fx',coverage:'complete'}],nominal_currencies:['USDT']})
+  try{
+    const result=await page.evaluate(`
+      ${prepare}
+      const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
+      const source='//@version=6\\nstrategy("FX UI",initial_capital=1000,commission_type=strategy.commission.percent,commission_value=1)\\nif bar_index==0\\n    strategy.entry("L",strategy.long,qty=1)\\nif bar_index==2\\n    strategy.close("L")';
+      const symbol={id:input.symbol,symbol:'BTCUSDT',name:'BTC',exchange:'binance',market:'spot',currency:'USDT',timezone:'Etc/UTC',session:'24x7',metadata:{mintick:.01,pointvalue:1,mincontract:.00001},timeframes:['1d']};
+      const start=Date.UTC(2026,0,5),day=86400000,prices=[100,100,110,120];
+      const bars=prices.map((price,index)=>({time:start+index*day,closeTime:start+(index+1)*day,open:price,high:price+1,low:price-1,close:price,volume:1,closed:true}));
+      const original=window.fetch;
+      window.fetch=async(url,init)=>{
+        if(String(url).includes('/chart-workspace/bars?')){const cursor=Number(new URL(url,location.origin).searchParams.get('start'));return new Response(JSON.stringify({symbol,timeframe:'1d',source:'fixture',bars:bars.filter(bar=>bar.time>=cursor)}))}
+        return original(url,init);
+      };
+      const app=createApp(Tester,{symbol,timeframe:'1d',script:{id:'fx-ui',name:'FX UI',version:1,data:{source},updated_at:Date.now()},dark:false}).use(i18n);app.mount('#app');
+      try{
+        await waitFor(()=>!document.querySelector('.tester-controls button').disabled);
+        const local=value=>new Date(value-new Date(value).getTimezoneOffset()*60000).toISOString().slice(0,16);
+        const dates=document.querySelectorAll('.tester-controls input');[start,start+4*day].forEach((value,index)=>{dates[index].value=local(value);dates[index].dispatchEvent(new Event('input',{bubbles:true}))});
+        const select=[...document.querySelectorAll('.tester-properties label')].find(label=>label.textContent.startsWith('Account currency')).querySelector('select');
+        select.value='EUR';select.dispatchEvent(new Event('change',{bubbles:true}));await nextTick();
+        document.querySelector('.tester-controls button').click();
+        await waitFor(()=>document.querySelector('.run-status')?.textContent.includes('Completed')||document.querySelector('.run-status')?.textContent.includes('Failed'));
+        const state=app._instance.setupState,run=await pine.getRun(state.selectedId);
+        return {status:run.status,error:run.error,currency:run.request.props.currency,account:run.summary.account_currency,profit:run.summary.netprofit,commission:run.summary.commission,
+          source:run.provenance.currency_conversion.sources[0].snapshot_hash,assumptions:run.provenance.currency_conversion.nominal_currencies};
+      }finally{app.unmount()}
+    `,request)
+    assert.equal(result.status,'completed',result.error);assert.equal(result.currency,'EUR');assert.equal(result.account,'EUR')
+    assert.ok(Math.abs(result.profit-18)<1e-8);assert.ok(Math.abs(result.commission-2)<1e-8)
+    assert.equal(result.source,'browser-fx');assert.deepEqual(result.assumptions,['USDT'])
+  }finally{await page.close()}
+})
+
+test('browser Pine freezes financial, economic and corporate series and reports their sources',options,async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context()),start=Date.UTC(2026,0,5),day=86400000
+  instance.respond('/api/v1/chart-workspace/pine-data',req=>{
+    const query=new URL(req.url,'http://test').searchParams,kind=query.get('kind'),field=query.get('field')
+    const value=index=>kind==='financial'?100*(index+1):kind==='economic'?4+index:kind==='dividends'?.25+index*.01:kind==='earnings'?(field==='earnings_actual'?2+index*.2:1.8+index*.2):field==='splits_numerator'?4:1
+    return {kind,symbol:query.get('symbol'),field,period:query.get('period'),currency:['financial','dividends','earnings'].includes(kind)?'USD':'',unit:'fixture',
+      points:[{time:start,value:value(0)},{time:start+2*day,value:value(1)}],
+      sources:[{provider:'fixture',symbol:'test',url:'https://example.test',snapshot_hash:'browser-external'}],warnings:['External data source test.']}
+  })
+  try{
+    const result=await page.evaluate(`
+      const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
+      const start=Date.UTC(2026,0,5),day=86400000;
+      const symbol={id:input.symbol,symbol:'BTCUSDT',name:'BTC',exchange:'binance',market:'spot',currency:'USDT',timezone:'Etc/UTC',session:'24x7',metadata:{mintick:.01,pointvalue:1,mincontract:1},timeframes:['1d']};
+      const bars=[100,100,110,120].map((price,index)=>({time:start+index*day,closeTime:start+(index+1)*day,open:price,high:price+1,low:price-1,close:price,volume:1,closed:true}));
+      const original=fetch;
+      window.fetch=async(url,init)=>String(url).includes('/chart-workspace/bars?')?new Response(JSON.stringify({symbol,timeframe:'1d',source:'fixture',bars:bars.filter(bar=>bar.time>=Number(new URL(url,location.origin).searchParams.get('start')))})):original(url,init);
+      const source='//@version=6\\nstrategy("External")\\nr=request.financial("NASDAQ:AAPL","TOTAL_REVENUE","FQ")\\nu=request.economic("US","UR",gaps=barmerge.gaps_on)\\nd=request.dividends("NASDAQ:AAPL",dividends.gross,gaps=barmerge.gaps_on)\\nn=request.splits("NASDAQ:AAPL",splits.numerator)\\nb=request.splits("NASDAQ:AAPL",splits.denominator)\\na=request.earnings("NASDAQ:AAPL",earnings.actual,gaps=barmerge.gaps_on)\\ne=request.earnings("NASDAQ:AAPL",earnings.estimate)\\nif bar_index==0 and r==100 and u==4 and d==0.25 and n/b==4 and a==2 and e==1.8\\n    strategy.entry("L",strategy.long,qty=1)\\nif bar_index==2 and r==200 and u==5 and d==0.26 and a==2.2 and e==2\\n    strategy.close("L")';
+      const run=await pine.run({...input,script_source:source,timeframe:'1d',start,end:start+4*day});
+      const deadline=performance.now()+8000;let current;
+      do{current=await pine.getRun(run.id);if(performance.now()>deadline)throw new Error('External worker did not settle');if(!['completed','failed'].includes(current.status))await new Promise(resolve=>setTimeout(resolve,20))}while(!['completed','failed'].includes(current.status));
+      return {status:current.status,error:current.error,profit:current.summary.netprofit,sources:current.provenance.external_data?.map(row=>row.sources[0].snapshot_hash)};
+    `,request)
+    assert.equal(result.status,'completed',result.error);assert.equal(result.profit,20)
+    assert.deepEqual(result.sources,Array(7).fill('browser-external'))
+  }finally{await page.close()}
+})
+
+test('browser Pine evaluates Seeds expressions in the source EOD context and stores provenance',options,async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context()),start=Date.UTC(2026,0,5),day=86400000
+  instance.respond('/api/v1/chart-workspace/pine-seeds',{source:'seed_test_metrics',symbol:'SCORE',metadata:{currency:'',mintick:.1,pricescale:10,pointvalue:1,timezone:'Etc/UTC',session:'24x7',type:'economic'},
+    bars:[[-2,2],[-1,4],[0,6],[1,8],[3,10]].map(([offset,value])=>({time:start+offset*day,closeTime:start+(offset+1)*day,open:value,high:value,low:value,close:value,volume:0,closed:true})),
+    sources:[{provider:'fixture',snapshot_hash:'browser-seeds'}],warnings:[]})
+  try{
+    const result=await page.evaluate(`
+      const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
+      const start=Date.UTC(2026,0,5),day=86400000;
+      const symbol={id:input.symbol,symbol:'BTCUSDT',name:'BTC',exchange:'binance',market:'spot',currency:'USDT',timezone:'Etc/UTC',session:'24x7',metadata:{mintick:.01,pointvalue:1,mincontract:1},timeframes:['1d']};
+      const bars=[100,100,110,120,130].map((price,index)=>({time:start+index*day,closeTime:start+(index+1)*day,open:price,high:price+1,low:price-1,close:price,volume:1,closed:true}));
+      const original=fetch;
+      window.fetch=async(url,init)=>String(url).includes('/chart-workspace/bars?')?new Response(JSON.stringify({symbol,timeframe:'1d',source:'fixture',bars:bars.filter(bar=>bar.time>=Number(new URL(url,location.origin).searchParams.get('start')))})):original(url,init);
+      const source='//@version=6\\nstrategy("Seeds")\\nlength=input.int(2,"Length")\\nf()=>\\n    request.seed(source="seed_test_metrics",symbol="SCORE",expression=ta.sma(close,length))\\ns=f()\\nif bar_index==0 and s==4\\n    strategy.entry("L",strategy.long,qty=1)\\nif bar_index==2 and not na(s)\\n    strategy.close("L")\\nif bar_index==3 and s==8\\n    strategy.close("L")';
+      const run=await pine.run({...input,script_source:source,timeframe:'1d',start,end:start+5*day,inputs:{length:3}});
+      const deadline=performance.now()+8000;let current;
+      do{current=await pine.getRun(run.id);if(performance.now()>deadline)throw new Error('Seeds worker did not settle');if(!['completed','failed'].includes(current.status))await new Promise(resolve=>setTimeout(resolve,20))}while(!['completed','failed'].includes(current.status));
+      return {status:current.status,error:current.error,profit:current.summary.netprofit,seed:current.provenance.seeds?.[0]};
+    `,request)
+    assert.equal(result.status,'completed',result.error);assert.equal(result.profit,30)
+    assert.equal(result.seed.sources[0].snapshot_hash,'browser-seeds');assert.equal(result.seed.bars,5)
+  }finally{await page.close()}
+})
+
 test('browser Pine refuses missing first, middle and last candles before running a strategy', options, async () => {
   const instance = await browser(), page = await instance.page(await instance.context())
   try {
@@ -190,6 +339,7 @@ test('server Pine HTTP outputs use the same tester stages, cancellation and term
   const fixture = name => JSON.parse(readFileSync(path.join(process.env.OPENTRADING_CONTRACT_FIXTURES, name), 'utf8'))
   let current = fixture('pine-loading.json')
   session.respond('/api/v1/chart-workspace/pine-runs', () => [current])
+  session.respond('/api/v1/chart-workspace/pine-runs/page', () => ({items:[current],total:1,offset:0,limit:20}))
   session.respond('/api/v1/chart-workspace/pine-runs/' + current.id, () => current)
   session.respond('/api/v1/chart-workspace/pine-runs/' + current.id + '/cancel', () => current = fixture('pine-cancelled.json'))
   let page = await session.page(await session.context())

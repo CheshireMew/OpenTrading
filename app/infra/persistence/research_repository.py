@@ -81,6 +81,9 @@ class ResearchRepository:
     def list_enabled_alerts(self) -> list[dict[str, Any]]:
         return self.alerts.list_enabled_alerts()
 
+    def list_chart_delivery_events(self,after,after_id='',limit=100):
+        return self.alerts.list_chart_delivery_events(after,after_id,limit)
+
     def record_alert_evaluation(
         self, alert_id: str, *, value: float, evaluated_at: datetime, expected_version: int
     ) -> dict[str, Any] | None:

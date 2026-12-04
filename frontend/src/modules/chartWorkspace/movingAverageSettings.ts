@@ -4,6 +4,7 @@ import IconEye from '@tabler/icons-vue/icons/IconEye'
 import IconEyeOff from '@tabler/icons-vue/icons/IconEyeOff'
 import { cw } from './locale'
 import { MA_COLORS, MA_DEFAULT_WIDTH, MA_LINES_KEY, MA_SOURCES, movingAverageLines, movingAverageOpacity } from './movingAverages'
+import { movingAverageColorControl } from './movingAverageColorControl'
 import { movingAverageWidthControl } from './movingAverageWidthControl'
 
 function visibilityIcon(visible: boolean) {
@@ -20,6 +21,8 @@ export type IndicatorSettingsDetail = {
   propValues: Record<string, InputValue>
   tabs: { name: string; inputs: InputSchema[]; body: HTMLElement }[]
   inputBody?: HTMLElement
+  onCancel?: () => void
+  onReset?: () => void
   commit: (key: string, value: InputValue) => void
 }
 
@@ -84,16 +87,21 @@ export function configureMovingAverageSettings(type: string | undefined, detail:
           cell.append(movingAverageWidthControl(line, label, width => update(index, 'width', width)))
           row.append(cell); continue
         }
+        if (key === 'color') {
+          cell.append(movingAverageColorControl(line, label, color => {
+            update(index, 'color', color); row.style.setProperty('--cw-ma-line-color', line.color)
+          }))
+          row.append(cell); continue
+        }
         const control = document.createElement('input')
-        control.type = key === 'color' ? 'color' : 'number'
-        if (key !== 'color') { control.min = key === 'length' ? '1' : '-500'; control.max = key === 'length' ? '5000' : '500'; control.step = '1' }
+        control.type = 'number'
+        control.min = key === 'length' ? '1' : '-500'; control.max = key === 'length' ? '5000' : '500'; control.step = '1'
         control.dataset.field = key
         control.setAttribute('aria-label', label)
         control.value = String(line[key])
-        control.addEventListener(key === 'color' ? 'input' : 'change', () => {
+        control.addEventListener('change', () => {
           if (!control.checkValidity() || !control.value) { control.value = String(line[key]); return }
-          update(index, key, key === 'color' ? control.value : Number(control.value))
-          if (key === 'color') row.style.setProperty('--cw-ma-line-color', line.color)
+          update(index, key, Number(control.value))
         })
         cell.append(control); row.append(cell)
       }

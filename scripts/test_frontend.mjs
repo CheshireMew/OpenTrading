@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { mkdir, mkdtemp } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
@@ -37,7 +37,8 @@ if (!unitOnly) {
   console.log('Running unit checks only; use npm test for the complete browser and HTTP contract gate.')
 }
 // One cached, task-owned profile is reused; each test creates isolated contexts.
-const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=tap', ...tests],
+const selectedTests = tests.length ? tests : readdirSync(path.join(frontend, 'test')).filter(name => name.endsWith('.test.mjs')).sort().map(name => path.join('test', name))
+const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=tap', ...selectedTests],
   { cwd: frontend, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
 if (result.stdout) process.stdout.write(result.stdout)
 if (result.stderr) process.stderr.write(result.stderr)

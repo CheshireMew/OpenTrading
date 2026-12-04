@@ -25,7 +25,7 @@ function playbackKey(event:KeyboardEvent) {
 }
 function showDate() {
   r.pause();r.picking.value=false;deps.prepare()
-  date.value=r.active.value?replayDateInput(r.now.value,timeZone.value):replayDateInput(Date.now()-86400000,timeZone.value).slice(0,10)+'T00:00'
+  date.value=r.active.value?replayDateInput(r.now.value,timeZone.value,true):replayDateInput(Date.now()-86400000,timeZone.value).slice(0,10)+'T00:00:00'
   dateOpen.value=true
 }
 function closeDate(){dateOpen.value=false;if(!r.active.value)void r.exit()}
@@ -37,7 +37,7 @@ async function chooseDate(value:string) {
 }
 async function chooseRandom(){
   await r.startRandom()
-  if(r.active.value&&!r.error.value){date.value=replayDateInput(r.now.value,timeZone.value);dateOpen.value=false}
+  if(r.active.value&&!r.error.value){date.value=replayDateInput(r.now.value,timeZone.value,true);dateOpen.value=false}
 }
 async function retryDate(){await r.retry();if(r.active.value&&!r.error.value){date.value=replayDateInput(r.now.value,timeZone.value);dateOpen.value=false}}
 watch(r.open,value=>{if(value&&!r.active.value)showDate();else if(!value)dateOpen.value=false})

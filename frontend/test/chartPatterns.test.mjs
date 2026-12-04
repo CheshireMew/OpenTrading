@@ -37,7 +37,7 @@ test('historical projection rebases every sample at the query close and reports 
 let browser
 after(async()=>{await browser?.close()})
 
-test('pattern results preserve overview and footer geometry across window widths and repeated searches',
+test('pattern windows fit their content while the overview stays anchored across searches',
 {timeout:90_000,skip:!process.env.OPENTRADING_TEST_BROWSER},async()=>{
   browser??=await browserSession({publicSite:false})
   const page=await browser.page(await browser.context())
@@ -67,14 +67,21 @@ test('pattern results preserve overview and footer geometry across window widths
         const result=await page.evaluate(`
           i18n.global.locale.value=input.language;phase('idle');document.querySelector('.pattern-content').scrollTop=0;await settle();
           const initial=capture(),samples=[];for(const state of ['loading','result','loading','complete','empty']){phase(state);samples.push(...await sample())}
-          const shifts=samples.flatMap((layout,frame)=>Object.entries(layout).flatMap(([key,box])=>{const delta=box.map((value,index)=>Math.round((value-initial[key][index])*100)/100);return delta.some(value=>Math.abs(value)>.5)?[{frame,element:key,delta}]:[]}));
-          return {width:innerWidth,language:input.language,shifts:[...new Map(shifts.map(item=>[item.element, item])).values()]};
+          const shifts=samples.flatMap((layout,frame)=>Object.entries(layout).flatMap(([key,box])=>{
+            const delta=box.map((value,index)=>Math.round((value-initial[key][index])*100)/100);
+            // Result rows grow the window, while its top and existing charts stay fixed.
+            const changed=delta.some((value,index)=>Math.abs(value)>.5&&!(['.cw-pattern-dialog','.pattern-content'].includes(key)&&index===3)&&!(key==='.pattern-footer'&&index===1));
+            return changed?[{frame,element:key,delta}]:[];
+          }));
+          const dialog=document.querySelector('.cw-pattern-dialog').getBoundingClientRect(),content=document.querySelector('.pattern-content'),children=[...content.children].filter(node=>node.checkVisibility()&&node.getBoundingClientRect().height>0);
+          const tail=content.getBoundingClientRect().bottom-Math.max(...children.map(node=>node.getBoundingClientRect().bottom));
+          return {width:innerWidth,language:input.language,shifts:[...new Map(shifts.map(item=>[item.element, item])).values()],bounded:dialog.top>=0&&dialog.bottom<=innerHeight,tail};
         `,{language})
-        if(result.shifts.length)changes.push(result)
+        if(result.shifts.length||!result.bounded||result.tail>32)changes.push(result)
       }
     }
     console.log('Pattern result window audit:',JSON.stringify(changes))
-    assert.deepEqual(changes,[],'result text, scrollbars and repeated searches must not move the existing layout')
+    assert.deepEqual(changes,[],'searches must preserve the overview and empty result windows must not reserve a blank result grid')
   }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
 })
 
@@ -130,7 +137,7 @@ test('three-card pattern overview keeps live candles short and selection fixed, 
       window.WebSocket=FeedSocket;window.barRequests=[];window.historyDelay=20;
       window.eth={...info,id:'binance:spot:ETHUSDT',symbol:'ETHUSDT',name:'ETH/USDT'};
       chartApi.symbols=async()=>[info,eth];chartApi.quotes=async()=>[];chartApi.documents=async()=>[];
-      chartApi.runs=async()=>[];chartApi.capabilities=async()=>({supported:[],limited:[],unsupported:[]});
+      chartApi.runs=async()=>[];chartApi.runPage=async()=>({items:[],total:0,offset:0,limit:20});chartApi.capabilities=async()=>({supported:[],limited:[],unsupported:[]});
       chartApi.bars=async(q,signal)=>{
         const record={...q,aborted:false};barRequests.push(record);
         const historical=q.start!==undefined&&q.start<input.end-100*input.step;
@@ -169,26 +176,29 @@ test('three-card pattern overview keeps live candles short and selection fixed, 
     `,{info,rows,end,step})
     assert.equal(bodies.length,0,'opening the dialog must not start a search')
     assert.equal(idle.count,64);assert.equal(idle.label,'开始');assert.ok(idle.icons)
-    assert.equal(idle.bounds[2],1040);assert.equal(idle.bounds[3],840)
+    assert.equal(idle.bounds[2],1040);assert.ok(idle.bounds[3]<600,'the idle window should fit the overview without an empty result grid')
     assert.deepEqual(idle.titles,['实时行情','所选走势','后续推演']);assert.ok(idle.sameRow&&idle.ordered)
     assert.equal(idle.live,20);assert.equal(idle.selected,64);assert.ok(idle.heights.every(height=>height===240))
-    writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-floating-idle.png'),await page.screenshot())
+    if(process.env.OPENTRADING_TEST_ARTIFACTS)writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-floating-idle.png'),await page.screenshot())
     const loading=await page.evaluate(`startLayoutCapture();document.querySelector('.pattern-search-action').click();await wait(()=>patterns.job.value?.id==='pattern-1'&&patterns.busy.value);return dialogBounds();`)
-    assert.deepEqual(loading,idle.bounds,'loading must preserve the initial dialog size and position')
+    assert.deepEqual(loading.slice(0,3),idle.bounds.slice(0,3),'loading must preserve the dialog anchor and width')
+    assert.ok(loading[3]>=idle.bounds[3]&&loading[3]<=840)
     const streamed=await page.evaluate(`
       const snapshot=JSON.stringify(patterns.query.value),canvas=document.querySelector('.pattern-live-card canvas'),before=canvas.toDataURL(),selected=document.querySelector('.pattern-query-card canvas').toDataURL();
       await wait(()=>feedWires[0]?.sent.some(value=>value.type==='subscribe'&&value.timeframe==='5m'));
       feedWires[0].emit(62345);await wait(()=>patterns.current.value[patterns.current.value.length-1]?.close===62345&&canvas.toDataURL()!==before);
       window.matchSnapshot=snapshot;return {sameQuery:JSON.stringify(patterns.query.value)===snapshot,sameSelectedChart:document.querySelector('.pattern-query-card canvas').toDataURL()===selected,price:document.querySelector('.pattern-current-price').textContent,title:document.querySelector('.pattern-live-card>header>span').textContent,wires:feedWires.length,bounds:dialogBounds()};
     `)
-    assert.ok(streamed.sameQuery&&streamed.sameSelectedChart);assert.equal(streamed.price,'62,345');assert.equal(streamed.title,'实时行情');assert.equal(streamed.wires,1);assert.deepEqual(streamed.bounds,idle.bounds)
+    assert.ok(streamed.sameQuery&&streamed.sameSelectedChart);assert.equal(streamed.price,'62,345');assert.equal(streamed.title,'实时行情');assert.equal(streamed.wires,1);assert.deepEqual(streamed.bounds,loading)
     assert.equal(bodies.length,1,'live ticks must not start a new pattern search')
     hold=false
     const completed=await page.evaluate(`await wait(()=>document.querySelectorAll('.pattern-match-card').length===6);return dialogBounds();`)
-    assert.deepEqual(completed,idle.bounds,'results must preserve the initial dialog size and position')
+    assert.deepEqual(completed.slice(0,3),idle.bounds.slice(0,3),'results must preserve the dialog anchor and width')
+    assert.ok(completed[3]>=idle.bounds[3]&&completed[3]<=840)
     const layouts=await page.evaluate(`samplePatternLayout();capturingLayout=false;cancelAnimationFrame(layoutFrame);return layoutSamples;`)
     const baseline=layouts[0].layout,shifts=layouts.slice(1).map(sample=>({phase:sample.phase,changes:Object.entries(sample.layout).flatMap(([key,box])=>{
-      const delta=box.map((value,index)=>Math.round((value-baseline[key][index])*100)/100);return delta.some(value=>Math.abs(value)>.05)?[{element:key,delta}]:[]
+      const delta=box.map((value,index)=>Math.round((value-baseline[key][index])*100)/100);
+      return delta.some((value,index)=>Math.abs(value)>.05&&!(['.cw-pattern-dialog','.pattern-content'].includes(key)&&index===3)&&!(key==='.pattern-footer'&&index===1))?[{element:key,delta}]:[]
     })})).filter(sample=>sample.changes.length)
     console.log('Pattern search layout shifts:',JSON.stringify(shifts))
     assert.deepEqual(shifts,[],'internal cards, charts and toolbar controls must stay fixed throughout the search transition')
@@ -214,7 +224,7 @@ test('three-card pattern overview keeps live candles short and selection fixed, 
     assert.ok(rendered.queryCandles>100&&rendered.matchCandles.every(count=>count>100))
     assert.ok(rendered.projection.length>100)
     assert.ok(rendered.liveBody>=6&&rendered.liveBody>rendered.selectedBody+2&&rendered.projectionFits,JSON.stringify(rendered))
-    writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-floating-dark.png'),await page.screenshot())
+    if(process.env.OPENTRADING_TEST_ARTIFACTS)writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-floating-dark.png'),await page.screenshot())
     const history=await page.evaluate(`
       document.querySelector('.pattern-match-card').click();await wait(()=>document.querySelector('.pattern-history-chart canvas'));
       const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
@@ -258,7 +268,7 @@ test('three-card pattern overview keeps live candles short and selection fixed, 
         assert.deepEqual(paint.before,paint.after,'a held drag frame must match a clean repaint without residual pixels')
       }
     }
-    writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-history-drag.png'),await page.screenshot())
+    if(process.env.OPENTRADING_TEST_ARTIFACTS)writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-history-drag.png'),await page.screenshot())
     await page.mouse('mouseReleased',drag.left+drag.width*.85,drag.y,0)
     await page.evaluate(`await new Promise(r=>setTimeout(r,300));`)
     for(let i=0;i<3;i++){
@@ -294,7 +304,7 @@ test('three-card pattern overview keeps live candles short and selection fixed, 
     assert.ok(higher.hourSpan.to-higher.hourSpan.from>higher.fifteenSpan.to-higher.fifteenSpan.from)
     assert.equal(higher.active,'4小时');assert.equal(higher.main,'5m');assert.ok(higher.inline&&!higher.dropdown&&!higher.error,JSON.stringify(higher))
     assert.ok(historyHttp.length>=4&&historyHttp.some(query=>query.timeframe==='4h'))
-    writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-history-context.png'),await page.screenshot())
+    if(process.env.OPENTRADING_TEST_ARTIFACTS)writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-history-context.png'),await page.screenshot())
     const superseded=await page.evaluate(`
       historyDelay=300;const choose=label=>[...document.querySelectorAll('.pattern-history-periods button')].find(button=>button.textContent===label).click(),before=barRequests.length;
       choose('15分');await wait(()=>barRequests.length>before);
@@ -346,12 +356,12 @@ test('three-card pattern overview keeps live candles short and selection fixed, 
     assert.equal(bodies[2].horizon,60)
     assert.equal(bodies[2].start,undefined)
     await page.evaluate(`(await import('/src/composables/useTheme.ts')).useTheme().theme.value='light';await new Promise(r=>setTimeout(r,100));`)
-    writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-floating-light.png'),await page.screenshot())
+    if(process.env.OPENTRADING_TEST_ARTIFACTS)writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-floating-light.png'),await page.screenshot())
     await page.viewport(430,900)
     const compact=await page.evaluate(`await new Promise(r=>setTimeout(r,100));const dialog=document.querySelector('.cw-pattern-dialog'),rect=dialog.getBoundingClientRect();return {left:rect.left,right:rect.right,width:innerWidth,overflow:dialog.scrollWidth>dialog.clientWidth,errors};`)
     assert.ok(compact.left>=0&&compact.right<=compact.width&&!compact.overflow,JSON.stringify(compact))
     assert.deepEqual(compact.errors,[])
-    writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-floating-mobile.png'),await page.screenshot())
+    if(process.env.OPENTRADING_TEST_ARTIFACTS)writeFileSync(path.join(process.env.OPENTRADING_TEST_ARTIFACTS,'patterns-floating-mobile.png'),await page.screenshot())
     hold=true
     await page.evaluate(`document.querySelector('.pattern-search-action').click();await wait(()=>patterns.job.value?.id==='pattern-4');await patterns.cancel();await wait(()=>patterns.job.value?.status==='cancelled');`)
     hold=false

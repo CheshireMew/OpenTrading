@@ -84,8 +84,9 @@ class KlineStore:
                     .count()
                 )
 
-                early_in_archive = self.archive.read(session, symbol, timeframe, None,
-                                                       settings.BTC_EARLY_HISTORY_CUTOFF_TS - 1, limit=1)
+                early_in_archive = self.archive.read(
+                    session, symbol, timeframe, None, settings.BTC_EARLY_HISTORY_CUTOFF_TS - 1, limit=1
+                )
                 if early_in_db == 0 and not early_in_archive:
                     early_history = _load_early_btc_history()
                     if early_history:
@@ -95,8 +96,9 @@ class KlineStore:
             return self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, cached_klines)
 
     def _exact(self, session, symbol, timeframe, start, end, *, limit=None):
-        query = session.query(Kline.timestamp, Kline.open, Kline.high, Kline.low, Kline.close, Kline.volume).filter(Kline.symbol == symbol, Kline.timeframe == timeframe,
-                                           Kline.timestamp <= end, Kline.finalized.is_(True))
+        query = session.query(Kline.timestamp, Kline.open, Kline.high, Kline.low, Kline.close, Kline.volume).filter(
+            Kline.symbol == symbol, Kline.timeframe == timeframe, Kline.timestamp <= end, Kline.finalized.is_(True)
+        )
         if start is not None:
             query = query.filter(Kline.timestamp >= start)
         if limit:
@@ -130,8 +132,9 @@ class KlineStore:
             # Exact reads are ordered and deduplicated. A complete regular page
             # needs no missing-timestamp map or per-candle boundary calculation.
             # Check the grid too: an off-grid row cannot stand in for a gap.
-            if len(direct) == expected and all(int(row[0]) == first + index * duration
-                    for index, row in enumerate(direct)):
+            if len(direct) == expected and all(
+                int(row[0]) == first + index * duration for index, row in enumerate(direct)
+            ):
                 return direct
         merged = {int(row[0]): row for row in direct}
         missing = []
@@ -167,9 +170,11 @@ class KlineStore:
             dialect = session.bind.dialect.name
             if dialect == "postgresql":
                 from sqlalchemy.dialects.postgresql import insert
+
                 session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ARCHIVE_LOCK_KEY})
             elif dialect == "sqlite":
                 from sqlalchemy.dialects.sqlite import insert
+
                 session.execute(text("BEGIN IMMEDIATE"))
             else:
                 raise RuntimeError(f"Legacy history warming does not support {dialect}")
@@ -177,37 +182,66 @@ class KlineStore:
             known = {int(row[0]) for row in self._exact(session, symbol, timeframe, start, end)}
             known.update(int(row[0]) for row in self._fill_from_smaller(session, symbol, timeframe, start, end, []))
             now = int(time.time() * 1000)
-            pending = {int(row[0]): row for row in klines
-                       if int(row[0]) not in known and candle_end_ms(int(row[0]), timeframe) <= now}
+            pending = {
+                int(row[0]): row
+                for row in klines
+                if int(row[0]) not in known and candle_end_ms(int(row[0]), timeframe) <= now
+            }
             saved = 0
             batch_size = max(int(settings.KLINE_UPSERT_BATCH_SIZE), 1)
             rows = list(pending.values())
             for offset in range(0, len(rows), batch_size):
-                values = [{"symbol": symbol, "timeframe": timeframe, "timestamp": int(row[0]),
-                           **dict(zip(("open", "high", "low", "close", "volume"), row[1:6])), "finalized": True}
-                          for row in rows[offset:offset + batch_size]]
-                statement = insert(Kline).values(values).on_conflict_do_nothing(
-                    index_elements=["symbol", "timeframe", "timestamp"])
+                values = [
+                    {
+                        "symbol": symbol,
+                        "timeframe": timeframe,
+                        "timestamp": int(row[0]),
+                        **dict(zip(("open", "high", "low", "close", "volume"), row[1:6])),
+                        "finalized": True,
+                    }
+                    for row in rows[offset : offset + batch_size]
+                ]
+                statement = (
+                    insert(Kline)
+                    .values(values)
+                    .on_conflict_do_nothing(index_elements=["symbol", "timeframe", "timestamp"])
+                )
                 saved += max(session.execute(statement).rowcount, 0)
             return saved
 
-    def save(self, symbol: str, timeframe: str, klines: list[list[float]]) -> None:
+    def save(
+        self, symbol: str, timeframe: str, klines: list[list[float]], *, close_times: dict[int, int] | None = None
+    ) -> None:
         if not klines:
             return
+        if close_times and any(
+            isinstance(end, bool) or not isinstance(end, int) or end <= start for start, end in close_times.items()
+        ):
+            raise ValueError("K 线实际收盘时间无效")
         with self.database_runtime.session_scope() as session:
             by_time = {int(row[0]): row for row in klines}
             start, end = min(by_time), max(by_time)
-            hot_times = set(session.scalars(select(Kline.timestamp).where(
-                Kline.symbol == symbol, Kline.timeframe == timeframe,
-                Kline.timestamp >= start, Kline.timestamp <= end)))
-            cold = {int(row[0]): row for row in self.archive.read(
-                session, symbol, timeframe, start, end, finalized_only=False)}
-            synthesized = {int(row[0]): row for row in self._fill_from_smaller(
-                session, symbol, timeframe, start, end, [])}
+            hot_times = set(
+                session.scalars(
+                    select(Kline.timestamp).where(
+                        Kline.symbol == symbol,
+                        Kline.timeframe == timeframe,
+                        Kline.timestamp >= start,
+                        Kline.timestamp <= end,
+                    )
+                )
+            )
+            cold = {
+                int(row[0]): row
+                for row in self.archive.read(session, symbol, timeframe, start, end, finalized_only=False)
+            }
+            synthesized = {
+                int(row[0]): row for row in self._fill_from_smaller(session, symbol, timeframe, start, end, [])
+            }
             now = int(time.time() * 1000)
             pending = []
             for timestamp, row in sorted(by_time.items()):
-                finalized = candle_end_ms(timestamp, timeframe) <= now
+                finalized = (close_times or {}).get(timestamp, candle_end_ms(timestamp, timeframe)) <= now
                 previous = cold.get(timestamp)
                 if previous is not None and timestamp not in hot_times:
                     if previous[6] and not finalized:
@@ -220,9 +254,11 @@ class KlineStore:
                 if timestamp not in hot_times and finalized and synthesized.get(timestamp) == row:
                     continue
                 pending.append(row)
-            self._save_with_session(session, symbol, timeframe, pending)
+            self._save_with_session(session, symbol, timeframe, pending, close_times=close_times)
 
-    def _save_with_session(self, session, symbol: str, timeframe: str, klines: list[list[float]]) -> None:
+    def _save_with_session(
+        self, session, symbol: str, timeframe: str, klines: list[list[float]], *, close_times=None
+    ) -> None:
         if not klines:
             return
         try:
@@ -241,7 +277,8 @@ class KlineStore:
                         "low": k[3],
                         "close": k[4],
                         "volume": k[5],
-                        "finalized": candle_end_ms(int(k[0]), timeframe) <= observed_at,
+                        "finalized": (close_times or {}).get(int(k[0]), candle_end_ms(int(k[0]), timeframe))
+                        <= observed_at,
                     }
                     for k in batch
                 ]
@@ -250,9 +287,7 @@ class KlineStore:
                 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
                 for start in range(0, len(klines), batch_size):
-                    stmt = pg_insert(Kline).values(
-                        values_for(klines[start:start + batch_size])
-                    )
+                    stmt = pg_insert(Kline).values(values_for(klines[start : start + batch_size]))
                     stmt = stmt.on_conflict_do_update(
                         index_elements=["symbol", "timeframe", "timestamp"],
                         set_={
@@ -263,18 +298,22 @@ class KlineStore:
                             "volume": stmt.excluded.volume,
                             "finalized": stmt.excluded.finalized,
                         },
-                        where=((~Kline.finalized | stmt.excluded.finalized) & or_(
-                            *(getattr(Kline, field).is_distinct_from(getattr(stmt.excluded, field))
-                              for field in ("open", "high", "low", "close", "volume", "finalized")))),
+                        where=(
+                            (~Kline.finalized | stmt.excluded.finalized)
+                            & or_(
+                                *(
+                                    getattr(Kline, field).is_distinct_from(getattr(stmt.excluded, field))
+                                    for field in ("open", "high", "low", "close", "volume", "finalized")
+                                )
+                            )
+                        ),
                     )
                     session.execute(stmt)
             elif dialect_name == "sqlite":
                 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
                 for start in range(0, len(klines), batch_size):
-                    stmt = sqlite_insert(Kline).values(
-                        values_for(klines[start:start + batch_size])
-                    )
+                    stmt = sqlite_insert(Kline).values(values_for(klines[start : start + batch_size]))
                     stmt = stmt.on_conflict_do_update(
                         index_elements=["symbol", "timeframe", "timestamp"],
                         set_={
@@ -285,16 +324,22 @@ class KlineStore:
                             "volume": stmt.excluded.volume,
                             "finalized": stmt.excluded.finalized,
                         },
-                        where=((~Kline.finalized | stmt.excluded.finalized) & or_(
-                            *(getattr(Kline, field).is_distinct_from(getattr(stmt.excluded, field))
-                              for field in ("open", "high", "low", "close", "volume", "finalized")))),
+                        where=(
+                            (~Kline.finalized | stmt.excluded.finalized)
+                            & or_(
+                                *(
+                                    getattr(Kline, field).is_distinct_from(getattr(stmt.excluded, field))
+                                    for field in ("open", "high", "low", "close", "volume", "finalized")
+                                )
+                            )
+                        ),
                     )
                     session.execute(stmt)
             else:
                 from sqlalchemy.exc import IntegrityError as SAIntegrityError
 
                 for start in range(0, len(klines), batch_size):
-                    values = values_for(klines[start:start + batch_size])
+                    values = values_for(klines[start : start + batch_size])
                     for value in values:
                         try:
                             session.execute(Kline.__table__.insert().values(**value))

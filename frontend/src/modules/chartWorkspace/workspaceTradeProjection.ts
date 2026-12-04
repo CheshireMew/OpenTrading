@@ -23,9 +23,15 @@ const visibleLines = computed(() => {
 function project() {
   const value=order.value, drag=deps.preview(), preview=drag?.owner===value?drag:undefined, lines:ReplayLine[]=[]
   if(deps.visible()&&value){
-    const price=(target:OrderTarget)=>preview?.target===target?preview.price:target==='entry'?value.price:value.exits.find(exit=>exit.target===target)?.price
-    lines.push({target:'entry',price:price('entry')!,label:cw(value.side===1?'replayLong':'replayShort'),color:'#5086f5',draggable:!t.value.account.position&&('kind' in value)&&value.kind==='limit'})
-    for(const exit of value.exits)lines.push({target:exit.target,price:price(exit.target)!,quantity:exit.quantity,label:cw(exit.kind==='tp'?'replayTP':'replaySL'),color:exit.kind==='tp'?'#089981':'#f23645',draggable:true})
+    const account=t.value.account
+    if(account.position)lines.push({target:'entry',price:value.price,label:cw(value.side===1?'replayLong':'replayShort'),color:'#5086f5',draggable:false})
+    const pending=account.pendingOrders.length?account.pendingOrders:account.draft?[account.draft]:[]
+    for(const [index,entry] of pending.entries()){
+      const target:OrderTarget=!account.position&&index===0?'entry':`order:${entry.id}`
+      lines.push({target,price:preview?.target===target?preview.price:entry.price,quantity:entry.quantity,
+        label:cw(entry.kind==='stop'?'paperStopOrder':entry.kind==='limit'?'paperLimitOrder':'paperMarketOrder')+' · '+cw(entry.side===1?'replayBuy':'replaySell'),color:'#5086f5',draggable:entry.kind!=='market'})
+    }
+    for(const owner of [account.position,...pending])for(const exit of owner?.exits??[])lines.push({target:exit.target,price:preview?.target===exit.target?preview.price:exit.price,quantity:exit.quantity,label:cw(exit.kind==='tp'?'replayTP':'replaySL'),color:exit.kind==='tp'?'#089981':'#f23645',draggable:true})
     if(preview?.target==='new'&&preview.moved){const kind=t.value.account.exitKind(preview.price);if(kind)lines.push({target:'exit:0',price:preview.price,label:cw(kind==='tp'?'replayTP':'replaySL'),color:kind==='tp'?'#089981':'#f23645',draggable:false})}
   }
   deps.renderer()?.setReplayOrders({lines,markers:[],geometry:value=>{const next=JSON.stringify(value);if(next!==signature){signature=next;geometry.value=value}}})

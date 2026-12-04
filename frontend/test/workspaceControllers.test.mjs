@@ -3,6 +3,8 @@ import fs from 'node:fs'
 import test from 'node:test'
 import * as vue from 'vue'
 import ts from 'typescript'
+import * as librarySyntax from '../src/modules/chartWorkspace/pineLibrarySyntax.mjs'
+import * as libraryLinker from '../src/modules/chartWorkspace/pineLibraries.mjs'
 
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 const tick = async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve() }
@@ -12,9 +14,21 @@ function load(name, modules) {
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   new Function('require', 'exports', code)(id => id === 'vue' ? vue : id === './locale' ? { cw: key => key } :
     id === './quoteFreshness' ? load('quoteFreshness', {}) :
+    id === './watchlistModel' ? load('watchlistModel', {}) :
+    id === './pineLibrarySyntax.mjs' ? librarySyntax : id === './pineLibraryCatalog' ? load('pineLibraryCatalog',{'./pineLibraries.mjs':libraryLinker}) :
     id in modules ? modules[id] : (() => { throw Error('Missing test boundary: ' + id) })(), exports)
   return exports
 }
+
+test('TradingView stock aliases retain their exchange and never select a same-name crypto asset',()=>{
+  const {importWatchlist}=load('watchlistModel',{})
+  const catalog=[{id:'yahoo:stock:600519.SS',symbol:'600519.SS',exchange:'SSE',market:'stock',aliases:['SSE:600519','600519.SH']},
+    {id:'yahoo:stock:0700.HK',symbol:'0700.HK',exchange:'HKEX',market:'stock',aliases:['HKEX:700','HKEX:0700']},
+    {id:'yahoo:stock:AAPL',symbol:'AAPL',exchange:'NASDAQ',market:'stock',aliases:['AAPL.US','NASDAQ:AAPL']},
+    {id:'binance:spot:AAPL',symbol:'AAPL',exchange:'BINANCE',market:'spot'}]
+  const imported=importWatchlist('SSE:600519,HKEX:700,AAPL.US',catalog,'Stocks')
+  assert.deepEqual(imported.data.symbols,catalog.slice(0,3).map(symbol=>symbol.id))
+})
 
 test('all registered pages retain independent state across navigation and dispose on app exit', async () => {
   const navigation = load('../../app/navigation', {
@@ -313,6 +327,28 @@ function watchlists(api) {
   })
   return createWorkspaceWatchlists({ activeSymbolId: vue.ref('BTC'), requestName: async () => 'renamed', onError: error => { throw error } })
 }
+
+test('superseded, hidden and disposed watchlists abort their actual quote transport', async () => {
+  const signals = []
+  const lists = watchlists({ quotes: (_keys, signal) => new Promise((_resolve, reject) => {
+    signals.push(signal)
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  }) })
+  try {
+    const first = lists.refreshQuotes()
+    const second = lists.refreshQuotes()
+    await first
+    assert.equal(signals.length, 2)
+    assert.equal(signals[0].aborted, true)
+    assert.equal(signals[1].aborted, false)
+    lists.pause(); await second
+    assert.equal(signals[1].aborted, true)
+    lists.resume(); await tick()
+    assert.equal(signals.length, 3)
+    lists.dispose(); await tick()
+    assert.equal(signals[2].aborted, true)
+  } finally { lists.dispose() }
+})
 
 test('hidden workspace pauses quotes, ignores an old response and resumes with retained prices', async () => {
   const requests = [deferred(), deferred()]

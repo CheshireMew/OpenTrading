@@ -5,7 +5,7 @@ export const MA_LINES_KEY = 'additionalLines'
 export const MA_SOURCES = ['Close', 'Open', 'High', 'Low', 'HL2', 'HLC3', 'OHLC4', 'HLCC4'] as const
 export const MA_COLORS = ['#3786ff', '#f5a623', '#9b6dff', '#089981', '#e85d75', '#26c6da']
 export const MA_WIDTHS = [0.5, 1, 2, 3, 4, 5] as const
-export const MA_DEFAULT_WIDTH = MA_WIDTHS[0]
+export const MA_DEFAULT_WIDTH = 1
 export type MovingAverageLine = { id: string; length: number; source: string; offset: number; color: string; width: number; visible: boolean }
 type Inputs = Record<string, InputValue>
 const integer = (value: unknown, fallback: number, min: number, max: number) =>
@@ -17,7 +17,7 @@ export function movingAverageLines(inputs: Inputs): MovingAverageLine[] {
   const source = MA_SOURCES.includes(inputs.source as typeof MA_SOURCES[number]) ? String(inputs.source) : 'Close'
   const read = (line: Record<string, unknown>, id: string): MovingAverageLine => ({
     id, length: integer(line.length, 20, 1, 5000), offset: integer(line.offset, 0, -500, 500),
-    source, width: typeof line.width === 'number' && Number.isFinite(line.width) ? Math.max(MA_DEFAULT_WIDTH, Math.min(5, line.width)) : MA_DEFAULT_WIDTH,
+    source, width: typeof line.width === 'number' && Number.isFinite(line.width) ? Math.max(MA_WIDTHS[0], Math.min(5, line.width)) : MA_DEFAULT_WIDTH,
     visible: line.visible !== false,
     color: typeof line.color === 'string' && /^#[\da-f]{6}$/i.test(line.color) ? line.color : MA_COLORS[0]!,
   })
@@ -45,7 +45,7 @@ export function registerMovingAverageDefinitions() {
     const descriptor: NativeIndicatorDescriptor = {
       ...original,
       inputsSchema: () => [...original.inputsSchema(),
-        { key: 'width', title: 'Width', type: 'float', defval: MA_DEFAULT_WIDTH, min: MA_DEFAULT_WIDTH, max: 5, step: 0.5 },
+        { key: 'width', title: 'Width', type: 'float', defval: MA_DEFAULT_WIDTH, min: MA_WIDTHS[0], max: 5, step: 0.5 },
         { key: 'opacity', title: 'Opacity', type: 'int', defval: 100, min: 0, max: 100, step: 1 },
         { key: 'visible', title: 'Show line', type: 'bool', defval: true },
         { key: MA_LINES_KEY, title: 'Additional lines', type: 'string', defval: '[]' }],

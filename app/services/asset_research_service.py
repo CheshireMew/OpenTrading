@@ -7,10 +7,12 @@ from typing import Any
 from app.application.errors import InvalidRequestError
 from app.application.persistence_ports import ResearchWorkbenchReadPort, TradeSignalRepositoryPort
 from app.contracts.research import AssetResearchResponse
+from app.contracts.dto.market_history import MarketHistoryResponse, build_market_history_coverage
 from app.domain.market.constants import timeframe_to_milliseconds
 from app.infra.executor import run_database, run_tool
 from app.services.market.binance_market_observations import BinanceMarketObservations
 from app.services.market.symbol_catalog import resolve_market_asset
+from app.services.market.history_ranges import merge_missing_ranges
 from config import settings
 
 
@@ -169,8 +171,10 @@ class AssetResearchService:
                     "issues": [str(exc)],
                 }
         benchmark = "ETH/USDT" if symbol == "BTC/USDT" else "BTC/USDT"
-        realtime_result, context_result, page_result, compare_result = await asyncio.gather(
+        start = (datetime.now(timezone.utc).date() - timedelta(days=history_days)).isoformat()
+        realtime_result, history_result, context_result, page_result, compare_result = await asyncio.gather(
             self._market_query.get_realtime(symbol=symbol, timeframe=timeframe, limit=500, use_ai=False),
+            self._load_crypto_history(symbol, timeframe, history_days),
             self._binance.snapshot_service.get_market_page_snapshot_data(),
             self._binance.page.get_page(min_rise_pct=0, limit=100, quote_asset="USDT"),
             run_tool(lambda: self._pair_compare.compare_pairs(symbol, benchmark, 90, timeframe)),
@@ -178,9 +182,8 @@ class AssetResearchService:
         )
         if isinstance(realtime_result, Exception):
             issues.append(str(realtime_result))
-            current_price, indicators, history = None, None, []
+            current_price, indicators = None, None
         else:
-            history = realtime_result.kline_data
             if realtime_result.status == "fresh":
                 current_price = realtime_result.current_price
                 indicators = realtime_result.indicators
@@ -195,6 +198,16 @@ class AssetResearchService:
             {} if isinstance(context_result, Exception) else context_result,
             None if isinstance(page_result, Exception) else page_result,
         ).context(symbol)
+        if isinstance(history_result, Exception):
+            history = []
+            issues.append(f"所选历史区间不可用：{history_result}")
+            context["historyCoverage"] = {"complete": False, "requestedStart": start, "requestedDays": history_days}
+        else:
+            history = history_result.items
+            context["historyCoverage"] = {"complete": history_result.coverage.complete, "requestedStart": start,
+                "requestedDays": history_days, "missingRanges": [gap.model_dump() for gap in history_result.coverage.missing_ranges]}
+            if not history_result.coverage.complete:
+                issues.append("所选历史区间存在行情缺口，已保留可用数据")
         if isinstance(compare_result, Exception) or compare_result.get("error"):
             detail = compare_result if isinstance(compare_result, Exception) else compare_result.get("error")
             issues.append(f"基准对比不可用：{detail}")
@@ -212,6 +225,28 @@ class AssetResearchService:
             "marketContext": context,
             "issues": issues,
         }
+
+    async def _load_crypto_history(self, symbol: str, timeframe: str, history_days: int) -> MarketHistoryResponse:
+        """Honor the whole requested range while keeping every acquisition bounded."""
+        last = datetime.now(timezone.utc).date()
+        first = last - timedelta(days=history_days)
+        interval = timeframe_to_milliseconds(timeframe)
+        if interval <= 0:
+            raise InvalidRequestError("不支持的历史周期")
+        # The history API uses inclusive calendar dates. Leave one day's headroom
+        # so its point limit is never reached by an extra boundary observation.
+        days_per_window = max(1, settings.FULL_HISTORY_MAX_POINTS * interval // 86_400_000 - 1)
+        rows, gaps = {}, []
+        cursor = first
+        while cursor <= last:
+            end = min(last, cursor + timedelta(days=days_per_window - 1))
+            result = await self._market_query.get_full_history(symbol=symbol, timeframe=timeframe,
+                start_date=cursor.isoformat(), end_date=end.isoformat(), fetch_policy="hydrate")
+            rows.update((point.timestamp, point) for point in result.items)
+            gaps.extend((gap.start_ts, gap.end_ts) for gap in result.coverage.missing_ranges)
+            cursor = end + timedelta(days=1)
+        return MarketHistoryResponse(symbol=symbol, timeframe=timeframe,
+            items=[rows[key] for key in sorted(rows)], coverage=build_market_history_coverage(merge_missing_ranges(gaps)))
 
     async def _load_web3(self, watch_item: dict[str, Any], *, timeframe: str, history_days: int) -> dict[str, Any]:
         source = dict(watch_item.get("sourceContext") or {})

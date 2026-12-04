@@ -3,26 +3,34 @@ import type { DataControl, InputValue, NativeIndicatorContext, NativeIndicatorDe
 import { chartApi, type ChartBar } from './api'
 import { fromVela, timeframes, type OpenTradingProvider } from './provider'
 import { periodDuration, periodEnd } from './replayModel'
+import {isTickTimeframe} from './intervals.mjs'
+import {createTradeVolumeProfiles,tradeProfileTarget,profileTradeLimit,PROFILE_TRADE_LIMIT,type TradeProfileState} from './tradeVolumeProfile.mjs'
 
 type Inputs = Record<string, InputValue>
-export const VOLUME_PROFILE_DEFAULTS = { rows: 160, widthPct: 16, upColor: '#3b8cff', downColor: '#f4729a', showPoc: true, valueAreaPct: 70 }
+export const VOLUME_PROFILE_DEFAULTS = { rows: 160, widthPct: 16, upColor: '#3b8cff', downColor: '#f4729a', showPoc: true, valueAreaPct: 70, profileSource:'candles',maxTrades:PROFILE_TRADE_LIMIT }
 export type VolumeProfile = { rows: { price: number; up: number; down: number }[]; rowHeight: number; maxVolume: number; total: number; poc: number; vaFrom: number; vaTo: number }
 export type VolumeProfileSource = {
   bars: readonly OHLCV[]; revision: number; timeframe: string; dataTimeframe: string; inputs: Inputs
   cutoff: () => number; replay: boolean; onViewport: (range: VisibleRange) => void
+  profileFor?: (bars:readonly OHLCV[])=>VolumeProfile|undefined
+  tradeState?:()=>TradeProfileState
 }
 
 // Keep several lower-timeframe candles per chart candle without downloading
 // minute history for months or years shown on a daily, weekly or monthly chart.
 export function volumeProfileTimeframe(timeframe: string) {
   const chartTimeframe = timeframes[timeframe] ?? timeframe
+  if(isTickTimeframe(chartTimeframe))return chartTimeframe
+  if(chartTimeframe.endsWith('s'))return '1s'
   const lower: Record<string, string> = {
     '1m': '1m', '5m': '1m', '15m': '1m', '30m': '5m',
     '1h': '5m', '4h': '15m', '1d': '1h', '1w': '4h', '1M': '1d',
   }
-  return lower[chartTimeframe] ?? '1m'
+  if(lower[chartTimeframe])return lower[chartTimeframe]
+  const size=periodDuration(chartTimeframe)
+  return size<30*60000?'1m':size<4*3600000?'5m':size<86400000?'15m':size<7*86400000?'1h':size<28*86400000?'4h':'1d'
 }
-type Runtime = { paused: boolean; replayTime?: () => number | undefined; visibleRange?: () => VisibleRange | null; onError?: (error: unknown) => void; actions: Set<() => void> }
+type Runtime = { paused: boolean; replayTime?: () => number | undefined; timezone?:()=>string; visibleRange?: () => VisibleRange | null; sourceBars?: () => readonly OHLCV[]; onError?: (error: unknown) => void; actions: Set<() => void> }
 const runtimes = new WeakMap<DataControl, Runtime>()
 export function volumeProfileRuntime(data: DataControl) {
   let runtime = runtimes.get(data)
@@ -73,11 +81,13 @@ export function buildVolumeProfile(bars: readonly OHLCV[], rowCount: number, val
   const rows = Array.from({ length: count }, (_, i) => ({ price: min + i * rowHeight, up: 0, down: 0 }))
   const index = (price: number) => Math.max(0, Math.min(count - 1, Math.floor((price - min) / rowHeight)))
   for (const bar of valid) {
-    const side = bar.close >= bar.open ? 'up' : 'down', volume = bar.volume!
-    if (bar.high === bar.low) { rows[index(bar.low)]![side] += volume; continue }
+    const volume = bar.volume!,tick=bar as OHLCV&{key?:string;buyVolume?:number;sellVolume?:number}
+    const measured=tick.key?.startsWith('tick:')&&Number.isFinite(tick.buyVolume)&&Number.isFinite(tick.sellVolume)&&tick.buyVolume!>=0&&tick.sellVolume!>=0&&Math.abs(tick.buyVolume!+tick.sellVolume!-volume)<1e-8*Math.max(1,volume)
+    const up=measured?tick.buyVolume!:bar.close>=bar.open?volume:0,down=measured?tick.sellVolume!:volume-up
+    if (bar.high === bar.low) { const row=rows[index(bar.low)]!;row.up+=up;row.down+=down;continue }
     for (let i = index(bar.low), last = index(bar.high); i <= last; i++) {
       const row = rows[i]!, overlap = Math.min(bar.high, row.price + rowHeight) - Math.max(bar.low, row.price)
-      if (overlap > 0) row[side] += volume * overlap / (bar.high - bar.low)
+      if (overlap > 0) { const share=overlap/(bar.high-bar.low);row.up+=up*share;row.down+=down*share }
     }
   }
   let total = 0, maxVolume = 0, poc = 0
@@ -102,7 +112,11 @@ export function registerVolumeProfileDefinition() {
   const descriptor: NativeIndicatorDescriptor = {
     ...original,
     defaultInputs: () => ({ ...VOLUME_PROFILE_DEFAULTS }),
-    inputsSchema: () => original.inputsSchema().map(input => ({ ...input, defval: VOLUME_PROFILE_DEFAULTS[input.key as keyof typeof VOLUME_PROFILE_DEFAULTS] ?? input.defval })),
+    inputsSchema: () => [
+      {key:'profileSource',title:'Volume source',type:'string',defval:'candles',options:['candles','trades']},
+      {key:'maxTrades',title:'Maximum trades',type:'int',defval:PROFILE_TRADE_LIMIT,min:1,max:3000000},
+      ...original.inputsSchema().map(input => ({ ...input, defval: VOLUME_PROFILE_DEFAULTS[input.key as keyof typeof VOLUME_PROFILE_DEFAULTS] ?? input.defval })),
+    ],
     create() {
       let ctx: NativeIndicatorContext | undefined, source: VolumeProfileSource | undefined, viewport: VisibleRange | undefined
       let stopped = false, suspended = false, pending: AbortController | undefined, timer: ReturnType<typeof setTimeout> | undefined
@@ -117,9 +131,13 @@ export function registerVolumeProfileDefinition() {
         return replaying() ? runtime().replayTime?.() ?? bars?.[bars.length - 1]?.time ?? 0 : ctx?.live ? Date.now() : Infinity
       }
       const publish = () => { if (active() && source) ctx!.pushData(source) }
+      const exact:ReturnType<typeof createTradeVolumeProfiles>=createTradeVolumeProfiles({
+        resolve:async symbol=>{const provider=ctx?.data.providerInstance('opentrading') as OpenTradingProvider|undefined;if(!provider)throw Error('profileTradesInvalid');return provider.resolve(symbol)},
+        request:(query,signal)=>chartApi.footprints(query,signal),active,changed:()=>{if(source)source.revision++;if(active()&&ctx)ctx.setStatus(exact.state(ctx.id)==='loading'?'loading':ctx.live&&!replaying()?'live':'idle');publish()},
+      })
       function updateBars() {
         if (!source || !ctx) return
-        source.bars = source.dataTimeframe === source.timeframe ? ctx.bars() : [...samples.values()].sort((a, b) => a.time - b.time)
+        source.bars = source.inputs.profileSource==='trades'||source.dataTimeframe === source.timeframe ? runtime().sourceBars?.()??ctx.bars() : [...samples.values()].sort((a, b) => a.time - b.time)
         source.revision++; publish()
       }
       function cancel() { clearTimeout(timer); timer = undefined; pending?.abort(); pending = undefined; unsubscribe?.(); unsubscribe = undefined }
@@ -138,7 +156,7 @@ export function registerVolumeProfileDefinition() {
         return from < target.to ? { from, to: target.to } : undefined
       }
       function schedule() {
-        if (!active() || timer || pending || Date.now() < failedUntil || source?.dataTimeframe === source?.timeframe) return
+        if (!active() || timer || pending || Date.now() < failedUntil || source?.inputs.profileSource==='trades'||source?.dataTimeframe === source?.timeframe) return
         timer = setTimeout(() => { timer = undefined; void load() }, 120)
       }
       async function load() {
@@ -193,27 +211,33 @@ export function registerVolumeProfileDefinition() {
         }
       }
       function activity() {
-        if (!active()) { cancel(); return }
+        if (!active()) { cancel();exact.pause(); return }
+        exact.resume()
         failedUntil = 0; updateBars(); schedule()
         if (source?.dataTimeframe === source?.timeframe) ctx!.setStatus(ctx!.live && !replaying() ? 'live' : 'idle')
       }
       return {
         start(context, inputs) {
           ctx = context; stopped = false; suspended = false
-          source = { bars: [], revision: 0, timeframe: timeframes[ctx.timeframe] ?? ctx.timeframe, dataTimeframe: volumeProfileTimeframe(ctx.timeframe), inputs: { ...inputs }, replay: replaying(), cutoff,
+          source = { bars: [], revision: 0, timeframe: timeframes[ctx.timeframe] ?? ctx.timeframe, dataTimeframe: volumeProfileTimeframe(ctx.timeframe), inputs: { ...VOLUME_PROFILE_DEFAULTS,...inputs }, replay: replaying(), cutoff,
+            profileFor(bars){
+              const clock=cutoff(),target=tradeProfileTarget(bars,{end:bar=>profileBarEnd(bar,source!.timeframe),cutoff:clock,rows:Number(source!.inputs.rows)})
+              if(!target||!ctx){if(ctx)exact.drop(ctx.id);return}
+              return exact.read(ctx.id,{...target,symbol:ctx.symbol,maxTrades:profileTradeLimit(source!.inputs.maxTrades),valueArea:Number(source!.inputs.valueAreaPct)/100,live:ctx.live&&!replaying()&&target.windows[target.windows.length-1]!.closeTime>clock})?.profile
+            },tradeState:()=>ctx?exact.state(ctx.id):'empty',
             onViewport(range) {
               const changed = range.from !== viewport?.from || range.to !== viewport?.to
               viewport = range
-              if (changed) { pending?.abort(); pending = undefined; schedule() }
+              if (changed) { pending?.abort(); pending = undefined;schedule() }
             } }
           runtime().actions.add(activity); ctx.emit({}); activity()
         },
         onBars() { updateBars(); schedule() },
         onViewport(range) { source?.onViewport(range) },
-        setInputs(inputs) { if (source) { source.inputs = { ...source.inputs, ...inputs }; publish() } },
-        suspend() { suspended = true; cancel(); ctx?.pushData(null) },
+        setInputs(inputs) { if (source) {source.inputs = { ...source.inputs, ...inputs };cancel();if(ctx)exact.drop(ctx.id);updateBars();schedule()} },
+        suspend() { suspended = true; cancel();exact.pause(); ctx?.pushData(null) },
         resume() { suspended = false; activity() },
-        stop() { stopped = true; cancel(); if (ctx) { runtime().actions.delete(activity); ctx.pushData(null) }; ctx = undefined; source = undefined; samples.clear(); liveSamples.clear(); covered = [] },
+        stop() { stopped = true; cancel();exact.dispose(); if (ctx) { runtime().actions.delete(activity); ctx.pushData(null) }; ctx = undefined; source = undefined; samples.clear(); liveSamples.clear(); covered = [] },
       }
     },
   }

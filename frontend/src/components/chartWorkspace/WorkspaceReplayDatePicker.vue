@@ -24,10 +24,10 @@
         </header>
         <form class="replay-date-fields" @submit.prevent="selectDate(date)">
           <label>{{ cw('replayCalendarDate') }}<input ref="dateInput" v-model="date" type="text" inputmode="numeric" placeholder="YYYY-MM-DD" maxlength="10" :disabled="busy" @change="selectDate(date)" /></label>
-          <label>{{ cw('replayCalendarTime') }}<input v-model="time" type="time" :disabled="busy" @change="selectTime" /></label>
+          <label>{{ cw('replayCalendarTime') }}<input v-model="time" type="time" step="1" :disabled="busy" @change="selectTime" /></label>
         </form>
         <div class="replay-month-controls">
-          <button type="button" :aria-label="cw('replayPreviousMonth')" :disabled="busy || (year===1970 && month===0)" @click="moveMonth(-1)"><ChevronLeftIcon /></button>
+          <button type="button" :aria-label="cw('replayPreviousMonth')" :disabled="busy || (year===minimumYear && month===minimumMonth)" @click="moveMonth(-1)"><ChevronLeftIcon /></button>
           <select v-model.number="year" :aria-label="cw('replayCalendarYear')" :disabled="busy"><option v-for="item in years" :key="item" :value="item">{{ item }}</option></select>
           <select v-model.number="month" :aria-label="cw('replayCalendarMonth')" :disabled="busy"><option v-for="(label,index) in months" :key="index" :value="index">{{ label }}</option></select>
           <button type="button" :aria-label="cw('replayNextMonth')" :disabled="busy || (year===currentYear && month===currentMonth)" @click="moveMonth(1)"><ChevronRightIcon /></button>
@@ -35,7 +35,7 @@
         <div class="replay-calendar-weekdays" aria-hidden="true"><span v-for="day in weekdays" :key="day">{{ day }}</span></div>
         <div class="replay-calendar-days" role="group" :aria-label="monthTitle">
           <button v-for="day in days" :key="day.value" type="button" :data-date="day.value" :aria-label="day.label" :aria-pressed="date===day.value"
-            :class="{outside:day.outside,selected:date===day.value}" :disabled="busy || day.value>today || day.value<'1970-01-01'" @click="selectDate(day.value)">{{ day.number }}</button>
+            :class="{outside:day.outside,selected:date===day.value}" :disabled="busy || day.value>today || day.value<minimum" @click="selectDate(day.value)">{{ day.number }}</button>
         </div>
 
         <AppFeedback :message="busy?'':error" :active="open" :action-label="cw('replayRetry')" @action="emit('retry')" />
@@ -54,13 +54,14 @@ import { useModalDialog } from '@/composables/useModalDialog'
 import { cw } from '@/modules/chartWorkspace/locale'
 import { replayDateInput, replayDateTime } from '@/modules/chartWorkspace/replayModel'
 
-const props=defineProps<{open:boolean;value:string;timeZone:string;busy:boolean;error:string}>()
+const props=withDefaults(defineProps<{open:boolean;value:string;minimum?:string;timeZone:string;busy:boolean;error:string}>(),{minimum:'1800-01-01'})
 const emit=defineEmits<{select:[value:string];close:[];pick:[];random:[];retry:[]}>()
 const {locale}=useI18n()
 const date=ref(''),time=ref('00:00'),year=ref(2026),month=ref(0),dateInput=ref<HTMLInputElement>()
 const today=computed(()=>replayDateInput(Date.now(),props.timeZone).slice(0,10))
 const currentYear=Number(today.value.slice(0,4)),currentMonth=Number(today.value.slice(5,7))-1
-const years=Array.from({length:currentYear-1969},(_,index)=>currentYear-index)
+const minimumYear=computed(()=>Number(props.minimum.slice(0,4))),minimumMonth=computed(()=>Number(props.minimum.slice(5,7))-1)
+const years=computed(()=>Array.from({length:Math.max(1,currentYear-minimumYear.value+1)},(_,index)=>currentYear-index))
 const months=computed(()=>Array.from({length:12},(_,index)=>new Intl.DateTimeFormat(locale.value,{month:'long',timeZone:'UTC'}).format(Date.UTC(2026,index,1))))
 const weekdays=computed(()=>Array.from({length:7},(_,index)=>new Intl.DateTimeFormat(locale.value,{weekday:'short',timeZone:'UTC'}).format(Date.UTC(2026,0,5+index))))
 const monthTitle=computed(()=>new Intl.DateTimeFormat(locale.value,{year:'numeric',month:'long',timeZone:'UTC'}).format(Date.UTC(year.value,month.value,1)))
@@ -75,7 +76,7 @@ const days=computed(()=>{
 const {dialogRef}=useModalDialog(toRef(props,'open'),()=>{if(!props.busy)emit('close')},dateInput)
 watch(()=>props.open,async open=>{
   if(!open)return
-  date.value=props.value.slice(0,10);time.value=props.value.slice(11,16)||'00:00'
+  date.value=props.value.slice(0,10);time.value=props.value.slice(11,19)||'00:00:00'
   year.value=Number(date.value.slice(0,4));month.value=Number(date.value.slice(5,7))-1
   await nextTick();dateInput.value?.select()
 },{immediate:true})
@@ -85,7 +86,7 @@ function selectTime(){
   if(date.value.slice(0,7)===`${year.value}-${String(month.value+1).padStart(2,'0')}`)selectDate(date.value)
 }
 function selectDate(value:string){
-  if(props.busy || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !/^\d{2}:\d{2}$/.test(time.value))return
+  if(props.busy || value<props.minimum || value>today.value || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !/^\d{2}:\d{2}(?::\d{2})?$/.test(time.value))return
   const next=value+'T'+time.value
   if(!Number.isFinite(replayDateTime(next,props.timeZone)))return
   date.value=value

@@ -35,8 +35,7 @@ export function movingAverageWidthControl(line: MovingAverageLine, label: string
     trigger.value = String(line.width)
     const title = `${label} · ${cw('maWidthOption', { width: line.width })}`
     trigger.setAttribute('aria-label', title); trigger.title = title
-    const caret = preview(1.5, 'm7 10 5 5 5-5'); caret.classList.add('cw-ma-width-caret')
-    trigger.replaceChildren(preview(line.width), caret)
+    trigger.replaceChildren(preview(line.width))
     for (const option of options) {
       const selected = Number(option.dataset.width) === line.width
       option.setAttribute('aria-checked', String(selected)); option.tabIndex = selected ? 0 : -1

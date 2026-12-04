@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import test from 'node:test'
 import ts from 'typescript'
 import * as vue from 'vue'
+import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
 
 function loader(boundaries = {}) {
   const cache = new Map()
@@ -11,7 +12,7 @@ function loader(boundaries = {}) {
     const exports = {}; cache.set(name, exports)
     const code = ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'),
       { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-    new Function('require', 'exports', code)(id => boundaries[id] ?? (id === 'vue' ? vue : id === './locale' ? { cw: key => key, formatNumber: String } :
+    new Function('require', 'exports', code)(id => boundaries[id] ?? (id === 'vue' ? vue : id==='./intervals.mjs'?intervals:id === './locale' ? { cw: key => key, formatNumber: String } :
       id.startsWith('./') ? load(id.slice(2)) : (() => { throw Error(id) })()), exports)
     return exports
   }
@@ -34,6 +35,21 @@ function trading(load) {
   const orders = load('workspaceTradingOrders').createWorkspaceTradingOrders({ target: selected, replay, paper: () => paper, beforeChange: () => { cancelled++ } })
   return { replay, paper, selected, orders, paperCalls: () => paperCalls, cancelled: () => cancelled }
 }
+
+test('line profit estimates use the stored exit kind and the pending order that owns the protection',()=>{
+  const load=loader(),state=trading(load),account=state.replay.account,{executionFill,executionReference}=load('executionCosts')
+  const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-9,`${actual} != ${expected}`)
+  try{
+    account.costs={maker:.001,taker:.002,funding:false,spread:.01,slippage:.01,impactDepth:10000}
+    account.place(1,'market',100,1,2);account.quote(120,3)
+    const stop=account.addExit(110,4)
+    near(state.orders.estimate(110,undefined,stop),account.estimateClose(1,executionReference(110,-1,account.costs)).profit)
+    account.place(1,'limit',90,2,5,{stopLoss:80});const order=account.pending,exit=order.exits[0]
+    const fill=executionFill(executionReference(80,-1,account.costs),-1,2,account.costs)
+    const expected=(fill.price-90)*2-90*2*.001-fill.price*2*.002
+    near(state.orders.estimate(80,undefined,exit.target),expected)
+  }finally{state.orders.dispose()}
+})
 
 test('trading commands select the active account and validate partial exits before committing edits', async () => {
   const state = trading(loader()), { orders, replay, paper } = state
@@ -81,13 +97,23 @@ test('chart trading drag commits without automatic buy/sell points and releases 
   const renderer = { replayOrders: { host, pointAt: (_x, y) => ({ price: y, time: 1 }) }, getConfig: () => ({ timeScale: { timezone: 'UTC' } }),
     setReplayOrders(value) { this.value = value } }
   renderers.set(host, renderer)
-  const workspace = vue.shallowRef({ active: { chart: replay.chart, host, symbol: 'BTC' }, cells: () => [], context: () => ({ host }), on: () => () => {} })
+  const cell={chart:replay.chart,host,symbol:'BTC'}
+  const workspace = vue.shallowRef({ active:cell,cells:()=>[cell], context: () => ({ host }), on: () => () => {} })
   const interaction = load('workspaceTradingInteraction').createWorkspaceTradingInteraction({ workspace: () => workspace.value, replay, target: selected, orders, picked() {} })
   try {
     await orders.place(1, 'market')
     orders.addExit(110)
     await vue.nextTick()
     const exit = replay.account.position.exits[0]
+    replay.account.place(1,'limit',90,1,2);replay.account.place(1,'stop',110,1,2)
+    await vue.nextTick()
+    assert.equal(renderer.value.lines.length,4)
+    const limit=renderer.value.lines.find(line=>line.price===90)
+    assert.match(limit.target,/^order:/)
+    interaction.beginDrag({button:0,preventDefault(){},stopPropagation(){}},limit.target)
+    const amend=new Event('pointermove');Object.assign(amend,{clientX:0,clientY:95});window.dispatchEvent(amend);window.dispatchEvent(new Event('pointerup'))
+    assert.equal(replay.account.entryOrder(limit.target).price,95)
+    assert.equal(replay.account.position.price,100);assert.equal(replay.account.position.quantity,1)
     interaction.beginDrag({ button: 0, preventDefault() {}, stopPropagation() {} }, exit.target)
     const move = new Event('pointermove'); Object.assign(move, { clientX: 0, clientY: 120 }); window.dispatchEvent(move)
     window.dispatchEvent(new Event('pointerup'))
@@ -96,6 +122,7 @@ test('chart trading drag commits without automatic buy/sell points and releases 
     assert.equal(replay.chart.marks.values.size, 0)
     assert.deepEqual(renderer.value.markers, [])
     replay.account.close(5)
+    assert.equal(replay.account.pendingOrders.length,0)
     await vue.nextTick()
     assert.equal(replay.account.trades.length, 1)
     assert.equal(replay.chart.marks.values.size, 0)

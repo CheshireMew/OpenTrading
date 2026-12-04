@@ -2,6 +2,7 @@ import type { ResearchWatchlistResponse, ResearchWatchItemResponse, ResearchNote
 import { ApiRequestError } from '@/api/request'
 import { researchCommandSchemas } from '@/modules/research/generatedValidation'
 import { validateSchema } from '@/utils/validateSchema'
+import {normalizeTechnicalSpec} from '@/modules/chartWorkspace/technicalConditions.mjs'
 
 export type ResearchRows = {
   watchlists: ResearchWatchlistResponse; items: ResearchWatchItemResponse; notes: ResearchNoteResponse
@@ -58,10 +59,28 @@ export function validateResearchBody(kind: ResearchKind, input: Record<string, a
   }
   if (kind === 'screeners') body.filters = validateScreenerFilters(body.filters)
   if (kind === 'alerts') {
+    if(body.notificationChannels?.some((channel:string)=>['email','webhook'].includes(channel))){
+      let delivery:any;try{delivery=JSON.parse(body.configuration.delivery)}catch{invalid('delivery')}
+      if(!body.configuration.chartSymbolId||!body.configuration.deliveryDevice)invalid('deliveryDevice')
+      if(body.notificationChannels.includes('email')&&(typeof delivery.email!=='string'||!delivery.email.includes('@')))invalid('delivery/email')
+      if(body.notificationChannels.includes('webhook')){
+        try{const url=new URL(delivery.webhook.url);if(!['http:','https:'].includes(url.protocol)||url.username||url.password)throw Error()}catch{invalid('delivery/webhook')}
+      }
+    }
     if (body.metric === 'portfolio_drift_pct') invalid('metric')
     const configuration = body.configuration
+    if(configuration.technical!=null&&!configuration.chartSymbolId)invalid('technical/symbol')
+    if(configuration.expiresAt!=null&&(typeof configuration.expiresAt!=='string'||!Number.isFinite(Date.parse(configuration.expiresAt))||!/(?:Z|[+-]\d{2}:\d{2})$/i.test(configuration.expiresAt)))invalid('expiresAt')
     if (configuration.chartSymbolId) {
-      if (typeof configuration.chartSymbolId !== 'string' || body.metric !== 'price' || body.threshold <= 0) invalid('chartSymbolId/price')
+      if(typeof configuration.chartSymbolId!=='string')invalid('chartSymbolId')
+      if(configuration.technical!=null){
+        try{
+          if(typeof configuration.technical!=='string')throw Error()
+          const spec=normalizeTechnicalSpec(JSON.parse(configuration.technical)),targets=spec.symbols?.length?spec.symbols:[configuration.chartSymbolId]
+          if(!targets.includes(configuration.chartSymbolId)||!spec.engine||targets.some(symbol=>!spec.seeds?.[symbol]&&(spec.seed_start==null||spec.initial_through==null)))throw Error()
+        }catch{invalid('technical')}
+        if(body.metric!=='chart_technical'||body.operator!=='gte'||body.threshold!==1)invalid('technical')
+      }else if(body.metric!=='price'||body.threshold<=0)invalid('chartSymbolId/price')
       if (configuration.initialPrice != null) number(configuration.initialPrice, 'initialPrice', Number.MIN_VALUE)
     }
     if (['between', 'outside'].includes(body.operator) && (body.secondaryThreshold == null || body.secondaryThreshold <= body.threshold)) invalid('secondaryThreshold')

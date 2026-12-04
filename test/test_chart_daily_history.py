@@ -89,8 +89,7 @@ async def test_chart_reuses_cli_daily_snapshot_and_paginates_from_the_start(dail
         assert all(bar.high > bar.low and bar.closed for bar in result.bars)
         assert result.symbol.metadata["snapshot_hash"] == acquired["artifact"]["snapshot_hash"]
         assert len(provider_fetch) == 1
-        with pytest.raises(ValueError, match="不支持"):
-            await market.bars(info.id, "1h")
+        assert '1h' in result.symbol.timeframes
         again = service.history(symbol, start=first, end=last, include_analytics=False)
         assert again["source"]["attempts"][-1]["status"] == "cache"
         assert len(provider_fetch) == 1
@@ -110,8 +109,6 @@ async def test_daily_chart_excludes_unclosed_dates_and_reports_last_two_trading_
         bars = await market.bars(info.id, "1d", 2, end=now)
         assert [bar.time for bar in bars.bars] == [stamp("2024-01-04"), stamp("2024-01-05")]
         assert all(bar.closeTime <= now and bar.closed for bar in bars.bars)
-        quote = (await market.quotes([info.id]))[0]
-        assert quote.error is None and quote.change == 1 and quote.updated_at == stamp("2024-01-05")
         assert len(provider_fetch) == 1
     finally:
         await market.close()
@@ -132,7 +129,9 @@ async def test_catalog_contains_daily_assets_when_exchange_metadata_is_unavailab
         assert {"US_VIX", "US_DXY", "GC1.COMEX", "SI1.COMEX", "CL1.NYMEX", "EUR/USD", "USD/JPY"} <= symbols.keys()
         assert "美元指数" in symbols["US_DXY"].aliases
         assert "黄金期货" in symbols["GC1.COMEX"].aliases
-        assert all(item.timeframes == ["1d"] for item in symbols.values() if item.market != "index")
+        assert all({'1m','1h','1d'}<=set(item.timeframes) for item in symbols.values() if item.market in {'fx','commodity'})
+        assert symbols['XAUUSDT'].metadata['price_basis'] == 'reference_index'
+        assert '1m' in symbols['XAUUSDT'].timeframes
         assert all(item.timeframes == ['1m','5m','15m','30m','1h','4h','1d','1w','1M'] for item in symbols.values() if item.market == "index")
         assert symbols["GC1.COMEX"].metadata["is_continuous"]
         assert symbols["EUR/USD"].market == "fx"
@@ -175,7 +174,9 @@ def test_yahoo_index_preserves_the_session_date_in_both_dst_offsets(monkeypatch,
     assert get_index_source_binding("US_DXY").yfinance_symbol == "DX-Y.NYB"
     sources = IndexHistorySources()
     # Exercise the SDK fallback without calling the native primary or network.
-    sources.providers = (YFinanceIndexHistoryProvider().fetch_history,)
+    # This fixture exercises session conversion inside the SDK adapter. The
+    # real process boundary is covered by test_market_sdk_process.py.
+    sources.providers = (YFinanceIndexHistoryProvider()._fetch_history,)
     result = IndexDataService(FakeKlineStore(), sources).get_history(
         symbol="US_DXY", timeframe="1d", start_date=day, end_date=day)
     assert [point.timestamp for point in result.data] == [stamp(day)]

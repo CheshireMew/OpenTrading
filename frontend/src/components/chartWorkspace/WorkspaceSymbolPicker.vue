@@ -12,8 +12,8 @@
             <strong>{{ symbolName(item) }}</strong><small>{{ workspaceMarketLabel(item.id) }}</small>
           </button>
           <p v-if="!results.length && !searching && !searchError">{{ cw('noSymbols') }}</p>
-          <p v-if="searching" role="status">{{ cw('searchingOnchain') }}</p>
-          <p v-else-if="searchError" role="alert">{{ cw('onchainSearchFailed') }}</p>
+          <p v-if="searching" role="status">{{ cw(isOnchainAddressQuery(query)?'searchingOnchain':'searchingSymbols') }}</p>
+          <p v-else-if="searchError" role="alert">{{ cw(isOnchainAddressQuery(query)?'onchainSearchFailed':'symbolSearchFailed') }}</p>
         </div>
       </section>
     </div>
@@ -29,20 +29,21 @@ import { chartApi } from '@/modules/chartWorkspace/api'
 import { cw, workspaceMarketLabel, symbolName } from '@/modules/chartWorkspace/locale'
 import { isOnchainAddressQuery, matchesChartSymbol } from '@/modules/chartWorkspace/symbolSearch'
 
-const props = defineProps<{ symbols: ChartSymbol[]; title: 'addWatch' | 'switchSymbol' | 'addComparison' }>()
+const props = defineProps<{ symbols: ChartSymbol[]; title: 'addWatch' | 'switchSymbol' | 'addComparison'; initialQuery?: string }>()
 const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ select: [id: string]; preload: [id: string]; discovered: [symbols: ChartSymbol[]] }>()
 const query = ref('')
+watch(() => [open.value, props.initialQuery] as const, ([visible, seed]) => { if (visible && seed !== undefined) query.value = seed })
 const market = ref('all')
 const searchInput = ref<HTMLInputElement>()
 const remote = ref<ChartSymbol[]>([]), searching = ref(false), searchError = ref(false)
-const filters = [{ value: 'all', label: 'all' }, { value: 'spot', label: 'spot' }, { value: 'usdm', label: 'perpetual' }, { value: 'alpha', label: 'alpha' }, { value: 'web3', label: 'web3' }, { value: 'index', label: 'index' }, { value: 'fx', label: 'fx' }, { value: 'commodity', label: 'commodity' }]
+const filters = [{ value: 'all', label: 'all' }, { value: 'spot', label: 'spot' }, { value: 'usdm', label: 'perpetual' }, { value: 'stock', label: 'stock' }, { value: 'etf', label: 'etf' }, { value: 'alpha', label: 'alpha' }, { value: 'web3', label: 'web3' }, { value: 'index', label: 'index' }, { value: 'fx', label: 'fx' }, { value: 'commodity', label: 'commodity' }]
 const results = computed(() => [...new Map([...props.symbols, ...remote.value].map(item => [item.id, item])).values()].filter(item => (market.value === 'all' || item.market === market.value)
-  && (matchesChartSymbol(item, query.value) || workspaceMarketLabel(item.id).toLowerCase().includes(query.value.trim().toLowerCase()))).slice(0, 100))
+  && (remote.value.some(result=>result.id===item.id) || matchesChartSymbol(item, query.value) || workspaceMarketLabel(item.id).toLowerCase().includes(query.value.trim().toLowerCase()))).slice(0, 100))
 const { dialogRef } = useModalDialog(open, () => { open.value = false }, searchInput)
-watch([open, query], ([isOpen, text], _, cleanup) => {
+watch([open, query, market], ([isOpen, text, category], _, cleanup) => {
   remote.value = []; searching.value = false; searchError.value = false
-  if (!isOpen || !isOnchainAddressQuery(text)) return
+  if (!isOpen || !text.trim() || !(isOnchainAddressQuery(text)||['all','stock','etf'].includes(category)&&!/^0x/i.test(text.trim()))) return
   const abort = new AbortController()
   searching.value = true
   const timer = setTimeout(() => {

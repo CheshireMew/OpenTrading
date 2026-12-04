@@ -2,13 +2,15 @@ import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import ts from 'typescript'
+import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
+import * as tickData from '../src/modules/chartWorkspace/tickData.mjs'
 import { browserSession } from './helpers/browserSession.mjs'
 
 function load(name, modules = {}) {
   const exports = {}
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  new Function('require', 'exports', code)(id => id === './marketStream' ? load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } }) : ['./marketSeriesCache', './marketObservation', './quoteFreshness'].includes(id) ? load(id.slice(2)) : modules[id] ?? (() => { throw Error('Unexpected import ' + id) })(), exports)
+  new Function('require', 'exports', code)(id => id === './intervals.mjs' ? intervals : id === './tickData.mjs' ? tickData : id === './marketStream' ? load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } }) : ['./marketSeriesCache', './marketObservation', './quoteFreshness', './tickSeries'].includes(id) ? load(id.slice(2)) : modules[id] ?? (() => { throw Error('Unexpected import ' + id) })(), exports)
   return exports
 }
 

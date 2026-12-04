@@ -1,13 +1,44 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
+import { createHash, randomInt } from 'node:crypto'
 import { mkdir, mkdtemp } from 'node:fs/promises'
+import {createServer as createPortProbe} from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// Chromium and Node's WebSocket client both reject some low-numbered ports
+// (including 6000). Windows can hand those out for an ephemeral bind.
+async function testPort() {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      return await new Promise((resolve, reject) => {
+        const probe = createPortProbe()
+        probe.once('error', reject)
+        probe.listen(randomInt(20000, 60000), '127.0.0.1', () => {
+          const port = probe.address().port
+          probe.close(error => error ? reject(error) : resolve(port))
+        })
+      })
+    } catch (error) {
+      if (!['EADDRINUSE', 'EACCES'].includes(error.code)) throw error
+    }
+  }
+  throw new Error('No available browser test port')
+}
+
 const frontend = fileURLToPath(new URL('../../', import.meta.url))
-const velaPatchRevision = createHash('sha256').update(readFileSync(new URL('../../scripts/patch-vela.mjs', import.meta.url))).digest('hex')
+const velaPatchRevision = createHash('sha256').update(readFileSync(new URL('../../scripts/patch-vela.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../scripts/vela-feedback.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../scripts/vela-navigation.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../scripts/vela-price-charts.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../src/modules/chartWorkspace/tickCoordinates.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../scripts/vela-pine-price-charts.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../scripts/vela-second-intervals.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../scripts/vela-tick-charts.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../scripts/vela-preset-colors.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../src/modules/chartWorkspace/presetColors.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../scripts/patch-pinets.mjs', import.meta.url))).digest('hex')
 
 class Protocol {
   constructor(socket) {
@@ -54,7 +85,7 @@ class Protocol {
   }
 }
 
-export async function browserSession({ publicSite = true, proxy = {} } = {}) {
+export async function browserSession({ publicSite = true, proxy = {}, allowPushNetworking = false,preferProxy=false } = {}) {
   const executable = process.env.OPENTRADING_TEST_BROWSER ?? (process.platform === 'win32'
     ? path.join(process.env['ProgramFiles(x86)'] ?? process.env.ProgramFiles, 'Microsoft/Edge/Application/msedge.exe') : '')
   if (!executable || !existsSync(executable)) throw new Error('Set OPENTRADING_TEST_BROWSER to an installed Chromium browser; tests never install one')
@@ -68,6 +99,9 @@ export async function browserSession({ publicSite = true, proxy = {} } = {}) {
   const { default: vue } = await import('@vitejs/plugin-vue')
   const { default: tailwindcss } = await import('tailwindcss')
   const { default: autoprefixer } = await import('autoprefixer')
+  // Vite treats port 0 as its default 5173. Ask Windows for a usable ephemeral
+  // port first, so an excluded/reserved default port cannot block local tests.
+  const port = await testPort()
   const responses = new Map()
   const route = async (req, res, next) => {
     const handler = responses.get(new URL(req.url, 'http://127.0.0.1').pathname)
@@ -77,9 +111,13 @@ export async function browserSession({ publicSite = true, proxy = {} } = {}) {
     } else if (req.url === '/__tests__/blank') {
       res.setHeader('Content-Type', 'text/html')
       res.end('<!doctype html><html><body><div id="app"></div></body></html>')
+    } else if (preferProxy&&Object.keys(proxy).some(prefix=>req.url.startsWith(prefix))) {
+      next()
     } else if (/^\/api\/v1\/chart-workspace\/(defaults\/)?(layouts|watchlists|scripts)$/.test(req.url)) {
       res.setHeader('Content-Type', 'application/json')
       res.end('[]')
+    } else if (Object.keys(proxy).some(prefix=>req.url.startsWith(prefix))) {
+      next()
     } else if (req.url.startsWith('/api/')) {
       res.statusCode = 503
       res.end('Local test has no external market connection')
@@ -94,21 +132,24 @@ export async function browserSession({ publicSite = true, proxy = {} } = {}) {
     define: { 'import.meta.env.VITE_PUBLIC_SITE': JSON.stringify(String(publicSite)), __INTLIFY_JIT_COMPILATION__: true },
     // Match the app config: a cached runtime from before a Vela patch cannot
     // exercise the current indicator dialog or drawing integration.
-    optimizeDeps: { include: ['vue', 'vue-router', 'vue-i18n', 'axios', 'pinia', 'pinets'],
+    optimizeDeps: { include: ['vue', 'vue-router', 'vue-i18n', 'axios', 'pinia', 'pinets', '@luxalgo/vela-pinets'],
       esbuildOptions: { define: { __OPENTRADING_VELA_PATCH_REVISION__: JSON.stringify(velaPatchRevision) } },
     },
-    server: { host: '127.0.0.1', port: 0, strictPort: false, proxy },
+    // A test's API stubs must keep the same module identity for its whole run.
+    // Editor saves elsewhere in the shared workspace must not hot-reload them.
+    server: { host: '127.0.0.1', port, strictPort: false, proxy, watch: null, hmr: false },
     logLevel: 'error',
   })
   await server.listen()
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`
   let child, protocol
   async function start() {
+    const debuggingPort = await testPort()
     child = spawn(executable, [
       ...(process.platform === 'win32' ? ['--edge-skip-compat-layer-relaunch'] : []),
       '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-      '--disable-background-networking', '--disable-component-update', '--disable-sync',
-      '--disable-extensions', '--disable-background-timer-throttling', '--remote-debugging-port=0',
+      ...(!allowPushNetworking ? ['--disable-background-networking'] : []), '--disable-component-update', '--disable-sync',
+      '--disable-extensions', '--disable-background-timer-throttling', `--remote-debugging-port=${debuggingPort}`,
       '--disk-cache-size=5242880', `--user-data-dir=${profile}`, 'about:blank',
     ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
     const endpoint = await new Promise((resolve, reject) => {
@@ -123,7 +164,19 @@ export async function browserSession({ publicSite = true, proxy = {} } = {}) {
       })
     })
     const socket = new WebSocket(endpoint)
-    await once(socket, 'open')
+    await new Promise((resolve, reject) => {
+      const finish = error => {
+        clearTimeout(timer)
+        socket.removeEventListener('open', opened)
+        socket.removeEventListener('error', failed)
+        error ? reject(error) : resolve()
+      }
+      const opened = () => finish()
+      const failed = () => finish(new Error('Test browser WebSocket connection failed'))
+      const timer = setTimeout(() => finish(new Error('Test browser WebSocket connection timed out')), 10_000)
+      socket.addEventListener('open', opened, { once: true })
+      socket.addEventListener('error', failed, { once: true })
+    })
     protocol = new Protocol(socket)
   }
   async function stop() {
@@ -136,6 +189,7 @@ export async function browserSession({ publicSite = true, proxy = {} } = {}) {
   try { await start() } catch (error) { await stop(); await server.close(); throw error }
   return {
     profile, origin,
+    command: (method, params = {}) => protocol.send(method, params),
     respond: (pathname, value) => responses.set(pathname, value),
     context: async () => (await protocol.send('Target.createBrowserContext')).browserContextId,
     async page(context) {

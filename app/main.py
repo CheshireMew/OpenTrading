@@ -19,6 +19,7 @@ from app.application.errors import InvalidRequestError
 from app.lifecycle import lifespan
 from app.rate_limit import limiter
 from app.product import APP_VERSION
+from app.infra.market_requests import MarketReadMiddleware
 from app.runtime import RuntimeRole
 from app.web import register_app_routes
 from config import settings
@@ -45,6 +46,7 @@ def create_app(role: RuntimeRole | None = None) -> FastAPI:
     app.add_exception_handler(InvalidRequestError, invalid_request_handler)
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
+    app.add_middleware(MarketReadMiddleware, timeout_seconds=settings.MARKET_REQUEST_TIMEOUT_SECONDS)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.CORS_ORIGINS,

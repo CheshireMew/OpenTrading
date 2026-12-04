@@ -8,9 +8,11 @@ import { marketLabelKey, marketSymbolType } from './symbolSearch'
 import { MarketSeriesCache } from './marketSeriesCache'
 import { marketResponseOrder, nextMarketOrder } from './marketObservation'
 import { freshObservation } from './quoteFreshness'
+import {backendTimeframe,velaTimeframe,supportsTimeframe} from './intervals.mjs'
+import {TickSeries,isTickPeriod,type TickRange} from './tickSeries'
 
-export const timeframes:Record<string,string> = {'1':'1m','5':'5m','15':'15m','30':'30m','60':'1h','240':'4h','D':'1d','1D':'1d','W':'1w','1W':'1w','M':'1M','1M':'1M'}
-export const velaTimeframe = (value: string) => Object.keys(timeframes).find(key => timeframes[key] === value) ?? value
+export const timeframes:Record<string,string> = new Proxy({'1':'1m','5':'5m','15':'15m','30':'30m','60':'1h','240':'4h','D':'1d','1D':'1d','W':'1w','1W':'1w','M':'1M','1M':'1M'} as Record<string,string>,{get:(target,key)=>typeof key==='string'?(target[key]??backendTimeframe(key)):Reflect.get(target,key)})
+export {velaTimeframe}
 export const velaSymbol = (id:string) => 'opentrading:' + id
 export const fromVela = (id:string) => id.replace(/^(?:opentrading|heimdall|replay\d*):/,'')
 export type LiveQuote = { price: number; observedAt: number }
@@ -33,6 +35,14 @@ export class OpenTradingProvider implements DataProvider {
   private repairs = new Map<string, HistoryRepair>()
   private historyErrors = new Set<string>()
   private series = new MarketSeriesCache()
+  private ticks=new TickSeries((query,signal)=>chartApi.tickBars(query,signal),(key,bar)=>{
+    this.rememberBar(key,bar)
+    for(const callback of this.callbacks.get(key)??[])try{callback(bar)}catch(error){console.error('Chart bar consumer failed',error)}
+  },(key,cause)=>{
+    const [symbol,tf]=JSON.parse(key);this.historyErrors.add(key);this.status(symbol,'error',String(cause),tf)
+  },key=>{
+    const [symbol,tf]=JSON.parse(key);this.historyErrors.delete(key);const connection=this.statuses.get(key);this.status(symbol,connection?.status??'live',connection?.error,tf)
+  })
   private barOrders = new WeakMap<OHLCV, number>()
   private barObservations = new WeakMap<OHLCV, number>()
   private orderOf = (bar: OHLCV) => this.barOrders.get(bar) ?? 0
@@ -50,12 +60,13 @@ export class OpenTradingProvider implements DataProvider {
     const exchange = parts.length > 1 ? parts[0]!.toLowerCase() : 'binance'
     const market = parts.length > 2 ? parts[1]!.toLowerCase() : normalized.endsWith('.P') ? 'usdm' : 'spot'
     const find = () => this.catalog.find(s => s.id === normalized)
+      ?? this.catalog.find(s => ['stock','etf'].includes(s.market)&&(s.id.toLowerCase()===normalized.toLowerCase()||s.aliases?.some(alias=>alias.toLowerCase()===normalized.toLowerCase())))
       ?? this.catalog.find(s => s.symbol === symbol && s.exchange === exchange && s.market === market)
     let result = find()
-    if (!result) {
+    if (!result||result.metadata?.symbol_verified===false) {
       // Catalogs publish independently. A saved layout may refer to a venue
       // that is still loading; never substitute another market with that symbol.
-      const key = `${exchange}:${market}:${symbol}`
+      const key = result?.metadata?.symbol_verified===false?result.id:/^(?:NASDAQ|NYSE|AMEX|NYSEARCA|BATS|SSE|SZSE|HKEX|XETRA):/i.test(normalized)||/\.US$/i.test(normalized)?normalized:`${exchange}:${market}:${symbol}`
       let request = this.catalogRequests.get(key)
       if (!request) {
         request = chartApi.symbols(key).then(catalog => {
@@ -72,17 +83,18 @@ export class OpenTradingProvider implements DataProvider {
   }
   async listSymbols():Promise<SymbolDescriptor[]> {
     if (!this.catalog.length) this.catalog = await chartApi.symbols()
-    return this.catalog.map(s=>({ticker:s.id,description:`${s.name} · ${exchangeLabel(s.exchange)} · ${cw(marketLabelKey(s.market))}`,type:marketSymbolType(s.market),market:s.market}))
+    return this.catalog.map(s=>({ticker:s.id,description:`${s.name} · ${exchangeLabel(s.exchange)} · ${cw(marketLabelKey(s.market))}`,type:s.metadata?.price_basis === 'reference_index' ? 'index' : marketSymbolType(s.market),market:s.market}))
   }
   resolveSymbolIcon(symbol: SymbolDescriptor) { return catalogSymbolIcon(this.catalog, symbol.ticker) }
   async getSymbolInfo(ticker:string):Promise<SymbolInfo> {
     const s = await this.resolve(ticker)
     return { ...s.metadata,ticker:s.symbol,tickerid:velaSymbol(s.id),prefix:s.exchange,currency:s.currency,
-      timezone:s.timezone,session:s.session,type:marketSymbolType(s.market),description:s.name}
+      timezone:s.timezone,session:s.session,type:s.metadata?.price_basis === 'reference_index' ? 'index' : marketSymbolType(s.market),description:s.name}
   }
   async preload(ticker: string, timeframe: string, signal: AbortSignal) {
     const info = await this.resolve(ticker), tf = timeframes[timeframe] ?? timeframe
-    if (this.closed || signal.aborted || !info.timeframes.includes(tf)) return
+    if (this.closed || signal.aborted || !supportsTimeframe(info,tf)) return
+    if(isTickPeriod(tf)){await this.ticks.load(info.id,tf,{limit:tf==='1000T'?16:200},signal);return}
     const version = nextMarketOrder()
     const result = await chartApi.bars({ symbol: info.id, timeframe: tf, end: Date.now(), limit: 200 }, signal)
     if (!this.closed && !signal.aborted) this.series.merge(JSON.stringify([info.id, tf]), result.bars, marketResponseOrder(result) ?? version, result.observed_at ?? undefined)
@@ -90,7 +102,8 @@ export class OpenTradingProvider implements DataProvider {
   async getBars(ticker:string,timeframe:string,range:BarRange):Promise<OHLCV[]> {
     const info = await this.resolve(ticker)
     const tf = timeframes[timeframe] ?? timeframe
-    if (!info.timeframes.includes(tf)) throw new Error(cw('onlyTimeframes',{symbol:info.name,timeframes:info.timeframes.join(', ')}))
+    if (!supportsTimeframe(info,tf)) throw new Error(cw('unsupportedTimeframe',{symbol:info.name,timeframe:tf}))
+    if(isTickPeriod(tf))return this.ticks.load(info.id,tf,range as TickRange)
     const key = JSON.stringify([info.id,tf,range])
     if (this.inFlight.has(key)) return this.inFlight.get(key)!
     const run = this.load(info,tf,range)
@@ -99,7 +112,8 @@ export class OpenTradingProvider implements DataProvider {
   }
   async getBarsProgressive(ticker:string,timeframe:string,range:BarRange,onBatch:(bars:OHLCV[])=>void,opts?:{signal?:AbortSignal}) {
     const info=await this.resolve(ticker),tf=timeframes[timeframe]??timeframe
-    if(!info.timeframes.includes(tf))throw new Error(cw('unsupportedTimeframe',{symbol:info.name,timeframe:tf}))
+    if(!supportsTimeframe(info,tf))throw new Error(cw('unsupportedTimeframe',{symbol:info.name,timeframe:tf}))
+    if(isTickPeriod(tf))return this.ticks.load(info.id,tf,range as TickRange,opts?.signal,onBatch)
     if (range.from !== undefined || range.to !== undefined && range.to < Date.now() - 2000)
       return this.load(info,tf,range,opts?.signal,onBatch)
     const target = range.limit ?? 1000, end = range.to ?? Date.now()
@@ -228,6 +242,7 @@ export class OpenTradingProvider implements DataProvider {
     }
   }
   private cancelRepair(key: string) {
+    this.ticks.cancel(key)
     const repair = this.repairs.get(key)
     if (repair) { clearTimeout(repair.timer);repair.abort.abort();this.repairs.delete(key) }
   }
@@ -255,6 +270,7 @@ export class OpenTradingProvider implements DataProvider {
   }
   private beginRepair(key: string) {
     if (this.closed || this.paused || !this.callbacks.has(key) || !this.lastBars.has(key) || this.repairs.has(key)) return
+    if(isTickPeriod(JSON.parse(key)[1])){this.ticks.repair(key);return}
     const repair = { abort: new AbortController(), bars: new Map<number, OHLCV>(), failures: 0 }
     this.repairs.set(key, repair)
     void this.repairHistory(key, repair)
@@ -304,6 +320,7 @@ export class OpenTradingProvider implements DataProvider {
   setPaused(paused: boolean) {
     if (this.closed || this.paused === paused) return
     this.paused = paused
+    if(paused)this.ticks.pause()
     if (paused) for (const key of this.repairs.keys()) this.cancelRepair(key)
     for (const key of new Set([...this.callbacks.keys(), ...this.quoteCallbacks.keys()])) {
       if (!paused) this.beginRepair(key)
@@ -315,6 +332,8 @@ export class OpenTradingProvider implements DataProvider {
     this.barOrders.set(data.bar, nextMarketOrder())
     if (data.observed_at != null) this.barObservations.set(data.bar, data.observed_at)
     if (!this.paused) {
+      if(isTickPeriod(data.timeframe))this.ticks.receive(data.symbol,data.timeframe,data.bar)
+      else {
       const expected = this.lastCloses.get(key)
       if (expected !== undefined && data.bar.time > expected) this.beginRepair(key)
       const repair = this.repairs.get(key)
@@ -322,6 +341,7 @@ export class OpenTradingProvider implements DataProvider {
         repair.bars.set(data.bar.time, data.bar)
         if (repair.bars.size > 2000) repair.bars.delete(Math.min(...repair.bars.keys()))
       } else this.publish(key, data.bar)
+      }
     }
     // Historical repair bars must update charts, never execute live orders.
     if(data.live===true && data.bar.close > 0 && freshObservation(data.observed_at)) {
@@ -359,5 +379,6 @@ export class OpenTradingProvider implements DataProvider {
     this.lastCloses.clear()
     this.historyErrors.clear()
     this.series.clear()
+    this.ticks.destroy()
   }
 }

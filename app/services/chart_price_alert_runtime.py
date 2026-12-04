@@ -30,7 +30,7 @@ class ChartPriceAlertRuntime:
 
     async def refresh(self):
         rules = await run_database(self.repository.list_enabled_alerts)
-        self.rules = {rule["id"]: rule for rule in rules if rule.get("configuration", {}).get("chartSymbolId")}
+        self.rules = {rule["id"]: rule for rule in rules if rule.get("configuration", {}).get("chartSymbolId") and not rule.get("configuration",{}).get('technical')}
         symbols = {rule["configuration"]["chartSymbolId"] for rule in self.rules.values()}
         stopped = []
         for symbol in list(self.workers):
@@ -44,14 +44,15 @@ class ChartPriceAlertRuntime:
 
     async def watch(self, symbol):
         queue = asyncio.Queue(maxsize=100)
-        timeframe = "1d" if symbol.startswith(("fx:", "commodity:")) else "1m"
+        timeframe = "1m"
+        delayed=symbol.startswith(('index:','fx:','commodity:','yahoo:stock:','yahoo:etf:'))
         self.market.subscribe(symbol, timeframe, queue)
         try:
             while True:
                 message = await queue.get()
                 if message.get("type") != "bar":
                     continue
-                if symbol.startswith("index:"):
+                if delayed:
                     # The index feed replays its last two delayed observations.
                     # Compare only the latest one with the stored alert baseline.
                     while not queue.empty():
@@ -61,10 +62,10 @@ class ChartPriceAlertRuntime:
                 bar = message["bar"]
                 # Initial/reconnect history is replayed by the shared market feed.
                 # Only an explicitly live feed message is a crypto price observation.
-                if not symbol.startswith("index:") and not message.get("live"):
+                if not delayed and not message.get("live"):
                     continue
                 observed = message.get("observed_at")
-                max_age = 20 * 60_000 if symbol.startswith("index:") else 120_000
+                max_age = 20 * 60_000 if delayed else 120_000
                 if not isinstance(observed, (float, int)) or not -5000 <= time.time() * 1000 - observed <= max_age:
                     continue
                 try:

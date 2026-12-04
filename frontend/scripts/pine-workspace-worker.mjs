@@ -14,7 +14,7 @@ if (process.argv.includes('--managed')) {
   if (reportOnly) pipedInput = JSON.parse(input.subarray(1).toString('utf8'))
 }
 const write = (name, value) => {
-  if (reportOnly && ['metadata.json', 'series.json'].includes(name)) return
+  if (reportOnly && ['metadata.json', 'series.json','libraries.json'].includes(name)) return
   const target = path.join(folder, name)
   fs.writeFileSync(target + '.tmp', JSON.stringify(value))
   fs.renameSync(target + '.tmp', target)

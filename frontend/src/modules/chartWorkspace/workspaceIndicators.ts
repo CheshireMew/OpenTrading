@@ -9,6 +9,8 @@ export const WORKSPACE_INDICATORS = [
   { type: 'rsi', label: 'RSI', name: 'rsi' },
   { type: 'volume', label: 'VOL', name: 'volume' },
   { type: 'vpvr', label: 'VRVP', name: 'vpvr' },
+  { type: 'tpo-periodic', label: 'TPO', name: 'tpoPeriodic' },
+  { type: 'tpo-session', label: 'STPO', name: 'tpoSessionStudy' },
   { type: 'bollinger-bands', label: 'BOLL', name: 'boll' },
   { type: 'macd', label: 'MACD', name: 'macd' },
   { type: 'average-true-range', label: 'ATR', name: 'atr' },

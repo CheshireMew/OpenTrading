@@ -212,6 +212,31 @@ export function createWorkspaceLayouts(deps: {
     }finally{managing.value=false}
   }
   function retryPending() { for (const id of pending.keys()) void enqueue(id) }
+  async function refreshSynced(){
+    if(disposed||!ready)return
+    await saveNow()
+    const incoming=await chartApi.documents('layouts')
+    if(disposed)return
+    const id=layoutId.value,selected=incoming.find(item=>item.id===id),local=pending.get(id),previous=document(id)
+    layouts.value=incoming
+    if(selected){
+      const data=local?mergeLayout(baseDocument(id)?.data??{},local,selected.data):selected.data
+      if(local){pending.set(id,copy(data));bases.set(id,selected);schedule(id)}
+      if(!sameLayout(copy(deps.snapshot()??{}),data))restore(data)
+      saveStatus.value=local?'saving':'saved';return
+    }
+    clearTimeout(timers.get(id));timers.delete(id);pending.delete(id);bases.delete(id);observed.delete(id)
+    if(local){
+      const saved=await chartApi.save('layouts',crypto.randomUUID(),{name:cw('syncConflictCopy',{name:previous?.name??cw('myLayout')}).slice(0,160),data:local,expected_version:0})
+      if(disposed)return
+      remember(saved);layoutId.value=saved.id;restore(saved.data);saveStatus.value='saved'
+    }else{
+      const next=incoming[0];layoutId.value=next?.id??crypto.randomUUID()
+      if(next)restore(next.data);else observed.set(layoutId.value,copy(deps.snapshot()??{}))
+      saveStatus.value=next?'saved':'unsaved'
+    }
+    await writeDraft('last-layout',layoutId.value)
+  }
   if (typeof window !== 'undefined') {
     window.addEventListener('online', retryPending)
     window.addEventListener('focus', retryPending)
@@ -229,5 +254,5 @@ export function createWorkspaceLayouts(deps: {
     // new revision or overwrite another window's more recent preferences.
     for (const id of pending.keys()) void enqueue(id)
   }
-  return { layouts, layoutId, saveStatus, managing, renameLayout, deleteLayout, dirty, saveNow, saveAsLayout, switchLayout, initialize, dispose }
+  return { layouts, layoutId, saveStatus, managing, renameLayout, deleteLayout, dirty, saveNow, saveAsLayout, switchLayout, initialize, refreshSynced, dispose }
 }

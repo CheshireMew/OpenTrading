@@ -8,6 +8,7 @@ PERIODS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"]
 RETENTION = {"1m": 29, "5m": 59, "15m": 59, "30m": 59, "1h": 729, "4h": 729}
 # These are ticker badges, not the index administrator's corporate logo.
 IDENTITIES = {
+    "DE_DAX": ("DAX", "德国DAX40指数", "DAX 40 Index", "XETRA"),
     "US_SP500": ("SPX", "标普500指数", "S&P 500 Index", "S&P DJI"),
     "US_NASDAQ_COMP": ("IXIC", "纳斯达克综合指数", "Nasdaq Composite Index", "NASDAQ"),
     "US_NASDAQ100": ("NDX", "纳斯达克100指数", "Nasdaq 100 Index", "NASDAQ"),
@@ -37,12 +38,13 @@ def index_symbol(symbol: str) -> ChartSymbol:
         "US": ("America/New_York", "0930-1600:23456"),
         "CN": ("Asia/Shanghai", "0930-1130,1300-1500:23456"),
         "HK": ("Asia/Hong_Kong", "0930-1200,1300-1600:23456"),
+        "DE": ("Europe/Berlin", "0900-1730:23456"),
     }[instrument.market]
     if symbol == "US_VIX":
         timezone, session = "America/Chicago", "0200-1515:23456"
     elif symbol == "US_DXY":
         session = "1800-1700:23456"
-    offset = 0 if symbol in {"US_DXY", "US_VIX"} else 1_800_000
+    offset = 0 if instrument.market == "DE" or symbol in {"US_DXY", "US_VIX"} else 1_800_000
     source_ticker = get_index_source_binding(symbol).yfinance_symbol
     return ChartSymbol(id=f"index:index:{symbol}", symbol=symbol, name=name_en, exchange=exchange,
         market="index", currency="PTS", timezone=timezone, session=session, timeframes=PERIODS,

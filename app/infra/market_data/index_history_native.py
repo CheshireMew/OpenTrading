@@ -10,7 +10,7 @@ class NativeIndexHistoryProvider:
     def fetch_history(self,instrument,source,start_dt,end_dt):
         # Several Asian tickers expose today's daily bar only. Their native
         # intraday feed is separate; Tencent/Sina own Asian daily archives.
-        if instrument.market != "US" or not source.yfinance_symbol:
+        if instrument.market not in {"US", "DE"} or not source.yfinance_symbol:
             return IndexFetchResult(data=[],source="yahoo-native")
         client=IndexChartClient()
         try:

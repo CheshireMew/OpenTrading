@@ -507,7 +507,9 @@ async def chart_bars(
         return await service.market.bars(symbol, timeframe, limit, start, end)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    except (MarketHttpError, MarketDataError, TimeoutError) as exc:
+    except TimeoutError as exc:
+        raise HTTPException(504, "行情查询超时，请重试") from exc
+    except (MarketHttpError, MarketDataError) as exc:
         raise HTTPException(502, "历史行情暂时加载失败，请重试") from exc
 
 
@@ -623,7 +625,9 @@ async def chart_replay_bars(
         result = await service.market.replay_bars(symbol, timeframe, limit, start, upper)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    except (MarketHttpError, MarketDataError, TimeoutError) as exc:
+    except TimeoutError as exc:
+        raise HTTPException(504, "行情查询超时，请重试") from exc
+    except (MarketHttpError, MarketDataError) as exc:
         raise HTTPException(502, "回放历史行情暂时加载失败，请重试") from exc
     response.headers["Cache-Control"] = "public, max-age=" + (
         "86400" if result.bars and end == upper and upper < int(time.time() * 1000) - 86400000 else "30"

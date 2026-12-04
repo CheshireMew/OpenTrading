@@ -476,6 +476,46 @@ async def test_native_trade_stream_is_shared_repairs_ids_and_never_relabels_old_
 
 
 @pytest.mark.asyncio
+async def test_rest_only_tick_recovery_never_emits_a_live_trade(monkeypatch):
+    info, venue, service = market([trade(i) for i in range(6)], monkeypatch)
+    incoming = asyncio.Queue()
+    messages = []
+
+    class Socket:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def recv(self):
+            return await incoming.get()
+
+    service.websocket = lambda _: Socket()
+    task = asyncio.create_task(
+        service.pump(info.id, "1T", lambda kind, **value: messages.append({"type": kind, **value}))
+    )
+
+    async def wait(check):
+        async with asyncio.timeout(4):
+            while not check():
+                if task.done():
+                    await task
+                await asyncio.sleep(0.005)
+
+    try:
+        await wait(lambda: any(m["type"] == "bar" for m in messages))
+        venue.rows.append(trade(6, at=DAY_START + 1006))
+        await wait(lambda: any(m["type"] == "bar" and m["bar"]["lastTradeId"] == "6" for m in messages))
+        recovered = next(m for m in messages if m["type"] == "bar" and m["bar"]["lastTradeId"] == "6")
+        assert recovered["live"] is False and recovered["observed_at"] == DAY_START + 1006
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await service.close()
+
+
+@pytest.mark.asyncio
 async def test_websocket_route_accepts_verified_custom_seconds_and_tick_counts(monkeypatch):
     from app.routers.chart_workspace import chart_stream
     import app.routers.chart_workspace as module

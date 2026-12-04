@@ -580,7 +580,9 @@ class ChartTickMarket:
                                 anchor + (latest.first - anchor) // TICK_COUNTS[timeframe] * TICK_COUNTS[timeframe] - 1
                             )
                         async for missing in self._raw_range(info.symbol, identifier + 1, latest.last):
-                            consume(missing, live=missing.last == latest.last, observed_at=missing.time)
+                            # REST repair can contain trades already known to a
+                            # different reader. Only a native stream event is live.
+                            consume(missing, live=False, observed_at=missing.time)
                         identifier = latest.last
                     elif latest and builder.last and int(time.time() * 1000) >= builder.last.time // DAY * DAY + DAY:
                         bar = builder.snapshot(session_end=True)

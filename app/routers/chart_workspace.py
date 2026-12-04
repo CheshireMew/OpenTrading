@@ -927,6 +927,9 @@ async def chart_stream(websocket: WebSocket):
     finally:
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # An ASGI host may cancel again at every await. Release subscriptions
+        # before asynchronous teardown so cancellation cannot retain capacity.
         for (key, tf), listener in subscriptions.items():
             service.market.unsubscribe(key, tf, listener)
+        subscriptions.clear()
+        await asyncio.gather(*tasks, return_exceptions=True)

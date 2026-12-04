@@ -242,6 +242,55 @@ def test_stream_capacity_is_reported_and_released_subscriptions_can_be_reused(mo
 
 
 @pytest.mark.asyncio
+async def test_stream_level_cancellation_releases_subscriptions_before_async_teardown(monkeypatch):
+    import anyio
+    import app.routers.chart_workspace as module
+
+    active, scopes = set(), []
+    subscribed = asyncio.Event()
+    incoming = asyncio.Queue()
+    incoming.put_nowait({"type": "subscribe", "symbol": "BTC", "timeframe": "1m", "generation": 1})
+
+    class Market:
+        async def resolve(self, key):
+            return SimpleNamespace(timeframes=["1m"], market="spot", exchange="binance")
+
+        def subscribe(self, key, timeframe, listener):
+            active.add((key, timeframe, listener))
+            subscribed.set()
+
+        def unsubscribe(self, key, timeframe, listener):
+            active.discard((key, timeframe, listener))
+
+    class Socket:
+        async def accept(self):
+            pass
+
+        async def receive_json(self):
+            return await incoming.get()
+
+    async def service(_):
+        return SimpleNamespace(market=Market())
+
+    async def serve():
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await module.chart_stream(Socket())
+
+    monkeypatch.setattr(module, "services", service)
+    task = asyncio.create_task(serve())
+    try:
+        await asyncio.wait_for(subscribed.wait(), 2)
+        # ASGI hosts can keep cancelling at each await during shutdown.
+        scopes[0].cancel()
+        await asyncio.wait_for(task, 2)
+        assert not active
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_quiet_binance_connection_is_live_before_a_trade_and_transport_failure_recovers(monkeypatch):
     market = ChartWorkspaceMarket(None, None)
     key = "binance:spot:QQQBUSDT"

@@ -1,4 +1,5 @@
 import { computed, ref, watch, onScopeDispose } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { apiErrorMessage } from '@/api/request'
 import { researchApi } from './api'
 import type {
@@ -33,6 +34,7 @@ export const useResearchWorkbench = () => {
   const error = ref('')
   const activeWatchlistId = ref('')
   const activeItemId = ref('')
+  rememberPreferences('research-workbench-selection', { activeWatchlistId, activeItemId })
   const notesLoading = ref(false), notesTotal = ref(0), notesOffset = ref(0)
   let notesGeneration = 0
 

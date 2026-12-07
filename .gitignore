@@ -25,6 +25,8 @@ traceback.log
 /test_tmp_pytest*/
 /.opentrading_runtime/
 /.runtime/
+# Local backtest walkthroughs; keep them out of Git and public releases.
+/frontend/public/btc-ema20-*.html
 /.pdm-python
 /frontend/.npm-cache/
 /.pytest_cache/

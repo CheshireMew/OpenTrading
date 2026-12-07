@@ -1,6 +1,51 @@
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Literal
+from pydantic import BaseModel, Field, SecretStr
+
+
+class BinanceAccountConfigResponse(BaseModel):
+    configured: bool
+    apiKeyPreview: str = ""
+    apiSecretSet: bool = False
+    markets: list[Literal["spot", "usdm", "coinm"]] = Field(default_factory=list)
+    historyDays: Literal[7, 30, 90] = 30
+    readOnly: bool | None = None
+    checkedAt: int | None = None
+    ipRestricted: bool | None = None
+
+
+class BinanceAccountUpdateRequest(BaseModel):
+    apiKey: SecretStr | None = None
+    apiSecret: SecretStr | None = None
+    markets: list[Literal["spot", "usdm", "coinm"]] = Field(min_length=1, max_length=3)
+    historyDays: Literal[7, 30, 90] | None = None
+
+
+class BinanceAccountTrade(BaseModel):
+    id: str
+    tradeId: str
+    orderId: str
+    market: Literal["spot", "usdm", "coinm"]
+    symbol: str
+    time: int
+    price: float
+    quantity: float
+    side: Literal["BUY", "SELL"]
+    positionSide: str
+    realizedPnl: float | None = None
+    settlementAsset: str
+
+
+class BinanceTradeHistoryResponse(BaseModel):
+    symbol: str
+    start: int
+    end: int
+    updatedAt: int
+    trades: list[BinanceAccountTrade]
+    sources: list[str]
+    complete: bool
+    warnings: list[str]
 
 
 class LlmProviderPresetResponse(BaseModel):

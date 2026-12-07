@@ -9,7 +9,7 @@ function load(name, modules = {}) {
   const exports = {}
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  new Function('require', 'exports', code)(id => id === 'vue' ? vue : id==='./intervals.mjs'?intervals:['./quoteFreshness','./paperCapital','./paperJournalModel','./executionCosts','./fundingHistory','./replayPeers','./replaySession','./paperMargin'].includes(id) ? load(id.slice(2), modules) : modules[id], exports)
+  new Function('require', 'exports', code)(id => id === 'vue' ? vue : id==='@/composables/rememberPreferences'?{rememberPreferences:()=>()=>{}}:id==='./intervals.mjs'?intervals:['./quoteFreshness','./paperCapital','./paperJournalModel','./executionCosts','./fundingHistory','./replayPeers','./replaySession','./paperMargin'].includes(id) ? load(id.slice(2), modules) : modules[id], exports)
   return exports
 }
 const model = load('replayModel')

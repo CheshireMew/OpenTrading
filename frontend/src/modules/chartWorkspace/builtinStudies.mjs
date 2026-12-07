@@ -1,5 +1,6 @@
 // Program-owned studies: stable IDs and immutable Pine source, never personal documents.
-// Formulas are implemented here; no remote script dependency or downloaded source.
+// Formulas are maintained locally; no remote script dependency or downloaded source.
+import { LAZYBEAR_VMA_SOURCE } from './lazyBearVma.mjs'
 const source = 'source = input.source(close, "Source")'
 const length = (value = 14) => `length = input.int(${value}, "Length", minval=1, maxval=5000)`
 const signals = (up, down, upTitle = 'Crossed up', downTitle = 'Crossed down') => `alertcondition(${up}, "${upTitle}", "{{ticker}} {{interval}}: ${upTitle}")\nalertcondition(${down}, "${downTitle}", "{{ticker}} {{interval}}: ${downTitle}")`
@@ -15,6 +16,9 @@ const ma = (key, en, zh, expression, extra = '') => make(key, en, zh, 'trend', `
 const oscillator = (key, en, zh, expression, inputs = `${source}\n${length()}`, reference = 0, guides = '') => make(key, en, zh, 'momentum', inputs, `value = ${expression}\n${plot('value', en)}\n${guides || `hline(${reference}, "Midline")`}`, cross('value', String(reference)))
 
 export const BUILTIN_STUDIES = [
+  { id: 'builtin-study:opentrading:vma-lb', key: 'vma-lb', en: 'Variable Moving Average [LazyBear]',
+    zh: '可变移动平均线（VMA · LazyBear）', group: 'trend', aliases: 'VMA VMA_LB LazyBear 可变均线 自适应均线',
+    version: 1, source: LAZYBEAR_VMA_SOURCE },
   oscillator('rci','Rank Correlation Index (RCI)','秩相关指数（RCI）','ta.rci(source,length)',`${source}\nlength = input.int(9, "Length", minval=2, maxval=5000)`,0,levels(-80,80,0)),
   make('pivot-points','Pivot Points Standard','标准枢轴点','trend','pivotType = input.string("Traditional", "Pivot type", options=["Traditional","Fibonacci","Woodie","Classic","DM","Camarilla"])\nanchorTimeframe = input.timeframe("1D", "Anchor timeframe")\ndeveloping = input.bool(false, "Developing")',
     'values = ta.pivot_point_levels(pivotType,timeframe.change(anchorTimeframe),developing)\npivot = array.get(values,0)\n'+

@@ -68,6 +68,7 @@ test('empty and flat histories have no invented returns or non-finite range posi
   assert.equal(stats.recovery, 0)
   assert.equal(stats.yearPosition, 100)
   assert.equal(stats.drawdownLow, null)
+  assert.equal(stats.cycleMaxDrawdown, null)
   assert.equal(stats.rebound, null)
 })
 
@@ -84,11 +85,13 @@ test('rebound uses the lowest price after the peak on the selected price basis',
   const intraday = analyzeObservation(rows)
   assert.equal(intraday.peak.timestamp, rows[1].timestamp)
   assert.deepEqual(intraday.drawdownLow, { timestamp: rows[2].timestamp, price: 55 })
+  near(intraday.cycleMaxDrawdown, (55 / 130 - 1) * 100)
   near(intraday.rebound, (103 / 55 - 1) * 100)
 
   const closing = analyzeObservation(rows, 'close')
   assert.equal(closing.peak.timestamp, rows[3].timestamp)
   assert.deepEqual(closing.drawdownLow, { timestamp: rows[4].timestamp, price: 90 })
+  near(closing.cycleMaxDrawdown, (90 / 112 - 1) * 100)
   near(closing.rebound, (103 / 90 - 1) * 100)
 })
 
@@ -106,5 +109,29 @@ test('the latest daily bar can set the drawdown low before any later bars exist'
 
   const newPeak = analyzeObservation([...rows, bar('2026-11-22', 125000, 127000, 55000)])
   assert.equal(newPeak.drawdownLow, null)
+  assert.equal(newPeak.cycleMaxDrawdown, null)
   assert.equal(newPeak.rebound, null)
+})
+
+test('current-cycle maximum drawdown retains the trough during a rebound and excludes earlier cycles', () => {
+  const rows = [bar('2024-01-01', 100), bar('2024-01-02', 20), bar('2025-01-01', 120),
+    bar('2025-01-02', 60), bar('2025-01-03', 90)]
+  const recovered = analyzeObservation(rows)
+  near(recovered.cycleMaxDrawdown, -50)
+  near(recovered.drawdown, -25)
+  near(recovered.maxDrawdown, -80)
+  near(recovered.rebound, 50)
+  near(analyzeObservation([...rows, bar('2025-01-04', 110)]).cycleMaxDrawdown, -50)
+  near(analyzeObservation([...rows, bar('2025-01-04', 40)]).cycleMaxDrawdown, (40 / 120 - 1) * 100)
+})
+
+test('the observed Bitcoin cycle measures peak to trough rather than the latest rebound price', () => {
+  const stats = analyzeObservation([
+    bar('2025-10-06', 124658.54, 126199.63, 123084),
+    bar('2026-12-05', 43000, 45000, 40832.87),
+    bar('2026-12-06', 46519.98, 47000, 43000),
+  ])
+  assert.equal(stats.cycleMaxDrawdown.toFixed(2), '-67.64')
+  assert.equal(stats.drawdown.toFixed(2), '-63.14')
+  assert.equal(stats.rebound.toFixed(2), '13.93')
 })

@@ -1,5 +1,5 @@
 <template>
-  <div class="cw-ticket">
+  <div class="cw-ticket" :class="{'cw-ticket-docked':docked}">
     <div class="cw-ticket-quick">
       <select v-model="kind" :aria-label="cw('paperOrderType')" class="cw-ticket-kind">
         <option value="market">{{ cw('paperMarketOrder') }}</option><option value="limit">{{ cw('paperLimitOrder') }}</option><option value="stop">{{ cw('paperStopOrder') }}</option>
@@ -104,13 +104,15 @@ import { cw, symbolUnit, formatNumber } from '@/modules/chartWorkspace/locale'
 import { formatQuantity, quantityAtPercent,quantityForOrder } from '@/modules/chartWorkspace/replayQuantity'
 import WorkspaceQuantityField from './WorkspaceQuantityField.vue'
 import { executionFill,orderReference } from '@/modules/chartWorkspace/executionCosts'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 
-const props=defineProps<{target:WorkspaceReplay|WorkspacePaper;orders:WorkspaceTradingOrders;time?:number}>()
+const props=defineProps<{target:WorkspaceReplay|WorkspacePaper;orders:WorkspaceTradingOrders;time?:number;docked?:boolean}>()
 const emit=defineEmits<{history:[]}>()
 const t=computed(()=>props.target),account=computed(()=>t.value.account),position=computed(()=>account.value.position),order=computed(()=>account.value.order)
 const unit=computed(()=>t.value.symbol.value?.metadata?.quote_unit==='points'?symbolUnit(t.value.symbol.value):t.value.symbol.value?.currency??''),base=computed(()=>String(t.value.symbol.value?.metadata?.basecurrency??''))
 const step=computed(()=>Number(t.value.symbol.value?.metadata?.mincontract)||0.00000001)
 const kind=ref<OrderKind>('market'),price=ref(''),panel=ref<'options'|'bracket'|'plan'|'reduce'|'orders'>(),error=ref('')
+rememberPreferences('trading-ticket', { kind }, { kind: value => ['market', 'limit', 'stop'].includes(value) })
 const optionsToggle=ref<HTMLButtonElement>()
 const plannedNotional=computed(()=>{
   void account.value.liquidityRevision
@@ -167,7 +169,7 @@ function addPartial(){
 }
 function edit(target:OrderTarget,price:number){props.orders.openEditor(target,price);panel.value=undefined}
 watch(kind,value=>{error.value='';if(value!=='market'&&account.value.price>0)price.value=String(t.value.roundedPrice(account.value.price))})
-watch(()=>[props.target,props.target.symbol.value?.id],()=>{panel.value=undefined;kind.value='market';price.value='';entryTP.value=entrySL.value='';error.value=''})
+watch(()=>[props.target,props.target.symbol.value?.id],()=>{panel.value=undefined;price.value='';entryTP.value=entrySL.value='';error.value=''})
 watch(()=>position.value?.quantity,quantity=>{if(quantity!==undefined)closeQuantity.value=Math.min(closeQuantity.value,quantity);else if(panel.value==='reduce'||panel.value==='plan')panel.value=undefined})
 </script>
 
@@ -190,4 +192,13 @@ watch(()=>position.value?.quantity,quantity=>{if(quantity!==undefined)closeQuant
 .cw-ticket-panel-header{margin-top:7px}.cw-ticket .cw-ticket-back{padding:2px 0;min-height:23px;border:0;background:transparent;font-size:11px;color:var(--cw-muted)}
 .cw-ticket-panel-header+.cw-ticket-body{margin-top:4px;padding-top:7px}
 .cw-ticket-quotes{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:5px;font-size:10px;color:var(--cw-muted)}
+.cw-ticket-docked .cw-ticket-quick { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) 28px; gap: 6px; }
+.cw-ticket-docked .cw-ticket-quick > .cw-ticket-kind { grid-area: 1 / 1; width: 100%; max-width: none; min-height: 32px; padding-inline-start: 7px; }
+.cw-ticket-docked .cw-ticket-quick :deep(.cw-quantity-field) { grid-area: 1 / 2 / 2 / 4; width: auto; min-width: 0; }
+.cw-ticket-docked .cw-ticket-quick :deep(input) { min-height: 32px; }
+.cw-ticket-docked .cw-ticket-quick > .cw-replay-sell { grid-area: 2 / 1; min-height: 32px; }
+.cw-ticket-docked .cw-ticket-quick > .cw-replay-buy { grid-area: 2 / 2; min-height: 32px; }
+.cw-ticket-docked .cw-ticket-quick > .cw-ticket-options-toggle { grid-area: 2 / 3; width: 28px; min-width: 28px; min-height: 32px; }
+.cw-ticket-docked .cw-ticket-price { flex-wrap: wrap; }
+.cw-ticket-docked .cw-ticket-price > span { max-width: none; }
 </style>

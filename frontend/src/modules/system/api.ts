@@ -7,9 +7,24 @@ import type {
   DataHealthResponse,
   DataRepairCommand,
   DataRepairResponse,
+  BinanceAccountConfigResponse,
+  BinanceAccountUpdateRequest,
+  BinanceTradeHistoryResponse,
 } from './contracts'
 
 export const systemApi = {
+  getBinanceAccount(): Promise<BinanceAccountConfigResponse> {
+    return apiGet('get_binance_account_config')
+  },
+  saveBinanceAccount(body: BinanceAccountUpdateRequest): Promise<BinanceAccountConfigResponse> {
+    return apiPut('update_binance_account_config', body, { client: 'longTask', timeout: 60_000 })
+  },
+  checkBinanceAccount(): Promise<BinanceAccountConfigResponse> {
+    return apiGet('check_binance_account', { client: 'longTask', timeout: 60_000 })
+  },
+  binanceTrades(symbol: string, days = 30, refresh = false, signal?: AbortSignal): Promise<BinanceTradeHistoryResponse> {
+    return apiGet('get_binance_trade_history', { query: { symbol, days, refresh }, client: 'longTask', timeout: 180_000, signal })
+  },
   getDataHealth(): Promise<DataHealthResponse> {
     return apiGet('get_data_health')
   },

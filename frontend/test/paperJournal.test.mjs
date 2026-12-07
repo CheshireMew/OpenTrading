@@ -3,6 +3,7 @@ import test, { after } from 'node:test'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { browserSession } from './helpers/browserSession.mjs'
+import { auditTableAlignment } from './helpers/tableAlignment.mjs'
 
 let session
 const browser = async () => session ??= await browserSession()
@@ -220,6 +221,7 @@ test('journal records live orders, partial exits and notes across reload, backup
   await reloaded.viewport(1280, 780)
   await reloaded.evaluate(`
     await import('/src/style.css');
+    const {theme}=(await import('/src/composables/useTheme.ts')).useTheme();theme.value='dark';
     const i18n=(await import('/src/i18n/index.ts')).default;i18n.global.locale.value='zh-CN';
     const component=(await import('/src/components/chartWorkspace/WorkspacePaperJournal.vue')).default;
     document.documentElement.style.cssText='--cw-text:var(--ui-text);--cw-muted:var(--ui-muted);--cw-border:var(--ui-border);--cw-hover:var(--ui-hover);--cw-input:var(--ui-toolbar);';
@@ -233,6 +235,8 @@ test('journal records live orders, partial exits and notes across reload, backup
   assert.match(await reloaded.evaluate(`return copied`), /突破后入场/)
   assert.match(await reloaded.evaluate(`return copied`), /opentrading-paper-journal/)
   const evidence = process.env.OPENTRADING_TEST_ARTIFACTS
+  const desktopAlignment=await auditTableAlignment(reloaded,'.paper-journal')
+  assert.equal(desktopAlignment.headers,9);assert.ok(desktopAlignment.dataCells>=27);assert.deepEqual(desktopAlignment.bad,[])
   if (evidence) { await mkdir(evidence, { recursive: true }); await writeFile(path.join(evidence, 'journal-desktop.png'), await reloaded.screenshot()) }
   const ui = await reloaded.evaluate(`
     const filters=document.querySelectorAll('.paper-tools select');filters[2].value='cancelled';filters[2].dispatchEvent(new Event('change',{bubbles:true}));await vue.nextTick();
@@ -247,6 +251,7 @@ test('journal records live orders, partial exits and notes across reload, backup
   assert.deepEqual(ui, { cancelled: 1, note: true })
   await reloaded.viewport(390, 780)
   assert.equal(await reloaded.evaluate(`return document.documentElement.scrollWidth<=innerWidth`), true)
+  assert.deepEqual((await auditTableAlignment(reloaded,'.paper-journal')).bad,[])
   if (evidence) await writeFile(path.join(evidence, 'journal-mobile.png'), await reloaded.screenshot())
   await Promise.all([reloaded.close(), other.close(), dedicated.close()])
 })

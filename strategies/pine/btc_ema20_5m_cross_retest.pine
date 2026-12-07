@@ -1,0 +1,236 @@
+//@version=6
+indicator("BTC EMA20 · 穿越反向＋回踩延续", overlay=true, max_labels_count=300)
+
+// 两类入场独立：穿越EMA后确认反向；接近EMA后确认原方向延续。
+// 穿越候选不受回踩是否已交易限制；回踩同方向每轮只触发一次。
+// 仅使用5分钟EMA20与ATR14，不使用任何1小时背景条件。
+// 收盘与至少60%实体在目标一侧；穿越候选允许等待后续K达到60%。
+// 延续候选：含影线进入EMA上下0.25ATR后，后续收盘突破前一根高／低点。
+// 收盘确认，下一根开盘成交；确认的反向入场先平旧仓再开新仓。
+// 原初始止损始终是信号K极值外0.1ATR。移动缓冲单独调整且不放宽已生效止损。
+// 所有缓冲ATR取入场信号K数值并固定。EMA退出使用收盘确认、下一根开盘成交。
+
+int reviewStart = input.time(1796565600000, "复盘开始时间（北京时间12月6日22:00）")
+string exitMode = input.string("前一根K线移动保护", "退出方式", options=["前一根K线移动保护", "EMA20收盘退出", "初始止损＋EMA20收盘退出"])
+float trailATR = input.float(0.1, "移动保护缓冲 ATR（可对照0.1／0.3／0.5）", minval=0.0, step=0.1)
+float initialATR = input.float(0.1, "初始止损缓冲 ATR", minval=0.0, step=0.1)
+float nearATR = input.float(0.25, "EMA20附近范围 ATR", minval=0.0, step=0.05)
+bool requireBody60 = input.bool(true, "至少60%实体位于EMA20目标一侧")
+int emaLength = input.int(20, "EMA周期", minval=2)
+int atrLength = input.int(14, "ATR周期", minval=2)
+float notional = input.float(10.0, "每笔固定金额 USDT", minval=0.01)
+float feePercent = input.float(0.045, "单边手续费 %", minval=0.0, step=0.005)
+bool showEMA = input.bool(false, "额外显示EMA（已有原生EMA时无需开启）")
+bool showSignals = input.bool(true, "区分穿越与回踩确认K")
+
+if barstate.isfirst and timeframe.in_seconds() != 300
+    runtime.error("请使用5分钟K线。")
+
+bool useTrail = exitMode == "前一根K线移动保护"
+bool useEMAExit = not useTrail
+bool useHardStop = exitMode != "EMA20收盘退出"
+float feeRate = feePercent / 100.0
+float trueRange = na(close[1]) ? na : math.max(high-low, math.max(math.abs(high-close[1]), math.abs(low-close[1])))
+var float ema = na
+var float emaSum = 0.0
+var int emaCount = 0
+var float atr = na
+var float atrSum = 0.0
+var int atrCount = 0
+var int crossPending = 0
+var bool longRetestPending = false
+var bool shortRetestPending = false
+var bool previousNear = false
+var int longSetupBar = na
+var int shortSetupBar = na
+
+varip int side = 0
+varip int entryBar = na
+varip float entryPrice = na
+varip float protection = na
+varip float frozenTrailBuffer = na
+varip bool pendingExit = false
+varip int pendingSide = 0
+varip float pendingStop = na
+varip float pendingTrailBuffer = na
+varip float realizedGross = 0.0
+varip float totalFees = 0.0
+varip int closedTrades = 0
+varip int netWinners = 0
+varip int openedSide = 0
+varip float openedPrice = na
+varip int openExitSide = 0
+varip float openExitPrice = na
+varip float openExitNet = na
+varip int stopExitSide = 0
+varip float stopExitPrice = na
+varip float stopExitNet = na
+varip float activeProtection = na
+int signalSide = 0
+int signalKind = 0
+int queuedKind = 0
+
+if barstate.isnew
+    openedSide := 0
+    openedPrice := na
+    openExitSide := 0
+    openExitPrice := na
+    openExitNet := na
+    stopExitSide := 0
+    stopExitPrice := na
+    stopExitNet := na
+    if side != 0 and pendingExit
+        openExitSide := side
+        openExitPrice := open
+        float grossAtOpen = side * notional * (open / entryPrice - 1.0)
+        float feeAtOpen = notional * open / entryPrice * feeRate
+        openExitNet := grossAtOpen - notional * feeRate - feeAtOpen
+        realizedGross += grossAtOpen
+        totalFees += feeAtOpen
+        closedTrades += 1
+        if openExitNet > 0
+            netWinners += 1
+        side := 0
+    pendingExit := false
+    if pendingSide != 0 and side == 0
+        side := pendingSide
+        entryBar := bar_index
+        entryPrice := open
+        protection := pendingStop
+        frozenTrailBuffer := pendingTrailBuffer
+        totalFees += notional * feeRate
+        openedSide := side
+        openedPrice := open
+    pendingSide := 0
+    activeProtection := side != 0 and useHardStop ? protection : na
+
+// 开盘退出和新仓止损分别记录，同根先反手再止损也不会丢失任何一笔退出。
+if side != 0 and useHardStop
+    bool gapStop = side * (open - protection) <= 0
+    bool touchStop = side == 1 ? low <= protection : high >= protection
+    if gapStop or touchStop
+        stopExitSide := side
+        stopExitPrice := gapStop ? open : protection
+        float grossAtStop = side * notional * (stopExitPrice / entryPrice - 1.0)
+        float feeAtStop = notional * stopExitPrice / entryPrice * feeRate
+        stopExitNet := grossAtStop - notional * feeRate - feeAtStop
+        realizedGross += grossAtStop
+        totalFees += feeAtStop
+        closedTrades += 1
+        if stopExitNet > 0
+            netWinners += 1
+        side := 0
+
+if barstate.isconfirmed
+    float previousEMA = ema
+    if emaCount < emaLength
+        emaSum += close
+        emaCount += 1
+        if emaCount == emaLength
+            ema := emaSum / emaLength
+    else
+        float alpha = 2.0 / (emaLength + 1.0)
+        ema := alpha * close + (1.0-alpha) * ema
+    if not na(trueRange)
+        if atrCount < atrLength
+            atrSum += trueRange
+            atrCount += 1
+            if atrCount == atrLength
+                atr := atrSum / atrLength
+        else
+            atr := (atr * (atrLength-1.0) + trueRange) / atrLength
+
+    if side != 0 and useTrail
+        float candidate = side == 1 ? low - frozenTrailBuffer : high + frozenTrailBuffer
+        if side * (candidate - protection) > 0
+            protection := candidate
+
+    bool ready = not na(ema) and not na(previousEMA) and not na(atr) and atr > 0
+    if ready
+        bool consecutive = time == time[1] + 300000
+        if not consecutive
+            crossPending := 0
+            longRetestPending := false
+            shortRetestPending := false
+            previousNear := false
+        int direction = close > ema ? 1 : close < ema ? -1 : 0
+        int previousDirection = close[1] > previousEMA ? 1 : close[1] < previousEMA ? -1 : 0
+        bool nearNow = low <= ema + nearATR * atr and high >= ema - nearATR * atr
+        if consecutive and direction != 0 and direction != previousDirection
+            crossPending := direction
+        if direction == 1
+            shortRetestPending := false
+        else if direction == -1
+            longRetestPending := false
+        if crossPending != 0 and direction != 0 and direction != crossPending
+            crossPending := 0
+        if nearNow and not previousNear and consecutive
+            if previousDirection == 1
+                longRetestPending := true
+                longSetupBar := bar_index
+            else if previousDirection == -1
+                shortRetestPending := true
+                shortSetupBar := bar_index
+        float body = math.abs(close-open)
+        bool longBody = not requireBody60 or (body > 0 and math.max(open,close)-ema >= 0.6*body)
+        bool shortBody = not requireBody60 or (body > 0 and ema-math.min(open,close) >= 0.6*body)
+        if consecutive and crossPending != 0 and direction == crossPending and (crossPending == 1 ? longBody : shortBody)
+            signalSide := crossPending
+            signalKind := 1
+            crossPending := 0
+            if signalSide == 1
+                longRetestPending := false
+            else
+                shortRetestPending := false
+        else if consecutive and longRetestPending and bar_index > longSetupBar and direction == 1 and longBody and close > high[1]
+            signalSide := 1
+            signalKind := 2
+            longRetestPending := false
+        else if consecutive and shortRetestPending and bar_index > shortSetupBar and direction == -1 and shortBody and close < low[1]
+            signalSide := -1
+            signalKind := 2
+            shortRetestPending := false
+        previousNear := nearNow
+
+    if side != 0 and useEMAExit and side * (close-ema) < 0
+        pendingExit := true
+    if time >= reviewStart and signalSide != 0
+        if side == 0 or signalSide == -side
+            if side != 0
+                pendingExit := true
+            pendingSide := signalSide
+            pendingStop := signalSide == 1 ? low - initialATR*atr : high + initialATR*atr
+            pendingTrailBuffer := trailATR * atr
+            queuedKind := signalKind
+
+float floatingGross = side != 0 ? side*notional*(close/entryPrice-1.0) : 0.0
+float markedGross = realizedGross + floatingGross
+plot(ema, "5分钟 EMA20", color=#F5A623, linewidth=2, display=showEMA ? display.all : display.data_window)
+plot(activeProtection, "本根有效保护价", display=display.data_window)
+plot(side != 0 and useHardStop ? protection : na, "下一根保护价", display=display.data_window)
+plotshape(openedSide == 1 ? openedPrice : na, "开多", shape.triangleup, location.absolute, #10B981, text="开多", textcolor=#10B981, size=size.small)
+plotshape(openedSide == -1 ? openedPrice : na, "开空", shape.triangledown, location.absolute, #EF4444, text="开空", textcolor=#EF4444, size=size.small)
+plotshape(openExitSide == 1 ? openExitPrice : na, "开盘平多", shape.xcross, location.absolute, color.gray, text="平多", textcolor=color.gray, size=size.small)
+plotshape(openExitSide == -1 ? openExitPrice : na, "开盘平空", shape.xcross, location.absolute, color.gray, text="平空", textcolor=color.gray, size=size.small)
+plotshape(stopExitSide == 1 ? stopExitPrice : na, "保护平多", shape.xcross, location.absolute, color.gray, text="平多", textcolor=color.gray, size=size.small)
+plotshape(stopExitSide == -1 ? stopExitPrice : na, "保护平空", shape.xcross, location.absolute, color.gray, text="平空", textcolor=color.gray, size=size.small)
+plotshape(showSignals and queuedKind == 1 and signalSide == 1 ? close : na, "穿越做多信号", shape.circle, location.absolute, #10B981, text="穿多", textcolor=#10B981, size=size.tiny)
+plotshape(showSignals and queuedKind == 1 and signalSide == -1 ? close : na, "穿越做空信号", shape.circle, location.absolute, #EF4444, text="穿空", textcolor=#EF4444, size=size.tiny)
+plotshape(showSignals and queuedKind == 2 and signalSide == 1 ? close : na, "回踩做多信号", shape.circle, location.absolute, #10B981, text="回多", textcolor=#10B981, size=size.tiny)
+plotshape(showSignals and queuedKind == 2 and signalSide == -1 ? close : na, "反弹做空信号", shape.circle, location.absolute, #EF4444, text="回空", textcolor=#EF4444, size=size.tiny)
+plot(signalSide, "确认方向", display=display.data_window)
+plot(signalKind, "确认类型：1穿越2回踩", display=display.data_window)
+plot(openedSide, "开仓方向", display=display.data_window)
+plot(openedPrice, "开仓成交价", display=display.data_window)
+plot(openExitSide, "开盘退出方向", display=display.data_window)
+plot(openExitPrice, "开盘退出价", display=display.data_window)
+plot(stopExitSide, "保护退出方向", display=display.data_window)
+plot(stopExitPrice, "保护退出价", display=display.data_window)
+plot(side, "持仓方向", display=display.data_window)
+plot(closedTrades, "已平仓笔数", display=display.data_window)
+plot(realizedGross, "已平仓毛盈亏 USDT", display=display.data_window)
+plot(floatingGross, "持仓毛浮盈亏 USDT", display=display.data_window)
+plot(markedGross, "毛盈亏含浮动 USDT", display=display.data_window)
+plot(totalFees, "已付手续费 USDT", display=display.data_window)
+plot(markedGross-totalFees, "净盈亏含浮动 USDT", display=display.data_window)
+plot(atr, "ATR14", display=display.data_window)

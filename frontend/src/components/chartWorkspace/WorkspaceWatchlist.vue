@@ -25,6 +25,7 @@
           <button type="button" :disabled="!watchlist" @click="listAction(() => { editing = !editing })"><IconListDetails />{{ cw(editing ? 'finishWatchlistEditing' : 'editWatchlist') }}</button>
         </div>
       </WorkspacePopover>
+      <slot name="header-actions" />
       <button v-if="closable || (compact && !embedded)" class="watch-icon watch-close" type="button" :aria-label="cw('close')" :title="cw('close')" @click="emit('close')"><IconX /></button>
     </header>
     <AppFeedback :message="pendingWatch.includes(watchlistId)?cw('pendingWatch'):''" kind="warning" :action-label="cw('retrySave')" @action="controller.persistWatch(watchSymbols)" />
@@ -39,9 +40,9 @@
           <tr v-if="settings.groups.length" class="watch-group" @dragover.prevent @drop.prevent="dropGroup(group.id)"><td :colspan="settings.columns.length+2"><div><strong>{{ group.name }}</strong><button v-if="group.id" type="button" :aria-label="cw('watchRenameGroup')" @click="controller.renameGroup(group.id)"><IconPencil :size="13" /></button><button v-if="group.id" type="button" :aria-label="cw('watchRemoveGroup')" @click="removeGroup(group.id)"><IconX :size="13" /></button></div></td></tr>
           <tr v-for="id in group.symbols" :key="id" :class="{ selected: activeSymbolId === id }" draggable="true"
             @dragstart="startDrag($event, id)" @dragend="dragIndex = -1" @dragover.prevent @drop.prevent="controller.moveWatch(watchSymbols.indexOf(id),group.id)" @pointerenter="emit('preload', id)" @click="emit('select', id)">
-            <td :title="symbolTitle(id)"><div class="watch-symbol-cell"><button type="button" class="watch-flag" :class="{'watch-flag-set':!!settings.flags[id]}" :style="{color:settings.flags[id]||undefined}" :aria-label="cw('watchFlag')" :title="cw('watchFlag')" @click.stop="controller.cycleFlag(id)"><IconFlag :size="12" :fill="settings.flags[id]?'currentColor':'none'" /></button><button class="watch-symbol" type="button" :aria-label="symbolTitle(id)" :aria-pressed="activeSymbolId === id" @focus="emit('preload', id)" @click.stop="emit('select', id)">
+            <td :title="symbolTitle(id)"><div class="watch-symbol-cell"><button class="watch-symbol" type="button" :aria-label="symbolTitle(id)" :aria-pressed="activeSymbolId === id" @focus="emit('preload', id)" @click.stop="emit('select', id)">
               <WorkspaceSymbolIcon :symbol="symbolsById.get(id)" :fallback="id" /><span>{{ displaySymbol(id) }}</span>
-            </button></div></td>
+            </button><button type="button" class="watch-flag" :class="{'watch-flag-set':!!settings.flags[id]}" :style="{color:settings.flags[id]||undefined}" :aria-label="cw('watchFlag')" :title="cw('watchFlag')" @click.stop="controller.cycleFlag(id)"><IconFlag :size="12" :fill="settings.flags[id]?'currentColor':'none'" /></button></div></td>
             <td v-for="column in settings.columns" :key="column" :class="['price','change','change_pct'].includes(column)?quoteClass(id):''" :title="column==='change_pct'?messageText(quotes[id]?.error ?? quotes[id]?.basis):cellText(id,column)">{{ cellText(id,column) }}</td>
             <td><button class="watch-remove" type="button" :disabled="controller.managing.value" :aria-label="cw('removeSymbol', { symbol: displaySymbol(id) })" :title="cw('removeSymbol', { symbol: displaySymbol(id) })" @click.stop="controller.removeWatch(id)"><IconX :size="14" stroke="1.25" /></button></td>
           </tr>
@@ -50,21 +51,6 @@
       </table>
       <div v-else-if="watchlist" class="watch-empty"><p>{{ cw('emptyWatchlist') }}</p><button type="button" class="mt-2 underline" @click="emit('add')">{{ cw('addWatchSymbol') }}</button></div>
     </div>
-    <section v-if="activeSymbol" class="watch-instrument">
-      <strong>{{ symbolName(activeSymbol) }}</strong>
-      <small>{{ workspaceMarketLabel(activeSymbol.id) }}</small>
-      <div class="watch-price" :class="quoteClass(activeSymbol.id)">{{ priceText(activeQuote?.price) }} <small>{{ symbolUnit(activeSymbol) }}</small> <small v-if="activeSymbol.metadata?.data_status === 'delayed'" :title="sourceHint">{{ cw('delayedQuotes') }}</small></div>
-
-      <AppFeedback :message="messageText(activeQuote?.error)" />
-      <dl>
-        <dt>{{ cw('unit') }}</dt><dd>{{ activeSymbol.metadata?.quote_unit ? symbolUnit(activeSymbol) : activeSymbol.metadata?.basecurrency ?? cw('notProvided') }}</dd>
-        <dt>{{ cw(activeSymbol.metadata?.quote_unit === 'points' ? 'quoteUnit' : 'quoteCurrency') }}</dt><dd>{{ symbolUnit(activeSymbol) }}</dd>
-        <dt>{{ cw('change') }}</dt><dd>{{ priceText(activeQuote?.change) }}</dd>
-        <dt>{{ cw('minimumTick') }}</dt><dd>{{ activeSymbol.metadata?.mintick ?? cw('notProvided') }}</dd>
-        <dt>{{ cw('updatedAt') }}</dt><dd>{{ activeQuote?.updated_at ? formatDate(activeQuote.updated_at, true) : '—' }}</dd>
-      </dl>
-      <footer v-if="$slots.actions"><slot name="actions" /></footer>
-    </section>
   </component>
   <AppConfirmDialog ref="confirmation" />
 </template>
@@ -106,18 +92,10 @@ const props = defineProps<{
   embedded?: boolean
   closable?: boolean
 }>()
-const sourceHint = computed(() => {
-  const metadata = activeSymbol.value?.metadata
-  const days = metadata?.intraday_retention_days as Record<string, number> | undefined
-  return cw('delayedIndexSource', { source: String(metadata?.intraday_source ?? 'Yahoo Finance'),
-    minuteDays: days?.['1m'] ?? 29, otherDays: days?.['5m'] ?? 59, hourDays: days?.['1h'] ?? 729 })
-})
 const emit = defineEmits<{ add: []; select: [id: string]; preload: [id: string]; close: []; discovered: [symbols: ChartSymbol[]] }>()
 const { watchlists, watchlist, watchlistId, watchSymbols, pendingWatch, quotes, dragIndex, settings } = props.controller
 const { dialogRef } = useModalDialog(computed(() => props.visible && props.compact && !props.embedded), () => emit('close'))
 const symbolsById = computed(() => new Map(props.symbols.map(item => [item.id, item])))
-const activeSymbol = computed(() => symbolsById.value.get(props.activeSymbolId))
-const activeQuote = computed(() => quotes.value[props.activeSymbolId])
 const editing = ref(false)
 const importFile = ref<HTMLInputElement>(), importing = ref(false), importError = ref('')
 let disposed = false
@@ -224,8 +202,8 @@ function startDrag(event: DragEvent, id: string) {
 .watch-rows table { width: 100%; min-width: 320px; table-layout: fixed; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .watch-symbol-column { width: 35%; }.watch-price-column { width: 25%; }.watch-change-column { width: 20%; }.watch-percent-column { width: 20%; }
 .watch-remove-column { width: 32px; }
-.watch-rows th { position: sticky; top: 0; z-index: 1; height: 34px; padding: 0 5px; border-bottom: 1px solid var(--ui-borderStrong); background: var(--ui-panel); color: var(--ui-muted); font-size: 12px; font-weight: 500; text-align: right; white-space: nowrap; }
-.watch-rows td { height: 32px; padding: 0 5px; overflow: hidden; border-bottom: 1px solid var(--ui-border); font-size: 13px; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.watch-rows th { position: sticky; top: 0; z-index: 1; height: 34px; padding: 0 5px; border-bottom: 1px solid var(--ui-borderStrong); background: var(--ui-panel); color: var(--ui-muted); font-size: 12px; font-weight: 500; text-align: left; white-space: nowrap; }
+.watch-rows td { height: 32px; padding: 0 5px; overflow: hidden; border-bottom: 1px solid var(--ui-border); font-size: 13px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .watch-rows :is(td, th):first-child { padding-left: 8px; padding-right: 2px; text-align: left; }
 .watch-rows :is(td, th):last-child { padding-right: 8px; }
 .watch-rows tr { cursor: pointer; }
@@ -238,17 +216,7 @@ function startDrag(event: DragEvent, id: string) {
 .watch-empty { padding: 12px; color: var(--ui-muted); }
 .watch-up { color: var(--ui-positiveInk) !important; }
 .watch-down { color: var(--ui-negativeInk) !important; }
-.watch-instrument { flex: 0 0 auto; max-height: 48%; overflow: auto; padding: 11px 12px; border-top: 1px solid var(--ui-border); }
-.watch-instrument > strong { color: var(--ui-title); font-size: 15px; }
-.watch-instrument small { font-size: 11px; color: var(--ui-muted); }
-.watch-instrument > small { display: block; margin-top: 2px; }
-.watch-price { margin: 8px 0; font-size: clamp(18px, 2vw, 24px); font-weight: 600; font-variant-numeric: tabular-nums; }
-.watch-instrument dl { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; font-size: 12px; }
-.watch-instrument dt { color: var(--ui-muted); }
-.watch-instrument dd { margin: 0; text-align: right; }
-.watch-instrument footer { display: flex; gap: 4px; margin-top: 6px; }
-.watch-instrument footer button{min-height:32px;padding:4px 6px}
 .watch-backdrop { position: absolute; inset: 0; z-index: 29; background: #0005 !important; border-radius: 0 !important; }
 .watch-drawer { position: absolute; inset-block: 0; right: 0; z-index: 30; min-width: 0; max-width: calc(100% - 32px); box-shadow: -8px 0 24px #0003; }
-@media(pointer:coarse){.watch-remove-column{width:44px}.watch-rows .watch-remove{width:44px;height:44px}.watch-rows td{height:44px}.watch-icon,.watch-options :deep(summary),.watch-instrument footer button{min-width:44px;min-height:44px}.watch-header{padding-left:8px}.watch-rows table{min-width:320px}}
+@media(pointer:coarse){.watch-remove-column{width:44px}.watch-rows .watch-remove{width:44px;height:44px}.watch-rows td{height:44px}.watch-icon,.watch-options :deep(summary){min-width:44px;min-height:44px}.watch-header{padding-left:8px}.watch-rows table{min-width:320px}}
 </style>

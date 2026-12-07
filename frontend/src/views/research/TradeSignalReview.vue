@@ -107,6 +107,8 @@
 import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { toRefs } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { useI18n } from 'vue-i18n'
 import { researchApi, type TradeSignalResponse, type TradeSignalStatsResponse } from '@/modules/research'
 import { apiErrorMessage, isRequestCanceled } from '@/api/request'
@@ -120,6 +122,7 @@ const evaluating = ref(false)
 const error = ref('')
 const feedback = ref('')
 const filters = reactive({ symbol: '', outcome: '', source: '', archived: false })
+rememberPreferences('trade-signal-review', toRefs(filters))
 const pageSize = 200
 const offset = ref(0)
 let requestVersion = 0, disposed = false

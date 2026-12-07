@@ -5,7 +5,8 @@ export { isRecord } from '@/utils/typeGuards'
 
 const PAGE_SNAPSHOT_PREFIX = 'opentrading_page_snapshot:'
 const PAGE_SNAPSHOT_VERSION = 2
-const PAGE_SNAPSHOT_TTL_MS = 1000 * 60 * 60 * 24 * 30
+// These snapshots contain user choices, not expiring market data.
+const PAGE_SNAPSHOT_TTL_MS = Number.POSITIVE_INFINITY
 
 export const PAGE_SNAPSHOT_KEYS = {
   dca: 'tools:dca',
@@ -76,7 +77,7 @@ export const createPersistentPageSnapshot = <TSnapshot>(
     initial: load(),
     hasStoredData: storedData !== null,
     bind(sources: WatchSource | WatchSource[] | object, buildSnapshot: () => TSnapshot) {
-      return watch(sources, () => save(buildSnapshot()), { deep: true, immediate: true })
+      return watch(sources, () => save(buildSnapshot()), { deep: true, immediate: true, flush: 'sync' })
     },
     clear() {
       const storage = getLocalStorage()

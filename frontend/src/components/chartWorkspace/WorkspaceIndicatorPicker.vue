@@ -30,6 +30,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import type { WorkspaceDocument } from '@/modules/chartWorkspace/api'
 import { useModalDialog } from '@/composables/useModalDialog'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { cw } from '@/modules/chartWorkspace/locale'
 import { WORKSPACE_INDICATORS } from '@/modules/chartWorkspace/workspaceIndicators'
 import { CodeBracketIcon, Cog6ToothIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, StarIcon, XMarkIcon } from '@heroicons/vue/24/outline'
@@ -41,6 +42,7 @@ import WorkspaceIndicatorTemplates from './WorkspaceIndicatorTemplates.vue'
 const props=defineProps<{modelValue:boolean;workspace?:VelaWorkspace;scripts:WorkspaceDocument[];favorites:string[];busy:boolean;requestName?:(title:string,value:string)=>Promise<string|null>;confirmTemplate?:(name:string,replace?:boolean)=>Promise<boolean|undefined>}>()
 const emit=defineEmits<{'update:modelValue':[boolean];native:[string];script:[WorkspaceDocument];edit:[string];favorite:[string];editor:[];error:[unknown];changed:[]}>()
 const search=ref<HTMLInputElement>(),query=ref(''),category=ref('all'),revision=ref(0)
+rememberPreferences('indicator-picker', { category }, { category: value => ['all', 'favorites', 'trend', 'momentum', 'volume', 'volatility', 'mine', 'added', 'sets'].includes(value) })
 const close=()=>emit('update:modelValue',false)
 const {dialogRef}=useModalDialog(computed(()=>props.modelValue),close,search)
 const tabs=computed(()=>[{id:'all',label:cw('allIndicators')},{id:'favorites',label:cw('favoriteIndicators')},...['trend','momentum','volume','volatility'].map(id=>({id,label:cw('indicatorGroup'+id)})),{id:'mine',label:cw('myScripts')},{id:'added',label:cw('addedIndicators')},...(props.requestName&&props.confirmTemplate?[{id:'sets',label:cw('indicatorTemplates')}]:[])])

@@ -128,7 +128,8 @@ select:not([multiple]):not([size]), select[size='1'] {
 /* Size the open list from its options, independently of the closed field's
    arrow padding and form-column width. Native select behavior is retained. */
 @supports (appearance: base-select) {
-  select:not([multiple]):not([size]), select[size='1'] { appearance: base-select !important; column-gap: 0; }
+  /* The closed value is a flex item; center it when controls have a fixed height. */
+  select:not([multiple]):not([size]), select[size='1'] { appearance: base-select !important; align-items: center; column-gap: 0; }
   select:not([multiple]):not([size])::picker-icon, select[size='1']::picker-icon { display: none; }
   select:not([multiple]):not([size])::picker(select), select[size='1']::picker(select) {
     appearance: base-select; inline-size: max-content; min-inline-size: 0; max-inline-size: calc(100vw - 16px);

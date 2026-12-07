@@ -1,0 +1,64 @@
+//@version=6
+strategy("BTC CTA · 4H · 时间序列动量 · v2", overlay=true, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.045, slippage=0, margin_long=0, margin_short=0, process_orders_on_close=false, calc_on_order_fills=false, calc_on_every_tick=false)
+
+// Historical candidate selected on pre-2024 data; later history already examined.
+// 4H, full-equity 100% entry notional, fees 0.045% each fill, other costs 0.
+// Close-confirmed signals -> next open; initial and trailing stops may fill intrabar.
+// Exact full-equity account report is settled at actual entry prices by the task CLI.
+// Selected configuration: {"confirm": false, "entry_votes": 2, "initial_atr": 2.0, "max_stop_pct": 0.0, "trail_mode": 0}
+atr = ta.atr(20)
+trailMultiple = 3.0
+barDurationMs = timeframe.in_seconds() * 1000
+var int consecutiveBars = 0
+consecutiveBars := na(time[1]) or time - time[1] != barDurationMs ? 1 : consecutiveBars + 1
+ready = barstate.isconfirmed and consecutiveBars >= 541 and not na(atr) and atr > 0
+longVotes = (close > close[60] ? 1 : 0) + (close > close[180] ? 1 : 0) + (close > close[540] ? 1 : 0)
+shortVotes = (close < close[60] ? 1 : 0) + (close < close[180] ? 1 : 0) + (close < close[540] ? 1 : 0)
+direction = longVotes >= 2 ? 1 : shortVotes >= 2 ? -1 : 0
+longExit = longVotes < 2
+shortExit = shortVotes < 2
+
+position = strategy.position_size
+previousPosition = nz(position[1])
+var float entryDistance = na
+var float protectiveStop = na
+var float extremeClose = na
+var int entryBar = na
+if position == 0
+    protectiveStop := na
+    extremeClose := na
+    entryBar := na
+if position > 0
+    if previousPosition <= 0
+        protectiveStop := strategy.position_avg_price - entryDistance
+        extremeClose := close
+        entryBar := bar_index
+    extremeClose := math.max(extremeClose, close)
+    if true
+        protectiveStop := math.max(protectiveStop, extremeClose - trailMultiple * atr)
+if position < 0
+    if previousPosition >= 0
+        protectiveStop := strategy.position_avg_price + entryDistance
+        extremeClose := close
+        entryBar := bar_index
+    extremeClose := math.min(extremeClose, close)
+    if true
+        protectiveStop := math.min(protectiveStop, extremeClose + trailMultiple * atr)
+timeExit = false and not na(entryBar) and bar_index - entryBar + 1 >= 12
+if barstate.isconfirmed and position > 0 and (longExit or timeExit)
+    strategy.close("L", comment="规则退出")
+if barstate.isconfirmed and position < 0 and (shortExit or timeExit)
+    strategy.close("S", comment="规则退出")
+// Refresh every bar so the first profitable protection update stays active.
+strategy.exit("L-Stop", "L", stop=position > 0 ? math.floor(protectiveStop / syminfo.mintick) * syminfo.mintick : 0.0, comment="ATR 保护")
+strategy.exit("S-Stop", "S", stop=position < 0 ? math.ceil(protectiveStop / syminfo.mintick) * syminfo.mintick : 0.0, comment="ATR 保护")
+if position == 0 and ready and direction != 0 and strategy.equity > 0
+    stopTicks = math.ceil(2.0 * atr / syminfo.mintick)
+    entryDistance := stopTicks * syminfo.mintick
+    if direction == 1
+        strategy.entry("L", strategy.long)
+        strategy.exit("L-Stop", "L", loss=stopTicks, comment="初始止损")
+    else
+        strategy.entry("S", strategy.short)
+        strategy.exit("S-Stop", "S", loss=stopTicks, comment="初始止损")
+plot(position != 0 ? protectiveStop : na, "下一根保护价", color=color.blue, style=plot.style_linebr)

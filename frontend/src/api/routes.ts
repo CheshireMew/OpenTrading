@@ -71,6 +71,7 @@ const routeTemplates = {
   chart_technical_preview: "/chart-workspace/technical-alerts/preview",
   chart_tick_bars: "/chart-workspace/tick-bars",
   chart_trades: "/chart-workspace/trades",
+  check_binance_account: "/binance-account/check",
   compare_pairs: "/tools/compare_pairs",
   create_market_screener: "/research/screeners",
   create_research_alert: "/research/alerts",
@@ -88,9 +89,11 @@ const routeTemplates = {
   evaluate_trade_signals: "/research/signals/evaluate",
   get_api_status: "/status",
   get_asset_research: "/research/assets/{symbol}",
+  get_binance_account_config: "/binance-account",
   get_binance_market_contract_detail: "/binance/market/contract_detail",
   get_binance_market_klines: "/binance/market/klines",
   get_binance_market_page: "/binance/market/page",
+  get_binance_trade_history: "/binance-trades",
   get_binance_web3_address_pnl_rank: "/binance/web3/address_pnl_rank",
   get_binance_web3_heat_rank_boards: "/binance/web3/heat_rank_boards",
   get_binance_web3_token_audit: "/binance/web3/token_audit",
@@ -138,6 +141,7 @@ const routeTemplates = {
   signal_lab_liquidity_indicator: "/signal-lab/liquidity/indicator",
   signal_lab_price_download: "/signal-lab/prices/download",
   signal_lab_price_history: "/signal-lab/prices/history",
+  update_binance_account_config: "/binance-account",
   update_llm_config: "/llm-config",
   update_market_screener: "/research/screeners/{screener_id}",
   update_research_alert: "/research/alerts/{alert_id}",
@@ -232,6 +236,7 @@ const endpointQueryContracts = {
   chart_technical_preview: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_tick_bars: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_trades: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  check_binance_account: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   compare_pairs: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   create_market_screener: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   create_research_alert: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -249,9 +254,11 @@ const endpointQueryContracts = {
   evaluate_trade_signals: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_api_status: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_asset_research: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_binance_account_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_contract_detail: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_klines: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_page: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_binance_trade_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_web3_address_pnl_rank: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_web3_heat_rank_boards: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_web3_token_audit: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -299,6 +306,7 @@ const endpointQueryContracts = {
   signal_lab_liquidity_indicator: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   signal_lab_price_download: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   signal_lab_price_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  update_binance_account_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_llm_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_market_screener: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_research_alert: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -361,6 +369,7 @@ export type ApiRouteResponseMap = {
   chart_technical_preview: ChartWorkspaceTypes.TechnicalPreview
   chart_tick_bars: ChartWorkspaceTypes.ChartTickBars
   chart_trades: ChartWorkspaceTypes.ChartTrades
+  check_binance_account: ConfigTypes.BinanceAccountConfigResponse
   compare_pairs: ToolsTypes.PairCompareToolResponse
   create_market_screener: ResearchTypes.SavedMarketScreenerResponse
   create_research_alert: ResearchTypes.ResearchAlertResponse
@@ -378,9 +387,11 @@ export type ApiRouteResponseMap = {
   evaluate_trade_signals: ResearchTypes.TradeSignalEvaluationRunResponse
   get_api_status: MarketTypes.ApiStatusResponse
   get_asset_research: ResearchTypes.AssetResearchResponse
+  get_binance_account_config: ConfigTypes.BinanceAccountConfigResponse
   get_binance_market_contract_detail: MarketTypes.BinanceContractResearchDetailResponse
   get_binance_market_klines: MarketTypes.MarketHistoryResponse
   get_binance_market_page: MarketTypes.BinanceMarketPageResponse
+  get_binance_trade_history: ConfigTypes.BinanceTradeHistoryResponse
   get_binance_web3_address_pnl_rank: MarketTypes.BinanceWeb3AddressPnlResponse
   get_binance_web3_heat_rank_boards: MarketTypes.BinanceWeb3HeatRankBoardsResponse
   get_binance_web3_token_audit: MarketTypes.BinanceWeb3TokenAuditResponse
@@ -428,6 +439,7 @@ export type ApiRouteResponseMap = {
   signal_lab_liquidity_indicator: MarketTypes.SignalLabIndicator
   signal_lab_price_download: unknown
   signal_lab_price_history: MarketTypes.SignalLabPriceResponse
+  update_binance_account_config: ConfigTypes.BinanceAccountConfigResponse
   update_llm_config: ConfigTypes.LlmProviderConfigResponse
   update_market_screener: ResearchTypes.SavedMarketScreenerResponse
   update_research_alert: ResearchTypes.ResearchAlertResponse
@@ -490,6 +502,7 @@ export type ApiRouteBodyMap = {
   chart_technical_preview: ChartWorkspaceTypes.TechnicalPreviewRequest
   chart_tick_bars: never
   chart_trades: never
+  check_binance_account: never
   compare_pairs: ToolsTypes.ComparePairsCommand
   create_market_screener: ResearchTypes.SavedMarketScreenerCreateCommand
   create_research_alert: ResearchTypes.ResearchAlertCreateCommand
@@ -507,9 +520,11 @@ export type ApiRouteBodyMap = {
   evaluate_trade_signals: ResearchTypes.TradeSignalEvaluationCommand
   get_api_status: never
   get_asset_research: never
+  get_binance_account_config: never
   get_binance_market_contract_detail: never
   get_binance_market_klines: never
   get_binance_market_page: never
+  get_binance_trade_history: never
   get_binance_web3_address_pnl_rank: never
   get_binance_web3_heat_rank_boards: never
   get_binance_web3_token_audit: never
@@ -557,6 +572,7 @@ export type ApiRouteBodyMap = {
   signal_lab_liquidity_indicator: never
   signal_lab_price_download: never
   signal_lab_price_history: never
+  update_binance_account_config: ConfigTypes.BinanceAccountUpdateRequest
   update_llm_config: ConfigTypes.LlmProviderConfigUpdateRequest
   update_market_screener: ResearchTypes.SavedMarketScreenerUpdateCommand
   update_research_alert: ResearchTypes.ResearchAlertUpdateCommand
@@ -619,6 +635,7 @@ export type ApiRoutePathMap = {
   chart_technical_preview: never
   chart_tick_bars: never
   chart_trades: never
+  check_binance_account: never
   compare_pairs: never
   create_market_screener: never
   create_research_alert: never
@@ -636,9 +653,11 @@ export type ApiRoutePathMap = {
   evaluate_trade_signals: never
   get_api_status: never
   get_asset_research: { symbol: string | number }
+  get_binance_account_config: never
   get_binance_market_contract_detail: never
   get_binance_market_klines: never
   get_binance_market_page: never
+  get_binance_trade_history: never
   get_binance_web3_address_pnl_rank: never
   get_binance_web3_heat_rank_boards: never
   get_binance_web3_token_audit: never
@@ -686,6 +705,7 @@ export type ApiRoutePathMap = {
   signal_lab_liquidity_indicator: never
   signal_lab_price_download: never
   signal_lab_price_history: never
+  update_binance_account_config: never
   update_llm_config: never
   update_market_screener: { screener_id: string | number }
   update_research_alert: { alert_id: string | number }
@@ -748,6 +768,7 @@ export type ApiRouteQueryMap = {
   chart_technical_preview: never
   chart_tick_bars: ChartWorkspaceTypes.ChartTickBarsQueryParams
   chart_trades: ChartWorkspaceTypes.ChartTradesQueryParams
+  check_binance_account: never
   compare_pairs: never
   create_market_screener: never
   create_research_alert: never
@@ -765,9 +786,11 @@ export type ApiRouteQueryMap = {
   evaluate_trade_signals: never
   get_api_status: never
   get_asset_research: ResearchTypes.GetAssetResearchQueryParams
+  get_binance_account_config: never
   get_binance_market_contract_detail: MarketTypes.GetBinanceMarketContractDetailQueryParams
   get_binance_market_klines: MarketTypes.GetBinanceMarketKlinesQueryParams
   get_binance_market_page: MarketTypes.GetBinanceMarketPageQueryParams
+  get_binance_trade_history: ConfigTypes.GetBinanceTradeHistoryQueryParams
   get_binance_web3_address_pnl_rank: MarketTypes.GetBinanceWeb3AddressPnlRankQueryParams
   get_binance_web3_heat_rank_boards: MarketTypes.GetBinanceWeb3HeatRankBoardsQueryParams
   get_binance_web3_token_audit: MarketTypes.GetBinanceWeb3TokenAuditQueryParams
@@ -815,6 +838,7 @@ export type ApiRouteQueryMap = {
   signal_lab_liquidity_indicator: MarketTypes.SignalLabLiquidityIndicatorQueryParams
   signal_lab_price_download: MarketTypes.SignalLabPriceDownloadQueryParams
   signal_lab_price_history: MarketTypes.SignalLabPriceHistoryQueryParams
+  update_binance_account_config: never
   update_llm_config: never
   update_market_screener: never
   update_research_alert: never

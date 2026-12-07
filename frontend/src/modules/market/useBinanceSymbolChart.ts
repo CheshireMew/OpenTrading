@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 
 import { binanceMarketApi } from './api'
 import type {
@@ -16,6 +17,7 @@ export function useBinanceSymbolChart() {
   })
   const chartTimeframe = ref('15m')
   const chartTimeframes = ['5m', '15m', '1h', '4h', '1d']
+  rememberPreferences('binance-market-chart', { chartTimeframe }, { chartTimeframe: value => chartTimeframes.includes(value) })
   const contractDetail = ref<BinanceContractResearchDetailResponse | null>(null)
   const contractDetailLoading = ref(false)
   const contractDetailError = ref('')

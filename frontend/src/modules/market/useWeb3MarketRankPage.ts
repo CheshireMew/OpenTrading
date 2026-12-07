@@ -1,5 +1,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 
 import { formatAdaptivePrice, formatCompactNumber, formatSignedPercent, formatRatioPercent } from '@/modules/format'
 import { binanceWeb3Api } from './api'
@@ -26,6 +27,10 @@ export function useWeb3MarketRankPage() {
   const error = computed(() => (errorKey.value ? t(errorKey.value) : ''))
   const chainId = ref(WEB3_ALL_CHAIN_ID)
   const addressChainId = ref('56')
+  rememberPreferences('web3-market-chains', { chainId, addressChainId }, {
+    chainId: value => value === WEB3_ALL_CHAIN_ID || WEB3_SUPPORTED_CHAIN_OPTIONS.some(option => option.value === value),
+    addressChainId: value => WEB3_SUPPORTED_CHAIN_OPTIONS.some(option => option.value === value),
+  })
   const heatRank = useWeb3HeatRankPanel(chainId)
   const addressPnl = ref<BinanceWeb3AddressPnlItemResponse[]>([])
   const addressPnlUpdatedAt = ref<string | null>(null)

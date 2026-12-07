@@ -11,6 +11,40 @@ async function pageAt() {
   return session.page(await session.context())
 }
 
+test('LazyBear VMA is searchable and renders through the real chart worker with Chinese settings', options, async () => {
+  const page = await pageAt()
+  try {
+    assert.deepEqual(await mountWorkspace(page, { persistDocuments: true }), [])
+    const scenario = async () => {
+      const { builtinStudyDocument } = await import('/src/modules/chartWorkspace/builtinStudyDocuments.ts')
+      const { chartCsv } = await import('/src/modules/chartWorkspace/chartExport.ts')
+      const study = builtinStudyDocument('builtin-study:opentrading:vma-lb')
+      setup.indicatorsOpen = true; await settle()
+      const input = document.querySelector('.indicator-search input')
+      input.value = 'VMA_LB'; input.dispatchEvent(new Event('input', { bubbles: true })); await settle()
+      const matches = [...document.querySelectorAll('.indicator-name')], names = matches.map(button => button.textContent)
+      if (matches.length !== 1) throw Error('Expected VMA search result: ' + names.join(';'))
+      matches[0].click()
+      await waitFor(() => !setup.execution.executing.value && workspace.active.chart.indicators().some(handle => handle.source === study.data.source))
+      const handle = workspace.active.chart.indicators().find(handle => handle.source === study.data.source)
+      await waitFor(() => workspace.active.chart.inspect().indicators.some(item => item.id === handle.id)); await settle()
+      const rows = chartCsv(workspace.active).split('\r\n').filter(Boolean), headers = rows.shift().split(',')
+      const column = headers.findIndex(name => name.includes('VMA')), values = rows.map(row => row.split(',')[column])
+      renderer().openIndicatorSettings(handle.id); await settle()
+      const localized = document.querySelector('.vela-ind-dialog').textContent
+      const pricePane = workspace.active.chart.panes.list().find(pane => pane.kind === 'price').indicators.some(item => item.id === handle.id)
+      const result = { names, values, localized, pricePane, errors: [...errors] }
+      app.unmount(); return result
+    }
+    const result = await page.evaluate('return (' + scenario.toString() + ')()')
+    assert.ok(result.names[0].includes('LazyBear'))
+    assert.ok(result.values.length > 0 && result.values.every(value => value !== '' && Number(value) === 101))
+    assert.equal(result.pricePane, true)
+    assert.match(result.localized, /VMA 周期/); assert.match(result.localized, /显示趋势方向/); assert.match(result.localized, /按趋势为 K 线着色/)
+    assert.deepEqual(result.errors, [])
+  } finally { await page.close() }
+})
+
 test('RCI and standard pivots run from the picker with Chinese settings and preserve the selected algorithm',options,async()=>{
   const page=await pageAt()
   try{
@@ -97,7 +131,7 @@ test('catalog searches Chinese and English, filters groups and favorites, and bu
       } finally { app.unmount() }
     }
     const result = await page.evaluate('return (' + scenario.toString() + ')()')
-    assert.equal(result.builtins, 43); assert.equal(result.total, 55)
+    assert.equal(result.builtins, 44); assert.equal(result.total, 56)
     assert.deepEqual(result.en, result.zh); assert.ok(result.zh[0].includes('一目'))
     assert.deepEqual(result.favorite, result.zh); assert.equal(result.mineBefore, 0)
     assert.ok(result.volatility.some(x => x.includes('BBW'))); assert.ok(result.volatility.every(x => !x.includes('KAMA')))

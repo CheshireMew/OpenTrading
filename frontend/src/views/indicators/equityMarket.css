@@ -129,7 +129,7 @@ html.dark .equities-page .eq-layout-picker button[aria-pressed=true] { color: va
 .equities-page .eq-products--rows ul { display: flex; flex-wrap: wrap; gap: 8px 18px; }
 .equities-page .eq-products--rows .eq-product { display: flex; flex-wrap: wrap; gap: 5px; border: 0; padding: 3px 0; margin: 0; }
 .equities-page .eq-products--rows :is(.eq-product-name, .eq-product-quote) { display: none; }
-.equities-page .eq-align-end, .equities-page th.eq-align-end { text-align: right; }
+
 .equities-page .eq-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 18px; font-size: 12px; color: var(--ui-muted); }
 .equities-page .eq-pagination > :is(label, div) { display: flex; align-items: center; gap: 12px; }
 .equities-page .eq-pagination .eq-control { min-height: 30px; padding: 4px 8px; }
@@ -201,10 +201,10 @@ html.dark .equities-page .eq-layout-picker button[aria-pressed=true] { color: va
   .equities-page .eq-catalog-table :is(colgroup, thead) { display: none; }
   .equities-page .eq-catalog-table, .equities-page .eq-catalog-table tbody { display: block; }
   .equities-page .eq-stock-row { display: grid; grid-template-columns: minmax(0, 1fr); padding: 0 12px 10px; border-bottom: 1px solid var(--ui-border); }
-  .equities-page .eq-catalog-table .eq-stock-row td { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 6px 0; border: 0; }
-  .equities-page .eq-catalog-table td:not(.eq-security-cell)::before { content: attr(data-label); flex: 0 0 auto; color: var(--ui-muted); font-size: 11px; }
+  .equities-page .eq-catalog-table .eq-stock-row td { display: flex; justify-content: flex-start; align-items: center; gap: 16px; padding: 6px 0; border: 0; }
+  .equities-page .eq-catalog-table td:not(.eq-security-cell)::before { content: attr(data-label); flex: 0 0 92px; color: var(--ui-muted); font-size: 11px; }
   .equities-page .eq-catalog-table .eq-security-cell { padding: 0; }
-  .equities-page .eq-platform-coverage { flex: 1; justify-content: flex-end; width: auto; min-height: 44px; padding: 6px 0; }
+  .equities-page .eq-platform-coverage { flex: 1; justify-content: flex-start; width: auto; min-height: 44px; padding: 6px 0; }
   .equities-page .eq-expanded-row, .equities-page .eq-expanded-row > td { display: block; width: 100%; }
   .equities-page .eq-matrix-expansion { display: block; }
   .equities-page .eq-expansion-label { display: none; }

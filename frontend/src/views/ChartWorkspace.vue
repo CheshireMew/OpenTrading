@@ -1,6 +1,7 @@
 <template>
   <section @keydown.esc="indicatorsOpen = false" class="chart-workspace" :class="{ 'cw-dark':theme==='dark' }">
     <header class="cw-header" :class="{ 'cw-initializing': !workspace }" :inert="!workspace">
+      <div class="cw-header-scroll">
       <button class="cw-symbol" aria-haspopup="dialog" :aria-expanded="searchOpen && searchMode==='chart'" @click="searchOpen=true;searchMode='chart'">{{ activeSymbol ? symbolName(activeSymbol) : cw('selectSymbol') }} <small>{{ cw(marketLabelKey(activeSymbol?.market)) }}</small><MagnifyingGlassIcon class="cw-icon" aria-hidden="true" /></button>
       <WorkspaceComparisons :controller="chart.comparisons" :active-cell="activeCell" :disabled="!workspace" @add="searchMode='comparison';searchOpen=true" />
       <WorkspacePeriods :symbol="activeSymbol" :current="activeTimeframe" :apply="setPeriod" @preload="chart.preloadPeriod" @error="fail" />
@@ -15,7 +16,12 @@
       <button v-if="snapshotRun" type="button" @click="returnLive">{{ cw('returnLive') }}</button>
       <span class="cw-spacer" /><button @click="saveNow(true)">{{ cw(saveStatus) }}</button><WorkspacePopover :label="cw('manageLayout')"><div class="cw-document-actions"><button type="button" @click="saveAsLayout">{{ cw('saveLayoutAs') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="layoutsController.renameLayout()">{{ cw('renameLayout') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="removeLayout">{{ cw('deleteLayout') }}</button></div></WorkspacePopover>
       <select v-if="layouts.length>1" :aria-label="cw('savedLayouts')" :value="layoutId" @change="switchLayout(($event.target as HTMLSelectElement).value)"><option v-for="item in layouts" :key="item.id" :value="item.id">{{ item.name }}</option></select>
-      <button type="button" class="cw-sidebar-toggle" :class="{active:watchlistVisible}" :aria-label="cw('sidebar')" :title="cw('sidebar')" :aria-expanded="watchlistVisible" @click="toggleWatchlist"><IconLayoutSidebarRight class="cw-icon" :stroke-width="1.5" aria-hidden="true" /></button>
+      </div>
+      <div class="cw-sidebar-actions">
+        <button type="button" class="cw-toolbar-action cw-trading-toggle" :class="{active:tradingVisible}" :aria-pressed="tradingVisible" aria-controls="cw-trading-dock" :disabled="!workspace || chart.replay.open.value" @click="toggleTrading"><ArrowsRightLeftIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('paperTradingSettingsSection') }}</span></button>
+        <button type="button" class="cw-toolbar-action cw-book-toggle" :class="{active:bookVisible}" :aria-pressed="bookVisible" aria-controls="cw-order-book" :disabled="!workspace" @click="toggleBook"><Bars3BottomLeftIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('orderBook') }}</span></button>
+        <button type="button" class="cw-sidebar-toggle" :class="{active:watchlistVisible}" :aria-label="cw('sidebar')" :title="cw('sidebar')" :aria-expanded="watchlistVisible" @click="toggleWatchlist"><IconLayoutSidebarRight class="cw-icon" :stroke-width="1.5" aria-hidden="true" /></button>
+      </div>
     </header>
     <AppFeedback :message="messageText(error)" :action-label="!workspace?cw('reload'):undefined" @action="initialize" @dismiss="clearError" />
     <AppFeedback :message="chart.journal.error.value?cw('paperSaveFailed')+' '+messageText(chart.journal.error.value):''" :action-label="cw('retryRequest')" :action-disabled="chart.journal.saving.value" @action="retryPaperStorage" />
@@ -30,7 +36,7 @@
           </div>
         </div>
         <WorkspaceCursorMenu :controller="chart.cursor" />
-        <WorkspaceReplay :controller="chart.replay" :paper="chart.paper" :workspace="workspace" />
+        <WorkspaceReplay :controller="chart.replay" :paper="chart.paper" :workspace="workspace" :trading-host="tradingHost" :trading-open="tradingVisible" @close-trading="tradingOpen=false" />
         <WorkspaceIndicatorPicker v-model="indicatorsOpen" :workspace="workspace" :scripts="scripts" :favorites="favoriteIndicators" :busy="executing" :request-name="requestName" :confirm-template="confirmTemplate" @error="fail" @changed="layoutsController.dirty()" @native="addNative" @script="execution.addSavedScript" @edit="editIndicatorScript" @favorite="toggleFavorite" @editor="bottomTab='editor'" />
         <WorkspaceIndicatorShortcuts :workspace="workspace" @error="fail" />
         <div class="cw-bottom" :style="{height:bottomTab?bottomHeight+'px':'34px'}">
@@ -47,12 +53,14 @@
       </div>
       <div v-if="rightOpen && !compactWorkspace" class="cw-vertical-resizer" role="separator" aria-orientation="vertical" tabindex="0" :aria-valuenow="rightWidth" :aria-valuemin="320" :aria-valuemax="520" :aria-label="cw('resizeWatchlist')" @keydown.left.prevent="rightWidth=Math.min(520,rightWidth+20)" @keydown.right.prevent="rightWidth=Math.max(320,rightWidth-20)" @pointerdown="resizeRight" />
       <WorkspacePatternSearch :controller="patternsController" />
-      <WorkspaceSidebar :visible="watchlistVisible" :compact="compactWorkspace" :width="rightWidth" :initializing="!workspace" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">
-        <div class="cw-sidebar-views"><button type="button" :aria-pressed="sidebarView==='watchlist'" @click="selectSidebarView('watchlist')">{{ cw('watchlist') }}</button><button type="button" :aria-pressed="sidebarView==='book'" @click="selectSidebarView('book')">{{ cw('orderBook') }}</button><button v-if="sidebarView==='book'" type="button" class="cw-sidebar-book-close" :aria-label="cw('close')" @click="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">×</button></div>
-        <WorkspaceOrderBook v-if="sidebarView==='book'" :symbol="activeSymbol" :active="watchlistVisible" :replay="chart.replay.active.value||chart.replay.loading.value||!!snapshotRun" />
-        <WorkspaceWatchlist v-show="sidebarView==='watchlist'" :controller="listsController" :symbols="symbols" :active-symbol-id="activeSymbolId" embedded closable
+      <WorkspaceSidebar :visible="watchlistVisible" :compact="compactWorkspace" :width="rightWidth" :initializing="!workspace" :trading="tradingVisible" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">
+        <WorkspaceWatchlist :controller="listsController" :symbols="symbols" :active-symbol-id="activeSymbolId" embedded closable
           :visible="true" :compact="false" :width="rightWidth"
-          @select="selectSymbol" @preload="chart.preloadSymbol" @discovered="chart.registerSymbols" @add="searchMode='watchlist';searchOpen=true" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false" />
+          @select="selectSymbol" @preload="chart.preloadSymbol" @discovered="chart.registerSymbols" @add="searchMode='watchlist';searchOpen=true" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">
+          <template #header-actions><WorkspaceSymbolDetails :symbol="activeSymbol" :quote="activeQuote" :active="watchlistVisible" /></template>
+        </WorkspaceWatchlist>
+        <div v-show="tradingVisible" id="cw-trading-dock" ref="tradingHost" class="cw-trading-dock" />
+        <WorkspaceOrderBook v-show="bookVisible" id="cw-order-book" v-model:grouping="bookGrouping" v-model:quote="bookQuote" :symbol="activeSymbol" :price="activeQuote?.price" :change="activeQuote?.change" :active="bookVisible && !!workspace" :replay="chart.replay.active.value||chart.replay.loading.value||!!snapshotRun" />
       </WorkspaceSidebar>
     </div>
     <WorkspaceNamePrompt ref="namePrompt" />
@@ -70,7 +78,7 @@ import AppFeedback from '@/components/AppFeedback.vue'
 import WorkspacePopover from '@/components/chartWorkspace/WorkspacePopover.vue'
 import { useRequestError } from '@/composables/useRequestError'
 import { computed, defineAsyncComponent, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
-import { MagnifyingGlassIcon, AdjustmentsHorizontalIcon, XMarkIcon, BellIcon, BackwardIcon } from '@heroicons/vue/24/outline'
+import { MagnifyingGlassIcon, AdjustmentsHorizontalIcon, XMarkIcon, BellIcon, BackwardIcon, ArrowsRightLeftIcon, Bars3BottomLeftIcon } from '@heroicons/vue/24/outline'
 import IconChartLine from '@tabler/icons-vue/icons/IconChartLine'
 import IconLayoutSidebarRight from '@tabler/icons-vue/icons/IconLayoutSidebarRight'
 import IconPictureInPicture from '@tabler/icons-vue/icons/IconPictureInPicture'
@@ -81,6 +89,7 @@ import { useTheme } from '@/composables/useTheme'
 import WorkspaceWatchlist from '@/components/chartWorkspace/WorkspaceWatchlist.vue'
 import WorkspaceSidebar from '@/components/chartWorkspace/WorkspaceSidebar.vue'
 import WorkspaceOrderBook from '@/components/chartWorkspace/WorkspaceOrderBook.vue'
+import WorkspaceSymbolDetails from '@/components/chartWorkspace/WorkspaceSymbolDetails.vue'
 import WorkspaceLayoutMenu from '@/components/chartWorkspace/WorkspaceLayoutMenu.vue'
 import WorkspacePriceAlertLines from '@/components/chartWorkspace/WorkspacePriceAlertLines.vue'
 import WorkspaceNamePrompt from '@/components/chartWorkspace/WorkspaceNamePrompt.vue'
@@ -116,11 +125,12 @@ import WorkspaceCursorMenu from '@/components/chartWorkspace/WorkspaceCursorMenu
 import WorkspaceExport from '@/components/chartWorkspace/WorkspaceExport.vue'
 import { createChartFloatingWindow } from '@/modules/chartWorkspace/floatingWindow'
 import { mountFloatingChart } from '@/modules/chartWorkspace/floatingChart'
+import { periodLabel } from '@/modules/chartWorkspace/customPeriods'
 
 const PineEditor = defineAsyncComponent(() => import('@/components/chartWorkspace/PineEditor.vue'))
 defineOptions({ name: 'ChartWorkspace' })
 const { theme } = useTheme(), { t } = useI18n()
-const chartHost = ref<HTMLElement>(), nativeToolsHost = ref<HTMLElement>(), importFile = ref<HTMLInputElement>()
+const chartHost = ref<HTMLElement>(), nativeToolsHost = ref<HTMLElement>(), tradingHost = ref<HTMLElement>(), importFile = ref<HTMLInputElement>()
 const { error, setError, clearError } = useRequestError(t)
 const loading = ref(true), logs = ref<{ time: number; message: string }[]>([])
 const addLog = (message: string) => { logs.value = [{ time: Date.now(), message }, ...logs.value].slice(0, 200) }
@@ -153,15 +163,17 @@ function pineProfileContext():PineProfileContext|undefined{
 const alertsController = createWorkspaceAlerts({ workspace, symbols, activeCell, replay: chart.replay })
 const patternsController = createWorkspacePatterns({ workspace, symbols, activeCell, replay: chart.replay })
 const panels = useWorkspacePanels({ dirty: () => layoutsController.dirty(), resizeChart: () => workspace.value?.resize() })
-const { rightOpen, rightWidth, bottomHeight, bottomTab, editorMounted, testerMounted, compactWorkspace, watchlistDrawerOpen, maxBottomHeight, watchlistVisible, toggleWatchlist, toggleBottom, resizeRight, resizeBottom } = panels
+const { rightOpen, rightWidth, bottomHeight, bottomTab, tradingOpen, bookOpen, bookGrouping, bookQuote, editorMounted, testerMounted, compactWorkspace, watchlistDrawerOpen, maxBottomHeight, watchlistVisible, toggleWatchlist, toggleTrading, toggleBook, toggleBottom, resizeRight, resizeBottom } = panels
+const tradingVisible = computed(() => tradingOpen.value && watchlistVisible.value && !chart.replay.open.value)
+const bookVisible = computed(() => bookOpen.value && watchlistVisible.value)
 const listsController = createSharedWorkspaceWatchlists({ activeSymbolId, requestName, onError: fail })
 const { watchlists, watchlistId, watchSymbols, persistWatch } = listsController
+const activeQuote = computed(() => listsController.quotes.value[activeSymbolId.value])
 const favoriteIndicators = ref<string[]>([])
-const sidebarView = ref<'watchlist'|'book'>('watchlist')
 let restoringInitialLayout = true
 const layoutsController = createWorkspaceLayouts({
-  snapshot: () => { const state = chart.snapshot(); return state ? { state, ...panels.snapshot(), sidebarView:sidebarView.value, watchlistId: watchlistId.value, favoriteIndicators: favoriteIndicators.value } : undefined },
-  apply: data => { chart.restore(data); panels.restore(data); sidebarView.value=data.sidebarView==='book'?'book':'watchlist'; listsController.restoreSelection(data.watchlistId ?? watchlists.value[0]?.id ?? 'default', restoringInitialLayout); favoriteIndicators.value = data.favoriteIndicators ?? [] },
+  snapshot: () => { const state = chart.snapshot(); return state ? { state, ...panels.snapshot(), watchlistId: watchlistId.value, favoriteIndicators: favoriteIndicators.value } : undefined },
+  apply: data => { chart.restore(data); panels.restore(data); listsController.restoreSelection(data.watchlistId ?? watchlists.value[0]?.id ?? 'default', restoringInitialLayout); favoriteIndicators.value = data.favoriteIndicators ?? [] },
   requestName, onError: fail,
 })
 const { layouts, layoutId, saveStatus, saveNow, saveAsLayout } = layoutsController
@@ -187,7 +199,6 @@ const indicatorsOpen = ref(false)
 watch(indicatorsOpen, async (open) => { if (!open) { await nextTick(); indicatorTrigger.value?.focus({ preventScroll: true }) } })
 async function editIndicatorScript(id: string) { scriptId.value = id; await openScript(); bottomTab.value = 'editor' }
 function toggleFavorite(type: string) { favoriteIndicators.value = favoriteIndicators.value.includes(type) ? favoriteIndicators.value.filter(value => value !== type) : [...favoriteIndicators.value, type]; layoutsController.dirty() }
-function selectSidebarView(value:'watchlist'|'book') { sidebarView.value=value;layoutsController.dirty() }
 function addNative(type: string) { try { workspace.value?.context().addNativeIndicator(type); indicatorsOpen.value = false } catch (cause) { fail(cause) } }
 let disposed = false, initializing = false, routeActive = true
 const route = useRoute()
@@ -204,9 +215,10 @@ async function applyRouteSelection() {
   if (supportsTimeframe(activeSymbol.value,period)) await setPeriod(velaTimeframe(period))
 }
 watch(() => [route.name, route.query.symbol, route.query.timeframe, loading.value], () => { void applyRouteSelection().catch(fail) })
+const floatingLabel = computed(() => [symbolName(activeSymbol.value), periodLabel(activeTimeframe.value)].filter(Boolean).join(' · '))
 const floating = createChartFloatingWindow({
-  title: computed(() => `${symbolName(activeSymbol.value)} · OpenTrading`),
-  mount: document => mountFloatingChart(document, { workspace, symbols, theme,
+  title: computed(() => `${floatingLabel.value} · OpenTrading`),
+  mount: document => mountFloatingChart(document, { workspace, symbols, theme, label: floatingLabel,
     clock: chart.replay.actualTime, offline: () => !!snapshotRun.value, onError: fail }),
   changed: syncActivity,
   onError: () => fail(new Error(cw('floatingFailed'))),
@@ -216,6 +228,7 @@ function syncActivity() {
   if (floating.active.value || routeActive && document.visibilityState !== 'hidden') {
     chart.resume(); listsController.resume(); alertsController.resume(); patternsController.setPaused(false)
   } else {
+    void layoutsController.saveNow()
     chart.pause(true); chart.replay.pause(); listsController.pause(); alertsController.pause(); patternsController.setPaused(true)
   }
 }
@@ -257,7 +270,8 @@ function receivedSync(event:Event){
   if(!(event as CustomEvent).detail?.keys?.some((key:string)=>key.startsWith('doc/')))return
   syncReloadPending=true;refreshSyncedDocuments()
 }
-onMounted(() => { window.addEventListener('opentrading:sync-flush',flushForSync);window.addEventListener('opentrading:personal-sync',receivedSync);document.addEventListener('visibilitychange', syncActivity); syncActivity(); void initialize().then(()=>{if(syncReloadPending)refreshSyncedDocuments()}) })
+const flushLayout = () => { void layoutsController.saveNow() }
+onMounted(() => { window.addEventListener('pagehide',flushLayout);window.addEventListener('opentrading:sync-flush',flushForSync);window.addEventListener('opentrading:personal-sync',receivedSync);document.addEventListener('visibilitychange', syncActivity); syncActivity(); void initialize().then(()=>{if(syncReloadPending)refreshSyncedDocuments()}) })
 onActivated(async () => {
   await nextTick()
   if (disposed) return
@@ -275,6 +289,7 @@ onBeforeUnmount(() => {
   disposed = true
   floating.dispose()
   window.removeEventListener('opentrading:sync-flush',flushForSync);window.removeEventListener('opentrading:personal-sync',receivedSync)
+  window.removeEventListener('pagehide',flushLayout)
   document.removeEventListener('visibilitychange', syncActivity)
   patternsController.dispose(); alertsController.dispose(); execution.dispose(); documents.dispose(); listsController.dispose()
   layoutsController.dispose(); chart.dispose()
@@ -284,7 +299,9 @@ onBeforeUnmount(() => {
 <style>
 .cw-chart-surface{display:flex;flex:1;flex-direction:column;position:relative;min-width:0;min-height:0;overflow:hidden}
 body.cw-floating-document{display:flex;width:100vw;height:100dvh;margin:0;overflow:hidden;background:var(--ui-panel);color:var(--ui-text)}
-.cw-floating-document>.cw-floating-surface{width:100%;height:100%;min-height:0}
+.cw-floating-document>.cw-floating-surface{position:relative;width:100%;height:100%;min-height:0}
+.cw-floating-caption{position:absolute;top:8px;left:10px;z-index:6;max-width:calc(100% - 20px);padding:0 4px;margin-left:-4px;border-radius:3px;background:color-mix(in srgb,var(--vela-bg) 85%,transparent);color:var(--vela-fg);font:600 13px/20px var(--vela-font,Arial,sans-serif);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;user-select:none}
+.cw-floating-surface [data-vela-pane-at-top]{transform:translateY(28px)!important}
 /* The floating document displays the live canvas stack, without workspace chrome.
    Keep these rules local to PiP so returning restores the existing panel layout. */
 .cw-floating-document .vela-workspace>:not(.vela-ws-main),
@@ -299,15 +316,19 @@ body.cw-floating-document{display:flex;width:100vw;height:100dvh;margin:0;overfl
 
 .cw-icon{display:inline-block;width:18px;height:18px;flex-shrink:0;vertical-align:middle}
 .cw-initializing{visibility:hidden}
-.cw-header>.cw-toolbar-action{display:inline-flex;align-items:center;justify-content:center;gap:5px}
-.chart-workspace .cw-header>.cw-sidebar-toggle{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0}
+.cw-header-scroll>.cw-toolbar-action,.cw-sidebar-actions>.cw-toolbar-action{display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.chart-workspace .cw-header .cw-sidebar-toggle{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0}
+.cw-sidebar-actions { display: flex; align-items: center; align-self: stretch; gap: 5px; padding-left: 6px; background: var(--cw-panel); }
 .cw-starred{fill:currentColor}
 .chart-workspace :is(.cw-header,.cw-bottom,.cw-notice,.cw-indicator-picker,.cw-modal-backdrop) :is(button,select,input):focus-visible,.chart-workspace summary:focus-visible{outline:2px solid var(--cw-accent);outline-offset:1px}
 .cw-symbol{display:inline-flex;align-items:center;gap:5px}
-.cw-header>.cw-layout{white-space:nowrap}
-.cw-header{flex-wrap:nowrap;flex-shrink:0;height:48px;padding-block:5px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-inline:contain}
+.cw-header-scroll>.cw-layout{white-space:nowrap}
+.cw-header{flex-wrap:nowrap;flex-shrink:0;height:48px;padding-block:5px;overflow:visible}
 .cw-header>*{flex-shrink:0}
-.cw-header>select{max-width:160px}
+.cw-header>.cw-header-scroll{display:flex;flex:1 1 auto;align-items:center;gap:inherit;min-width:0;height:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-inline:contain}
+.cw-header-scroll>*{flex-shrink:0}
+.cw-header-scroll>.cw-spacer{flex:1 1 auto}
+.cw-header-scroll>select{max-width:160px}
 .cw-header button.active{font-weight:700}
 .cw-header{position:relative}
 .cw-bottom-tabs>small{font-size:11px}
@@ -367,11 +388,5 @@ body.cw-floating-document{display:flex;width:100vw;height:100dvh;margin:0;overfl
 @media(max-width:950px){
   .cw-chart .vela-panel{position:absolute;right:0;inset-block:0;z-index:12;max-width:calc(100% - 48px);box-shadow:-6px 0 20px #0002}
 }
-
-.cw-sidebar-views{display:flex;align-items:center;gap:4px;padding:5px 8px;border-bottom:1px solid var(--ui-border);flex-shrink:0}
-.cw-sidebar-views button{padding:6px 10px;border-radius:4px;font-size:12px;color:var(--ui-muted)}
-.cw-sidebar-views button[aria-pressed=true]{color:var(--ui-text);background:var(--ui-elevated);font-weight:600}
-.cw-sidebar-views button:focus-visible{outline:2px solid var(--ui-blue)}
-.cw-sidebar-views .cw-sidebar-book-close{margin-left:auto;font-size:18px;line-height:18px}
 
 </style>

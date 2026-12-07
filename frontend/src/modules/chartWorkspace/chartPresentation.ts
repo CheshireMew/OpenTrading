@@ -4,6 +4,7 @@ import { DARK_PALETTE, LIGHT_PALETTE } from '@/theme/palette.mjs'
 import { PRICE_ALERT_LAYER, type PriceAlertLayerSource } from './priceAlertLayer'
 import { localizeCanvasDates } from './canvasLocale'
 import { REPLAY_ORDER_LAYER, type ReplayLayerSource } from './replayOrderLayer'
+import { ACCOUNT_TRADE_LAYER, type AccountTradeLayerSource } from './accountTradeLayer'
 import { INDICATOR_SELECTION_LAYER, installIndicatorInteraction, type IndicatorPicking } from './indicatorInteraction'
 import { installMeasurementHover, type MeasurementPicking } from './measurementHover'
 import { VOLUME_PROFILE_LAYER } from './volumeProfileLayer'
@@ -230,6 +231,8 @@ export class WorkspaceRenderer extends NativeRenderer {
       super.setNativeData('vpvr', null)
       super.setNativeData(VOLUME_PROFILE_LAYER, data)
     } else super.setNativeData(type, data)
+    if (type === PRICE_ALERT_LAYER || type === REPLAY_ORDER_LAYER || type === ACCOUNT_TRADE_LAYER)
+      this.presentationChanged?.forEach(listener => listener(type))
   }
   private static mounted = new Set<WorkspaceRenderer>()
   static forHost(host: HTMLElement) {
@@ -237,6 +240,13 @@ export class WorkspaceRenderer extends NativeRenderer {
   }
   readonly priceAlerts: PriceAlertLayerSource = { alerts: [] }
   readonly replayOrders: ReplayLayerSource = { lines: [] }
+  readonly accountTrades: AccountTradeLayerSource = { trades: [], bars: () => this.sourcePriceBars.length ? this.sourcePriceBars : this.priceBars,
+    background: () => String(this.getConfig().layout.background) }
+  setAccountTrades(trades: AccountTradeLayerSource['trades']) {
+    if (this.accountTrades.trades === trades || !this.accountTrades.trades.length && !trades.length) return
+    this.accountTrades.trades = trades
+    this.setNativeData(ACCOUNT_TRADE_LAYER, this.accountTrades)
+  }
   setReplayOrders(source: Pick<ReplayLayerSource, 'lines' | 'geometry' | 'markers'>) {
     Object.assign(this.replayOrders, { markers: [], ...source })
     this.setNativeData(REPLAY_ORDER_LAYER, this.replayOrders)
@@ -309,8 +319,10 @@ export class WorkspaceRenderer extends NativeRenderer {
   private disposeMeasurementHover?: () => void
   private historyViewport?: (range: VisibleRange) => void
   private beforeSetBars?: () => void
-  private priceScaleChanged?: () => void
+  private readonly priceScaleChanged = new Set<() => void>()
+  private readonly presentationChanged = new Set<(feature: string) => void>()
   private priceScaleKey = 'false:true:auto'
+  private paintedPresentationKey = ''
   cursorSurface?: { plot: HTMLElement; canvas: HTMLCanvasElement }
   get hasReadableViewport() { return this.framed }
   visibleCandleRange() { return this.readFeature('opentrading.visibleCandleRange') as VisibleRange | null }
@@ -322,8 +334,18 @@ export class WorkspaceRenderer extends NativeRenderer {
   }
 
   onPriceScaleChange(listener: () => void) {
-    this.priceScaleChanged = listener
-    return () => { if (this.priceScaleChanged === listener) this.priceScaleChanged = undefined }
+    this.priceScaleChanged.add(listener)
+    return () => { this.priceScaleChanged.delete(listener) }
+  }
+
+  onPresentationChange(listener: (feature: string) => void) {
+    this.presentationChanged.add(listener)
+    return () => { this.presentationChanged.delete(listener) }
+  }
+
+  override applyFeature(key: string, value: unknown) {
+    super.applyFeature(key, value)
+    this.presentationChanged?.forEach(listener => listener(key))
   }
 
   restoreViewport(range: VisibleRange, followLatest = false) {
@@ -377,6 +399,7 @@ export class WorkspaceRenderer extends NativeRenderer {
     })
     this.setNativeData(REPLAY_ORDER_LAYER, this.replayOrders)
     this.setNativeData(PRICE_ALERT_LAYER, this.priceAlerts)
+    this.setNativeData(ACCOUNT_TRADE_LAYER, this.accountTrades)
     this.setNativeData(GRID_LAYER, () => ({ config: this.getConfig(), visible: this.readFeature('gridlines') !== false,
       onViewport: (range: VisibleRange) => {
         this.historyViewport?.(range)
@@ -384,7 +407,20 @@ export class WorkspaceRenderer extends NativeRenderer {
         // painted manual price window too so an axis-only edit is autosaved.
         const state = this.readFeature('opentrading.priceScale') as WorkspacePriceScale | undefined
         const price = state?.range, key = `${Boolean(this.readFeature('invertScale'))}:${state?.onlyPrice !== false}:${price ? `${price.min}:${price.max}` : 'auto'}`
-        if (key !== this.priceScaleKey) { this.priceScaleKey = key; this.priceScaleChanged?.() }
+        if (key !== this.priceScaleKey) {
+          this.priceScaleKey = key
+          for (const listener of this.priceScaleChanged) listener()
+        }
+        // Toolbar drawing switches and native axis gestures bypass applyConfig/applyFeature.
+        const display = this.readFeature('opentrading.drawingDisplay') as { hidden: boolean; locked: boolean } | null
+        const panes = this.readFeature('paneScales') as { id: string; mode: string; log: boolean; invert: boolean; auto: boolean; height: number }[]
+        const totalHeight = panes.reduce((sum, pane) => sum + pane.height, 0) || 1
+        const presentationKey = JSON.stringify([display?.hidden, display?.locked,
+          panes.map(({ id, mode, log, invert, auto, height }) => [id, mode, log, invert, auto, Math.round(height / totalHeight * 1000000)])])
+        if (presentationKey !== this.paintedPresentationKey) {
+          this.paintedPresentationKey = presentationKey
+          for (const listener of this.presentationChanged) listener('paneScales')
+        }
       } }))
   }
 
@@ -413,7 +449,8 @@ export class WorkspaceRenderer extends NativeRenderer {
     this.disposeTpoInteraction?.();this.tpoSources.clear()
     this.historyViewport = undefined
     this.beforeSetBars = undefined
-    this.priceScaleChanged = undefined
+    this.priceScaleChanged.clear()
+    this.presentationChanged.clear()
     this.disposeIndicatorInteraction?.()
     this.disposeLocale?.()
     this.disposeMeasurementHover?.()

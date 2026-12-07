@@ -10,7 +10,7 @@ function load(name, modules = {}) {
   const exports = {}
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  new Function('require', 'exports', code)(id => id === './intervals.mjs' ? intervals : id === './tickData.mjs' ? tickData : id === './marketStream' ? load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } }) : ['./marketSeriesCache', './marketObservation', './quoteFreshness', './tickSeries'].includes(id) ? load(id.slice(2)) : modules[id] ?? (() => { throw Error('Unexpected import ' + id) })(), exports)
+  new Function('require', 'exports', code)(id => id === '../../utils/symbolSearch' ? load('../../utils/symbolSearch') : id === './intervals.mjs' ? intervals : id === './tickData.mjs' ? tickData : id === './marketStream' ? load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } }) : ['./marketSeriesCache', './marketObservation', './quoteFreshness', './tickSeries'].includes(id) ? load(id.slice(2)) : modules[id] ?? (() => { throw Error('Unexpected import ' + id) })(), exports)
   return exports
 }
 

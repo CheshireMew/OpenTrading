@@ -1,0 +1,94 @@
+//@version=6
+strategy("BTC CTA · 4H Adaptive ATR", overlay=true, initial_capital=100000, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.045, slippage=0, margin_long=0, margin_short=0, process_orders_on_close=false, calc_on_order_fills=false, calc_on_every_tick=false)
+
+// Historical research candidate. Ordinary 4H candles; close-confirmed signals,
+// next-bar market fills. Fees are 0.045% on every entry and exit, other costs 0.
+// Changes from btc_cta_4h_donchian_atr.pine:
+// 1. Close must exceed the prior 120-bar channel by 0.25 ATR.
+// 2. Trail is 4 ATR when 20-bar path efficiency >=0.35, otherwise 3 ATR.
+// Initial stop stays 3 ATR; risk budget stays 1% of equity; cap stays 100%.
+// The initial stop accompanies the entry. Updated stops act next bar and never
+// loosen. Missing bars are not invented; entries resume after 200 intact bars.
+entryLength = input.int(120, "突破周期", minval=2)
+exitLength = input.int(60, "退出周期", minval=2)
+trendLength = input.int(200, "EMA 趋势周期", minval=2)
+atrLength = input.int(20, "ATR 周期", minval=2)
+initialAtrMultiple = input.float(3.0, "初始 ATR 止损倍数", minval=0.1, step=0.1)
+normalAtrMultiple = input.float(3.0, "普通走势 ATR 保护倍数", minval=0.1, step=0.1)
+strongAtrMultiple = input.float(4.0, "顺畅走势 ATR 保护倍数", minval=0.1, step=0.1)
+entryBuffer = input.float(0.25, "突破额外 ATR 距离", minval=0.0, step=0.05)
+efficiencyLength = input.int(20, "走势效率周期", minval=2)
+efficiencyThreshold = input.float(0.35, "顺畅走势效率门槛", minval=0.0, maxval=1.0, step=0.05)
+riskPercent = input.float(1.0, "每笔计划风险占权益 %", minval=0.01, maxval=10.0, step=0.1)
+maxNotionalPercent = input.float(100.0, "目标名义仓位占权益上限 %", minval=1.0, maxval=100.0)
+
+upperEntry = ta.highest(high, entryLength)[1]
+lowerEntry = ta.lowest(low, entryLength)[1]
+upperExit = ta.highest(high, exitLength)[1]
+lowerExit = ta.lowest(low, exitLength)[1]
+trend = ta.ema(close, trendLength)
+atr = ta.atr(atrLength)
+pathDistance = math.sum(math.abs(close - close[1]), efficiencyLength)
+netDistance = math.abs(close - close[efficiencyLength])
+efficiency = pathDistance > 0 ? netDistance / pathDistance : 0.0
+trailMultiple = efficiency >= efficiencyThreshold ? strongAtrMultiple : normalAtrMultiple
+var int consecutiveBars = 0
+consecutiveBars := na(time[1]) or time - time[1] != 14400000 ? 1 : consecutiveBars + 1
+ready = barstate.isconfirmed and consecutiveBars >= math.max(trendLength, math.max(entryLength + 1, math.max(atrLength + 1, efficiencyLength + 1))) and not na(atr) and atr > 0
+
+var float entryDistance = na
+var float trailingStop = na
+var float extremeClose = na
+position = strategy.position_size
+previousPosition = nz(position[1])
+
+if strategy.position_size == 0
+    trailingStop := na
+    extremeClose := na
+
+if strategy.position_size > 0
+    if previousPosition <= 0
+        trailingStop := strategy.position_avg_price - entryDistance
+        extremeClose := close
+    extremeClose := math.max(extremeClose, close)
+    trailingStop := math.max(trailingStop, extremeClose - trailMultiple * atr)
+    longStop = math.floor(trailingStop / syminfo.mintick) * syminfo.mintick
+    strategy.exit("L-Stop", "L", stop=longStop, comment="ATR 保护")
+    if barstate.isconfirmed and close < lowerExit
+        strategy.close("L", comment="60根通道离场")
+
+if strategy.position_size < 0
+    if previousPosition >= 0
+        trailingStop := strategy.position_avg_price + entryDistance
+        extremeClose := close
+    extremeClose := math.min(extremeClose, close)
+    trailingStop := math.min(trailingStop, extremeClose + trailMultiple * atr)
+    shortStop = math.ceil(trailingStop / syminfo.mintick) * syminfo.mintick
+    strategy.exit("S-Stop", "S", stop=shortStop, comment="ATR 保护")
+    if barstate.isconfirmed and close > upperExit
+        strategy.close("S", comment="60根通道离场")
+
+if strategy.position_size == 0 and ready and strategy.equity > 0
+    direction = close > upperEntry + entryBuffer * atr and close > trend ? 1 : close < lowerEntry - entryBuffer * atr and close < trend ? -1 : 0
+    if direction != 0
+        stopTicks = math.ceil(initialAtrMultiple * atr / syminfo.mintick)
+        entryDistance := stopTicks * syminfo.mintick
+        stopReference = math.max(syminfo.mintick, close - direction * entryDistance)
+        costPerBTC = (close + stopReference) * 0.00045
+        riskQty = strategy.equity * riskPercent / 100.0 / (entryDistance + costPerBTC)
+        cappedQty = strategy.equity * maxNotionalPercent / 100.0 / (close * 1.00045)
+        quantity = math.floor(math.min(riskQty, cappedQty) * 1000000.0) / 1000000.0
+        if quantity > 0
+            if direction == 1
+                strategy.entry("L", strategy.long, qty=quantity, comment="120根突破做多")
+                strategy.exit("L-Stop", "L", loss=stopTicks, comment="初始 ATR 止损")
+            else
+                strategy.entry("S", strategy.short, qty=quantity, comment="120根突破做空")
+                strategy.exit("S-Stop", "S", loss=stopTicks, comment="初始 ATR 止损")
+
+plot(trend, "EMA200", color=color.orange)
+plot(upperEntry + entryBuffer * atr, "做多突破门槛", color=color.new(color.green, 55))
+plot(lowerEntry - entryBuffer * atr, "做空突破门槛", color=color.new(color.red, 55))
+plot(strategy.position_size != 0 ? trailingStop : na, "下一根 ATR 保护价", color=color.blue, style=plot.style_linebr)
+plot(efficiency, "走势效率", display=display.data_window)
+plot(trailMultiple, "当前保护 ATR 倍数", display=display.data_window)

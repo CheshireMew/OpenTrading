@@ -2,10 +2,11 @@ import { nextTick, onActivated, onBeforeUnmount, onMounted, ref, shallowRef } fr
 import * as echarts from 'echarts/core'
 import { DataZoomComponent, ToolboxComponent } from 'echarts/components'
 import { parseUtcDate } from '@/utils/utcDate'
+import { readPreferences, writePreferences } from './rememberPreferences'
 
 echarts.use([DataZoomComponent,ToolboxComponent])
 
-export function useEcharts(buildOption: () => Record<string, unknown>, options: { externalTimeRange?: boolean; dataKey?: () => string | undefined } = {}) {
+export function useEcharts(buildOption: () => Record<string, unknown>, options: { externalTimeRange?: boolean; dataKey?: () => string | undefined; preferenceKey?: () => string | undefined } = {}) {
   const chartContainer = ref<HTMLElement | null>(null)
   let chartInstance: echarts.ECharts | null = null
   let resizeObserver: ResizeObserver | null = null
@@ -16,6 +17,20 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
   let timeValues: number[] = []
   const timeDomain = ref<[number, number]>([0, 0]), visibleTimeRange = ref<[number, number]>([0, 0])
   const timePoints = shallowRef<{ time: number; value: number | null }[]>([])
+  function saveRange() {
+    const key = options.preferenceKey?.()
+    if (key && timeValues.length > 1) writePreferences('chart-range:' + key, { range: range.value, from: timeAt(start), to: timeAt(end) })
+  }
+  function restoreRange() {
+    const key = options.preferenceKey?.()
+    if (!key || timeValues.length < 2) return
+    const saved = readPreferences('chart-range:' + key)
+    if (['30', '90', '365'].includes(String(saved.range))) { range.value = String(saved.range); start = recentStart(Number(saved.range)); end = 100 }
+    else if (saved.range === 'custom' && typeof saved.from === 'number' && typeof saved.to === 'number' && Number.isFinite(saved.from) && Number.isFinite(saved.to) && saved.to > saved.from) {
+      const from = percentAt(saved.from), to = percentAt(saved.to)
+      if (to > from) { start = from; end = to; range.value = 'custom' }
+    }
+  }
   function timeAt(percent: number) {
     const index = Math.max(0, Math.min(timeValues.length - 1, percent / 100 * (timeValues.length - 1)))
     const lower = Math.floor(index), upper = Math.ceil(index)
@@ -33,14 +48,14 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
   function recentStart(days: number) {
     return percentAt((timeValues[timeValues.length - 1] ?? 0) - days * 86400000)
   }
-  function applyRange(from:number,to:number){start=Math.max(0,from);end=Math.min(100,to);range.value='custom';syncTimeRange();chartInstance?.dispatchAction({type:'dataZoom',start,end})}
+  function applyRange(from:number,to:number){start=Math.max(0,from);end=Math.min(100,to);range.value='custom';syncTimeRange();chartInstance?.dispatchAction({type:'dataZoom',start,end});saveRange()}
   function zoom(direction:number){const width=Math.max(2,Math.min(100,(end-start)*(direction>0?.65:1.5))),center=(start+end)/2,from=Math.max(0,Math.min(100-width,center-width/2));applyRange(from,from+width)}
-  function reset(){start=0;end=100;range.value='all';selecting.value=false;syncTimeRange();chartInstance?.dispatchAction({type:'takeGlobalCursor',key:'dataZoomSelect',dataZoomSelectActive:false});chartInstance?.dispatchAction({type:'dataZoom',start:0,end:100});range.value='all'}
+  function reset(){start=0;end=100;range.value='all';selecting.value=false;syncTimeRange();chartInstance?.dispatchAction({type:'takeGlobalCursor',key:'dataZoomSelect',dataZoomSelectActive:false});chartInstance?.dispatchAction({type:'dataZoom',start:0,end:100});range.value='all';saveRange()}
   function selectRange(value:string){
     if(value==='all'){reset();return}
     const days=Number(value)
     if (!Number.isFinite(days) || days <= 0) return
-    applyRange(recentStart(days),100);range.value=value
+    applyRange(recentStart(days),100);range.value=value;saveRange()
   }
   function toggleSelect(){selecting.value=!selecting.value;chartInstance?.dispatchAction({type:'takeGlobalCursor',key:'dataZoomSelect',dataZoomSelectActive:selecting.value})}
   const navigation={range,selecting,enabled,zoom,reset,selectRange,toggleSelect}
@@ -50,7 +65,7 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
     if (disposed||!chartContainer.value) return
     if (!chartInstance) {
       chartInstance = echarts.init(chartContainer.value)
-      chartInstance.on('datazoom',()=>{const current=(chartInstance?.getOption() as any)?.dataZoom?.[0];if(current){start=current.start??0;end=current.end??100;range.value=start===0&&end===100?'all':'custom';syncTimeRange()}})
+      chartInstance.on('datazoom',()=>{const current=(chartInstance?.getOption() as any)?.dataZoom?.[0];if(current){start=current.start??0;end=current.end??100;range.value=start===0&&end===100?'all':'custom';syncTimeRange();saveRange()}})
       chartInstance.getZr().on('dblclick',reset)
     }
     const option=buildOption() as any,xAxes=Array.isArray(option.xAxis)?option.xAxis:option.xAxis?[option.xAxis]:[]
@@ -64,6 +79,7 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
     if(next!==signature){
       if(!signature || datasetKey !== key || !hadDates || !valid){
         start=0;end=100;range.value='all';selecting.value=false
+        restoreRange()
         chartInstance.dispatchAction({type:'takeGlobalCursor',key:'dataZoomSelect',dataZoomSelectActive:false})
       } else if(range.value==='all') { start=0;end=100 }
       else if(Number(range.value)>0) { start=recentStart(Number(range.value));end=100 }

@@ -21,6 +21,8 @@ async def test_public_site_rejects_private_endpoints_even_with_loopback_forwardi
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app), base_url="https://trade.blacknico.com") as client:
         for method, path in [
             ("GET", "/api/v1/llm-config"), ("PUT", "/api/v1/llm-config"),
+            ("GET", "/api/v1/binance-account"), ("PUT", "/api/v1/binance-account"),
+            ("GET", "/api/v1/binance-account/check"), ("GET", "/api/v1/binance-trades?symbol=BTCUSDT"),
             ("GET", "/api/v1/research/workbench"), ("GET", "/api/v1/research/events"),
             ("POST", "/api/v1/research/alerts"), ("POST", "/api/v1/research/alerts/evaluate"),
             ("GET", "/api/v1/research/signals"), ("GET", "/api/v1/research/screeners"),

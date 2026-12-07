@@ -10,6 +10,7 @@ import { BUILTIN_STUDIES } from './builtinStudies.mjs'
 const vocabulary:Record<string,string>={
   'Volume source':'成交量来源','Maximum trades':'最多成交笔数','candles':'K 线估算','trades':'真实主动成交','Candles (estimated)':'K 线估算','Trades (aggressor)':'真实主动成交',
   ...Object.fromEntries(BUILTIN_STUDIES.map(study => [study.en, study.zh])),
+  'VMA Length':'VMA 周期','Show Trend Direction':'显示趋势方向','Color bars based on Trend':'按趋势为 K 线着色',
   'Pivot type':'枢轴算法','Anchor timeframe':'锚定周期','Developing':'动态计算','Traditional':'传统','Woodie':'伍迪','Classic':'经典','DM':'德马克','Camarilla':'卡玛利拉',
   'ALMA offset':'ALMA 偏移系数','Sigma':'宽度系数','Fast length':'快速周期','Slow length':'慢速周期',
   'Short length':'短周期','Long length':'长周期','Signal length':'信号周期','Maximum':'上限',

@@ -1,7 +1,7 @@
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'path'
-import { readFileSync } from 'node:fs'
+import { cpSync, existsSync, readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import './scripts/patch-vela.mjs'
 import './scripts/patch-pinets.mjs'
@@ -37,10 +37,28 @@ function searchOptions(mode) {
   }
 }
 
+function publicAssetsWithoutLocalReports() {
+  let config
+  return {
+    name: 'public-assets-without-local-reports',
+    apply: 'build',
+    configResolved(resolved) { config = resolved },
+    writeBundle() {
+      const source = path.resolve(config.root, 'public')
+      if (existsSync(source)) cpSync(source, config.build.outDir, {
+        recursive: true,
+        filter: file => !/^btc-ema20-.*\.html$/i.test(path.basename(file)),
+      })
+    },
+  }
+}
+
 // https://vite.dev/config/
-export default defineConfig(({ mode }) => ({
+export default defineConfig(({ mode }) => {
+  const search = searchOptions(mode)
+  return {
   define: { __INTLIFY_JIT_COMPILATION__: true },
-  plugins: [vue(), chartWorkspaceNotices(), searchPages(searchOptions(mode))],
+  plugins: [vue(), chartWorkspaceNotices(), searchPages(search), ...(search.publicSite ? [publicAssetsWithoutLocalReports()] : [])],
   // Re-optimize the chart runtime when a local Vela correction changes.
   optimizeDeps: {
     include: ['@luxalgo/vela-pinets'],
@@ -67,6 +85,7 @@ export default defineConfig(({ mode }) => ({
     }
   },
   build: {
+    copyPublicDir: !search.publicSite,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -109,4 +128,5 @@ export default defineConfig(({ mode }) => ({
       },
     },
   }
-}))
+  }
+})

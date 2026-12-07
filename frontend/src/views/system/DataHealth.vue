@@ -29,6 +29,7 @@
 import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { useI18n } from 'vue-i18n'
 import { backendText } from '@/i18n/backendText'
 import AppLoadingState from '@/components/AppLoadingState.vue'
@@ -54,6 +55,7 @@ const repairGaps = computed(() => [
   ...(lastRepair.value?.coverage?.missingSessions ?? []).map(day => t('dataHealth.missingSession', { date: day })),
 ])
 const symbol = ref('BTC/USDT'), timeframe = ref('1h'), days = ref(365), pendingAction = ref('')
+rememberPreferences('data-health', { symbol, timeframe, days }, { timeframe: value => ['1h', '4h', '1d'].includes(value), days: value => Number.isInteger(value) && value > 0 && value <= 3650 })
 const historyPanel = ref<HTMLElement | null>(null), symbolField = ref<HTMLInputElement | null>(null)
 const affectedSources = computed(() => (health.value?.sources || []).filter(source => source.status !== 'ready'))
 const readySources = computed(() => (health.value?.sources || []).filter(source => source.status === 'ready'))

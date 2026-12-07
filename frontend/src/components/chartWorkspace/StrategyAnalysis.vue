@@ -9,10 +9,12 @@
 </template>
 <script setup lang="ts">
 import {computed,ref} from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import {cw,formatNumber} from '@/modules/chartWorkspace/locale'
 import type {StrategyAnalysis,TradeStatistics} from '@/modules/chartWorkspace/strategyAnalysis.mjs'
 const props=defineProps<{analysis:StrategyAnalysis}>()
 const view=ref('statistics'),sides=['all','long','short'] as const
+rememberPreferences('strategy-analysis', { view }, { view: value => ['statistics', 'monthlyReturns', 'tradeDistribution', 'entryTiming'].includes(value) })
 const statistics:{key:keyof TradeStatistics;label:string;unit?:string}[]=[
   {key:'net_profit',label:'closedTradeProfit'},{key:'gross_profit',label:'grossProfit'},{key:'gross_loss',label:'grossLoss'},{key:'commission',label:'commission'},
   {key:'trades',label:'closedTrades'},{key:'wins',label:'winningTrades'},{key:'losses',label:'losingTrades'},{key:'even',label:'evenTrades'},
@@ -27,5 +29,5 @@ function value(n:unknown,unit?:string){if(typeof n!=='number'||!Number.isFinite(
 function tone(n:unknown,key:string){return key==='net_profit'&&typeof n==='number'?(n>0?'positive':n<0?'negative':''):''}
 </script>
 <style scoped>
-.strategy-analysis{padding:0 12px 12px}nav{display:flex;gap:16px;align-items:center;border-bottom:1px solid var(--cw-border);padding:8px 0}nav span{margin-left:auto;color:var(--cw-muted)}.active{color:var(--cw-accent)!important}.analysis-scroll{overflow:auto;max-height:360px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:7px 12px;border-bottom:1px solid var(--cw-border);white-space:nowrap;text-align:right}th:first-child{text-align:left;font-weight:400}thead th{color:var(--cw-muted);font-weight:400;position:sticky;top:0;background:var(--cw-panel)}.positive{color:#22ab94}.negative{color:#f23645}.profit-distribution{padding:12px 0}.distribution-row{display:grid;grid-template-columns:minmax(130px,220px) 1fr 36px;gap:12px;align-items:center;margin:7px 0}.distribution-row>span{text-align:right;font-variant-numeric:tabular-nums}.distribution-row i{display:block;min-width:0;height:12px;background:#22ab94}.distribution-row i.negative{background:#f23645}.distribution-row strong{font-weight:400}.timing{display:flex;align-items:flex-start;gap:24px}.timing table{flex:1}@media(max-width:700px){.timing{display:block}nav{flex-wrap:wrap}nav span{margin-left:0}.distribution-row{grid-template-columns:130px 1fr 30px}}
+.strategy-analysis{padding:0 12px 12px}nav{display:flex;gap:16px;align-items:center;border-bottom:1px solid var(--cw-border);padding:8px 0}nav span{margin-left:auto;color:var(--cw-muted)}.active{color:var(--cw-accent)!important}.analysis-scroll{overflow:auto;max-height:360px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:7px 12px;border-bottom:1px solid var(--cw-border);white-space:nowrap;text-align: left}th:first-child{text-align:left;font-weight:400}thead th{color:var(--cw-muted);font-weight:400;position:sticky;top:0;background:var(--cw-panel)}.positive{color:#22ab94}.negative{color:#f23645}.profit-distribution{padding:12px 0}.distribution-row{display:grid;grid-template-columns:minmax(130px,220px) 1fr 36px;gap:12px;align-items:center;margin:7px 0}.distribution-row>span{text-align: left;font-variant-numeric:tabular-nums}.distribution-row i{display:block;min-width:0;height:12px;background:#22ab94}.distribution-row i.negative{background:#f23645}.distribution-row strong{font-weight:400}.timing{display:flex;align-items:flex-start;gap:24px}.timing table{flex:1}@media(max-width:700px){.timing{display:block}nav{flex-wrap:wrap}nav span{margin-left:0}.distribution-row{grid-template-columns:130px 1fr 30px}}
 </style>

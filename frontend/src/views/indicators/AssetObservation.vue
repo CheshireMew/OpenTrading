@@ -30,8 +30,8 @@
           <p v-if="stats.drawdownLow">{{ t('observation.drawdownLowAt', { price: number(stats.drawdownLow.price), date: date(stats.drawdownLow.timestamp) }) }}</p>
         </div>
         <div class="observation-main-metric">
-          <span>{{ t('observation.fromPeak') }}</span>
-          <strong :class="changeClass(stats.drawdown)">{{ percent(stats.drawdown) }}</strong>
+          <span>{{ t('observation.cycleMaxDrawdown') }}</span>
+          <strong :class="changeClass(stats.cycleMaxDrawdown)">{{ percent(stats.cycleMaxDrawdown) }}</strong>
           <p>{{ t('observation.peakAt', { price: number(stats.peakPrice), date: date(stats.peak.timestamp) }) }}</p>
         </div>
         <div class="observation-main-metric">
@@ -51,7 +51,7 @@
             <div class="observation-range" :aria-label="t('observation.chartRange')"><button v-for="item in ranges" :key="item" :aria-pressed="range === item" @click="range = item">{{ t(`observation.ranges.${item}`) }}</button></div>
           </div>
         </div>
-        <AssetObservationChart :key="symbol" :bars="data.bars" :drawdowns="stats.drawdowns" :peak="stats.peakPrice" :range="range" />
+        <AssetObservationChart :key="symbol" :preference-key="'observation:' + symbol" :bars="data.bars" :drawdowns="stats.drawdowns" :peak="stats.peakPrice" :range="range" />
         <dl class="observation-facts"><div><dt :title="t('observation.chartNote')">{{ t('observation.maxDrawdown') }}</dt><dd class="observation-negative">{{ percent(stats.maxDrawdown) }}</dd></div></dl>
       </section>
 
@@ -86,8 +86,8 @@
       @pointerdown="resizeRight" />
     <WorkspaceWatchlist :controller="listsController" :symbols="symbols" :active-symbol-id="activeSymbolId"
       :visible="watchlistVisible" :compact="compactWorkspace" :width="rightWidth"
-      @select="selectFromWatchlist" @add="openSearch('addWatch')" @close="watchlistDrawerOpen = false" />
-    <WorkspaceSymbolPicker v-model="searchOpen" :symbols="symbols" :title="searchTitle" @select="pickSymbol" />
+      @select="selectFromWatchlist" @add="openSearch('addWatch')" @close="watchlistDrawerOpen = false" @discovered="registerSymbols" />
+    <WorkspaceSymbolPicker v-model="searchOpen" :symbols="symbols" :title="searchTitle" @select="pickSymbol" @discovered="registerSymbols" />
     <WorkspaceNamePrompt ref="namePrompt" />
   </section>
 </template>
@@ -102,6 +102,7 @@ import WorkspaceSymbolPicker from '@/components/chartWorkspace/WorkspaceSymbolPi
 import WorkspaceWatchlist from '@/components/chartWorkspace/WorkspaceWatchlist.vue'
 import AssetObservationChart from '@/components/market/AssetObservationChart.vue'
 import { useRequestError } from '@/composables/useRequestError'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { useWorkspacePanels } from '@/modules/chartWorkspace/workspacePanels'
 import { createSharedWorkspaceWatchlists } from '@/modules/chartWorkspace/workspaceWatchlists'
 import { cw, workspaceMarketLabel } from '@/modules/chartWorkspace/locale'
@@ -109,7 +110,7 @@ import { useAssetObservation } from '@/modules/market/useAssetObservation'
 import { percentageChange, type ObservationRange } from '@/modules/market/assetObservation'
 
 const { t, locale } = useI18n()
-const { symbols, activeSymbolId, basis, data, stats, instrument, isIndex, stale, loading, error, selectSymbol, load, refreshSymbols } = useAssetObservation()
+const { symbols, activeSymbolId, basis, data, stats, instrument, isIndex, stale, loading, error, selectSymbol, load, refreshSymbols, registerSymbols } = useAssetObservation()
 const searchOpen = ref(false)
 const searchTitle = ref<'switchSymbol' | 'addWatch'>('switchSymbol')
 const namePrompt = ref<InstanceType<typeof WorkspaceNamePrompt>>()
@@ -138,6 +139,9 @@ function toggleWatch() {
 }
 const ranges: ObservationRange[] = ['3m', '1y', '3y', 'all']
 const range = ref<ObservationRange>('all')
+rememberPreferences('asset-observation', { range, rightOpen, rightWidth, watchlistId: listsController.watchlistId }, {
+  range: value => ranges.includes(value), rightWidth: value => value >= 320 && value <= 520, watchlistId: value => !!value,
+})
 const number = (value: number) => value.toLocaleString(locale.value, { maximumFractionDigits: value > 0 && value < 1 ? 6 : 2 })
 const percent = (value: number | null) => value === null ? '—' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
 const date = (value: number) => new Date(value).toISOString().slice(0, 10)

@@ -45,7 +45,7 @@
                 class="h-12 min-w-0 flex-1 bg-transparent px-3 text-base text-stone-950 outline-none dark:text-white"
                 :placeholder="placeholderText"
                 :aria-label="placeholderText"
-                @keydown.enter.prevent="selectFirst"
+                @keydown.enter="selectFirst"
               />
               <button
                 v-if="query"
@@ -120,6 +120,7 @@ import { MagnifyingGlassIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { useModalDialog } from '@/composables/useModalDialog'
 import { toBaseSymbol, useSymbolCatalog } from '@/modules/market'
 import type { MarketSymbolSearchItem } from '@/modules/market/contracts'
+import { symbolSearchCodes, symbolSearchRank } from '@/utils/symbolSearch'
 
 const props = withDefaults(defineProps<{
   modelValue: string | string[]
@@ -180,20 +181,19 @@ const displayText = computed(() => {
   return String(props.modelValue || '')
 })
 
-const candidates = computed(() => symbols.value
-  .map((item, index) => ({ item, index, allowed: props.allowedClasses.includes(item.asset_class) }))
-  .sort((left, right) => Number(right.allowed) - Number(left.allowed) || left.index - right.index)
-  .map(({ item }) => item))
-
 const filteredSymbols = computed(() => {
-  const needle = query.value.toUpperCase()
-  return candidates.value
+  const searching = Boolean(query.value.trim())
+  return symbols.value
     .filter((item) => activeClass.value === 'all' || item.asset_class === activeClass.value)
-    .filter((item) => {
-      if (!needle) return true
-      return `${item.symbol} ${item.name} ${item.market} ${item.exchange || ''} ${(item.aliases || []).join(' ')}`.toUpperCase().includes(needle)
-    })
+    .map((item, index) => ({ item, index, allowed: props.allowedClasses.includes(item.asset_class), rank: symbolSearchRank(query.value, {
+      codes: symbolSearchCodes(item.symbol, item.name), names: [item.name], aliases: item.aliases,
+      context: [item.market, item.exchange || '', classLabel(item.asset_class)],
+    }) }))
+    .filter((entry): entry is typeof entry & { rank: number } => entry.rank !== undefined)
+    .sort((left, right) => Number(right.allowed) - Number(left.allowed) || left.rank - right.rank
+      || (searching ? left.item.symbol.localeCompare(right.item.symbol) : left.index - right.index))
     .slice(0, 80)
+    .map(({ item }) => item)
 })
 
 const outputValue = (item: MarketSymbolSearchItem) => props.outputMode === 'base' ? toBaseSymbol(item.symbol) : item.symbol
@@ -237,7 +237,9 @@ const choose = (item: MarketSymbolSearchItem) => {
   emit('select', item)
 }
 
-const selectFirst = () => {
+const selectFirst = (event: KeyboardEvent) => {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
   const first = filteredSymbols.value.find((item) => !isDisabled(item))
   if (first) choose(first)
 }

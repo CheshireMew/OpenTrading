@@ -79,7 +79,7 @@
             <thead><tr>
               <th scope="col">{{ t('equities.security') }}</th>
               <template v-if="layout === 'matrix'"><th v-for="p in platforms" :key="p" scope="col" :class="{ 'is-filtered': platform === p }">{{ platformName(p) }}</th></template>
-              <template v-else><th scope="col">{{ t('equities.assetType') }}</th><th scope="col">{{ t('equities.supportedPlatforms') }}</th><th scope="col">{{ t('equities.tradingType') }}</th><th scope="col" class="eq-align-end">{{ t('equities.products') }}</th></template>
+              <template v-else><th scope="col">{{ t('equities.assetType') }}</th><th scope="col">{{ t('equities.supportedPlatforms') }}</th><th scope="col">{{ t('equities.tradingType') }}</th><th scope="col">{{ t('equities.products') }}</th></template>
             </tr></thead>
             <tbody>
               <template v-for="item in paged" :key="item.ticker">
@@ -105,7 +105,7 @@
                     <td :data-label="t('equities.assetType')">{{ assetName(item.asset_type) }}</td>
                     <td :data-label="t('equities.supportedPlatforms')"><span class="eq-platform-names">{{ item.platforms.map(platformName).join(' / ') }}</span></td>
                     <td :data-label="t('equities.tradingType')">{{ item.trading_types.map(kind => t(`equities.${kind}`)).join(' / ') }}</td>
-                    <td class="eq-align-end" :data-label="t('equities.products')"><button type="button" class="eq-text-button" :aria-label="t('equities.expand', { ticker: item.ticker })" :aria-expanded="selectedTicker === item.ticker && detailOpen" @click="toggleStock(item)">{{ item.offerings.length }}</button></td>
+                    <td :data-label="t('equities.products')"><button type="button" class="eq-text-button" :aria-label="t('equities.expand', { ticker: item.ticker })" :aria-expanded="selectedTicker === item.ticker && detailOpen" @click="toggleStock(item)">{{ item.offerings.length }}</button></td>
                   </template>
                 </tr>
                 <tr v-if="selectedTicker === item.ticker && detailOpen" :id="`eq-products-${item.ticker}`" class="eq-expanded-row"><td :colspan="layout === 'matrix' ? 4 : 5">
@@ -146,6 +146,7 @@ import { useI18n } from 'vue-i18n'
 import { AdjustmentsHorizontalIcon, ArrowPathIcon, ArrowUpRightIcon, MinusIcon, PlusIcon, ChevronLeftIcon, ChevronRightIcon, CircleStackIcon, MagnifyingGlassIcon, TableCellsIcon, ViewColumnsIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { apiErrorMessage } from '@/api/request'
 import { useDateTime } from '@/composables/useDateTime'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import AppEmptyState from '@/components/AppEmptyState.vue'
 import AppLoadingState from '@/components/AppLoadingState.vue'
 import EquityCompanyLogo from '@/components/market/EquityCompanyLogo.vue'
@@ -185,6 +186,12 @@ const page = ref(1)
 const pageSize = ref(50)
 const selectedTicker = ref('AAPL')
 const detailOpen = ref(true)
+rememberPreferences('equity-market', { search, platform, tradingType, assetType, sharedOnly, sort, pageSize, selectedTicker, detailOpen, filtersOpen }, {
+  platform: value => ['all', 'binance', 'okx', 'bitget'].includes(value),
+  tradingType: value => ['all', 'spot', 'perpetual', 'both'].includes(value),
+  assetType: value => ['all', 'stock', 'etf'].includes(value),
+  sort: value => ['coverage', 'ticker', 'name'].includes(value), pageSize: value => [25, 50, 100].includes(value),
+})
 const platforms = ['binance', 'okx', 'bitget'] as const
 let active = true
 

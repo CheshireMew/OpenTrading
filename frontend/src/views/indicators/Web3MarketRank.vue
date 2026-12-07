@@ -202,6 +202,7 @@ const { formatDateTime } = useDateTime()
 
 import AppLayoutSwitch from "@/components/AppLayoutSwitch.vue"
 import { usePageLayout } from "@/composables/usePageLayout"
+import { rememberPreferences } from '@/composables/rememberPreferences'
 defineOptions({ name: 'Web3MarketRank' })
 
 import { useWeb3MarketRankPage } from '@/modules/market'
@@ -261,6 +262,7 @@ const refreshing = computed(() => activeView.value === 'addresses' ? loading.val
 const refreshCurrent = () => activeView.value === 'addresses' ? fetchData() : fetchWeb3HeatRank()
 const pageLayout = usePageLayout('web3', ['table', 'split'] as const, 'table')
 const query = ref('')
+rememberPreferences('web3-market-view', { activeView, query }, { activeView: value => ['heat', 'addresses'].includes(value) })
 const layoutOptions = computed(() => ['table', 'split'].map(value => ({ value, label: t(`workspaceViews.${value}`) })))
 const web3HeatRank = computed(() => allHeatRank.value.filter(item => `${item.symbol} ${item.contract_address}`.toLowerCase().includes(query.value.toLowerCase())))
 

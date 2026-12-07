@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 
 import type {
   BinanceWeb3HeatRankBoardsResponse,
@@ -15,6 +16,7 @@ import {
   type Web3HeatRankSortField,
   type Web3HeatRankSortState,
   type Web3TokenDialogState,
+  WEB3_KLINE_INTERVALS,
 } from './web3MarketShared'
 
 const WEB3_HEAT_RANK_SIZE = 30
@@ -37,6 +39,10 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
   const web3Dynamic = ref<BinanceWeb3TokenDynamicResponse | null>(null)
   const web3Audit = ref<BinanceWeb3TokenAuditResponse | null>(null)
   const web3KlineInterval = ref('15min')
+  rememberPreferences('web3-market-rank', { web3Sort, web3KlineInterval }, {
+    web3Sort: value => ['heat_score', 'percent_change_24h', 'market_cap', 'liquidity'].includes(value.field) && ['asc', 'desc'].includes(value.direction),
+    web3KlineInterval: value => WEB3_KLINE_INTERVALS.includes(value),
+  })
   let heatRankFetchState: { key: string; task: Promise<void> } | null = null
   let detailRequestId = 0
   let disposed = false

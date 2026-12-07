@@ -10,7 +10,7 @@ function load(name, modules = {}) {
   const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name, import.meta.url), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => id === './intervals.mjs' ? intervals : id === './tickData.mjs' ? tickData : id === './marketStream' ? load('marketStream.ts', { './api': { BASE: '/api/v1/chart-workspace' } }) : ['./marketSeriesCache', './marketObservation', './quoteFreshness', './tickSeries'].includes(id) ? load(id.slice(2)+'.ts') : modules[id], exports)
+  new Function('require', 'exports', code)(id => id === '../../utils/symbolSearch' ? load('../../utils/symbolSearch.ts') : id === './intervals.mjs' ? intervals : id === './tickData.mjs' ? tickData : id === './marketStream' ? load('marketStream.ts', { './api': { BASE: '/api/v1/chart-workspace' } }) : ['./marketSeriesCache', './marketObservation', './quoteFreshness', './tickSeries'].includes(id) ? load(id.slice(2)+'.ts') : modules[id], exports)
   return exports
 }
 

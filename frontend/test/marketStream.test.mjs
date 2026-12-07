@@ -11,7 +11,7 @@ function load(name, modules = {}) {
   if (name === 'marketObservation' && sharedModules.has(name)) return sharedModules.get(name)
   const code = ts.transpileModule(readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => id==='./intervals.mjs'?intervals:id==='./tickData.mjs'?tickData:['./tickSeries','./paperMargin','./marketSeriesCache', './marketObservation', './quoteFreshness', './paperCapital', './executionCosts', './fundingHistory'].includes(id) ? load(id.slice(2), modules) : modules[id], exports)
+  new Function('require', 'exports', code)(id => id==='@/composables/rememberPreferences'?{rememberPreferences:()=>()=>{}}:id==='./intervals.mjs'?intervals:id==='./tickData.mjs'?tickData:['./tickSeries','./paperMargin','./marketSeriesCache', './marketObservation', './quoteFreshness', './paperCapital', './executionCosts', './fundingHistory'].includes(id) ? load(id.slice(2), modules) : modules[id], exports)
   if (name === 'marketObservation') sharedModules.set(name, exports)
   return exports
 }

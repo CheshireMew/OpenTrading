@@ -13,7 +13,7 @@
           <article v-for="indicator in indicatorCards" :key="indicator.label" class="app-panel p-5"><p class="text-xs app-muted">{{ indicator.label }}</p><p class="mt-2 text-xl font-semibold">{{ indicator.value }}</p></article>
           <article class="app-panel p-5"><p class="text-xs app-muted">{{ t('assetResearch.trackedIn') }}</p><p class="mt-2 text-xl font-semibold">{{ asset.watchItems?.length || 0 }}</p></article>
         </section>
-        <section class="app-panel p-5"><div class="flex items-center justify-between"><h2 class="app-section-title">{{ t('assetResearch.priceHistory') }}</h2><span class="app-chip">{{ timeframe }}</span></div><SignalLabChart v-if="asset.history?.length" class="mt-5" :label="`${asset.symbol} · ${t('assetResearch.priceHistory')}`" :dates="historyDates" :series="historySeries" time-of-day /><p v-else class="py-12 text-center app-muted">{{ t('assetResearch.noHistory') }}</p></section>
+        <section class="app-panel p-5"><div class="flex items-center justify-between"><h2 class="app-section-title">{{ t('assetResearch.priceHistory') }}</h2><span class="app-chip">{{ timeframe }}</span></div><SignalLabChart v-if="asset.history?.length" class="mt-5" :preference-key="'asset-history:' + asset.symbol + ':' + timeframe" :label="`${asset.symbol} · ${t('assetResearch.priceHistory')}`" :dates="historyDates" :series="historySeries" time-of-day /><p v-else class="py-12 text-center app-muted">{{ t('assetResearch.noHistory') }}</p></section>
         <div v-if="asset.assetClass === 'web3'" class="grid gap-5 xl:grid-cols-3">
           <section class="app-panel p-5"><h2 class="app-section-title">{{ t('assetResearch.web3Identity') }}</h2><dl class="mt-4 space-y-3 text-sm"><div><dt class="app-muted">{{ t('assetResearch.chain') }}</dt><dd class="break-all font-semibold">{{ web3Context.chainId || '--' }}</dd></div><div><dt class="app-muted">{{ t('assetResearch.platform') }}</dt><dd class="font-semibold">{{ web3Context.platform || '--' }}</dd></div><div><dt class="app-muted">{{ t('assetResearch.contract') }}</dt><dd class="break-all font-mono text-xs">{{ web3Context.contractAddress || '--' }}</dd></div></dl></section>
           <section class="app-panel p-5"><h2 class="app-section-title">{{ t('assetResearch.web3Rank') }}</h2><dl class="mt-4 grid grid-cols-2 gap-3 text-sm"><div><dt class="app-muted">{{ t('assetResearch.rank') }}</dt><dd class="text-xl font-semibold">{{ web3Rank.rank ?? '--' }}</dd></div><div><dt class="app-muted">{{ t('assetResearch.heat') }}</dt><dd class="text-xl font-semibold">{{ number(web3Rank.heat_score) }}</dd></div><div><dt class="app-muted">{{ t('assetResearch.change24h') }}</dt><dd>{{ percent(web3Rank.metrics?.percent_change_24h) }}</dd></div><div><dt class="app-muted">{{ t('assetResearch.liquidity') }}</dt><dd>{{ number(web3Rank.metrics?.liquidity) }}</dd></div><div><dt class="app-muted">{{ t('assetResearch.smartMoneyRisk') }}</dt><dd>{{ web3Rank.metrics?.smart_money_risk_level ?? '--' }}</dd></div></dl></section>
@@ -36,6 +36,7 @@
 <script setup lang="ts">
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onActivated, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'; import { useDateTime } from '@/composables/useDateTime'
 import { useRequestError } from '@/composables/useRequestError'
@@ -44,6 +45,7 @@ import type { AssetResearchResponse, ResearchWatchItemResponse } from '@/modules
 import AddToResearchButton from '@/components/research/AddToResearchButton.vue'
 import SignalLabChart from '@/components/market/SignalLabChart.vue'
 const route = useRoute(); const { t, locale } = useI18n(); const asset = ref<AssetResearchResponse | null>(null); const loading = ref(false); const { error, setError, clearError } = useRequestError(t); const timeframe = ref('1h'); const timeframes = ['15m','1h','4h','1d']
+rememberPreferences('asset-research', { timeframe }, { timeframe: value => timeframes.includes(value) })
 const routeSymbol = computed(() => String(route.params.symbol || '').replace(/~/g, '/'))
 let loadVersion = 0
 let loadedKey = '', pendingKey = ''

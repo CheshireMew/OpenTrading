@@ -22,7 +22,7 @@
           </div>
           <AppFeedback :message="error" :action-label="t('common.retry')" @action="reload" />
           <div class="liquidity-detail-chart">
-            <IndicatorChart v-if="chartIndicator && chartIndicator.history.length >= 2" :key="`${indicator.indicator_id}:${historyDays}`" :indicator="chartIndicator" height="liquidity-detail-plot" />
+            <IndicatorChart v-if="chartIndicator && chartIndicator.history.length >= 2" :key="`${indicator.indicator_id}:${historyDays}`" :preference-key="`liquidity-indicator:${indicator.indicator_id}:${historyDays}`" :indicator="chartIndicator" height="liquidity-detail-plot" />
             <AppLoadingState v-else-if="loading" :label="t('signalLab.historyLoading')" :rows="4" />
             <p v-else-if="!error" class="liquidity-detail-empty app-muted">{{ t('marketSignals.collectingHistory', { count: history?.history.length ?? 0 }) }}</p>
           </div>
@@ -40,6 +40,7 @@ import { XMarkIcon } from '@heroicons/vue/24/outline'
 import IndicatorChart from '@/components/IndicatorChart.vue'
 import AppLoadingState from '@/components/AppLoadingState.vue'
 import { useModalDialog } from '@/composables/useModalDialog'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { useDateTime } from '@/composables/useDateTime'
 import { backendText } from '@/i18n/backendText'
 import type { SignalLabIndicator, SignalLabPressureComponent } from '@/modules/market/contracts'
@@ -57,6 +58,7 @@ const { formatDate } = useDateTime()
 const periods = [180, 365, 1095, 1825]
 const days = ref(props.initialDays)
 const historyDays = ref(props.initialDays)
+rememberPreferences('liquidity-indicator:' + props.indicator.indicator_id, { days }, { days: value => periods.includes(value) })
 const closeButton = ref<HTMLButtonElement>()
 const { dialogRef } = useModalDialog(computed(() => true), () => emit('close'), closeButton)
 const { data: history, loading, error, load } = useSignalResource<SignalLabIndicator>()

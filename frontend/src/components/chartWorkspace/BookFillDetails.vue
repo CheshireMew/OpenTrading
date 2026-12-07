@@ -11,5 +11,5 @@ import {formatQuantity} from '@/modules/chartWorkspace/replayQuantity'
 defineProps<{book?:BookFillEvidence}>()
 </script>
 <style scoped>
-.paper-book-fill{margin-top:6px;font-size:11px}.paper-book-fill summary{cursor:pointer;color:var(--cw-muted)}.paper-book-fill table{width:100%;margin-top:6px;font-variant-numeric:tabular-nums}.paper-book-fill th,.paper-book-fill td{padding:3px 6px;text-align:right}.paper-book-fill th:first-child,.paper-book-fill td:first-child{text-align:left}
+.paper-book-fill{margin-top:6px;font-size:11px}.paper-book-fill summary{cursor:pointer;color:var(--cw-muted)}.paper-book-fill table{width:100%;margin-top:6px;font-variant-numeric:tabular-nums}.paper-book-fill th,.paper-book-fill td{padding:3px 6px;text-align: left}.paper-book-fill th:first-child,.paper-book-fill td:first-child{text-align:left}
 </style>

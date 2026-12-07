@@ -17,7 +17,7 @@ import { observationRangeStart, type ObservationRange } from '@/modules/market/a
 import type { OhlcvPointResponse } from '@/modules/market/contracts'
 
 echarts.use([LineChart, DataZoomComponent, GridComponent, TooltipComponent, MarkLineComponent, CanvasRenderer])
-const props = defineProps<{ bars: OhlcvPointResponse[]; drawdowns: { timestamp: number; value: number }[]; peak: number; range: ObservationRange }>()
+const props = defineProps<{ bars: OhlcvPointResponse[]; drawdowns: { timestamp: number; value: number }[]; peak: number; range: ObservationRange; preferenceKey?: string }>()
 const { t, locale } = useI18n()
 const { theme } = useTheme()
 const chartHeight = ref<number>()
@@ -44,7 +44,7 @@ const { chartContainer, renderChart, navigation } = useEcharts(() => {
       { name: t('observation.drawdownChart'), type: 'line', xAxisIndex: 1, yAxisIndex: 1, data: drawdowns.map(row => Number(row.value.toFixed(4))), showSymbol: false, sampling: 'lttb', lineStyle: { width: 1.5, color: colors.negative }, itemStyle: { color: colors.negative }, areaStyle: { color: colors.negative, opacity: .12 }, tooltip: { valueFormatter: (value: number) => `${Number(value).toFixed(2)}%` } },
     ],
   }
-}, { dataKey: () => props.range })
+}, { dataKey: () => props.range, preferenceKey: () => props.preferenceKey ? `${props.preferenceKey}:${props.range}` : undefined })
 let sizeObserver: ResizeObserver | undefined
 let resizeFrame = 0
 onMounted(() => {

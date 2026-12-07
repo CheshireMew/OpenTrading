@@ -126,11 +126,20 @@ test('browser backup preserves copied descendants and survives a new page', opti
     const item = await api.createItem({ watchlistId: list.id, symbol: 'BTC/USDT' });
     const note = await api.createNote({ watchItemId: item.id, symbol: item.symbol, title: 'Linked note', content: 'Keep' });
     const alert = await api.createAlert({ watchItemId: item.id, symbol: item.symbol, name: 'Linked alert', metric: 'price', operator: 'gte', threshold: 100, configuration: {} });
+    const preferences={
+      'opentrading:preferences:replay':JSON.stringify({speed:60,synchronized:false}),
+      'opentrading_page_snapshot:tools:compare':JSON.stringify({version:2,savedAt:Date.now(),data:{config:{symbolA:'ETH',symbolB:'BTC',days:7,timeframe:'1d'}}}),
+      'opentrading:equity-catalog-layout':'matrix','opentrading:sidebar-collapsed':'true',
+      'opentrading:pattern-search-defaults':JSON.stringify({bars:120,horizon:60}),
+    };
+    for(const [key,value] of Object.entries(preferences))localStorage.setItem(key,value);
     const exported = await backup.exportBrowserData();
+    for(const key of Object.keys(preferences))localStorage.setItem(key,'changed-after-export');
     await api.updateWatchlist(list.id, { name: 'Current edited list', expectedVersion: list.version });
     await backup.importBrowserData(JSON.stringify(exported));
-    return { list: list.id, item: item.id, note: note.id, alert: alert.id };
+    return { list: list.id, item: item.id, note: note.id, alert: alert.id, preferences, exportedPreferences:exported.preferences };
   `)
+  for(const [key,value] of Object.entries(identities.preferences))assert.equal(identities.exportedPreferences[key],value,key)
   await page.close()
   page = await instance.page(context)
   const result = await page.evaluate(`
@@ -138,6 +147,7 @@ test('browser backup preserves copied descendants and survives a new page', opti
     const state = await createBrowserResearchApi({}).getWorkbench();
     const imported = state.watchlists.find(row => row.name === 'Backup list');
     const child = state.items.find(row => row.watchlistId === imported?.id);
+    for(const [key,value] of Object.entries(input.preferences))if(localStorage.getItem(key)!==value)throw Error('Preference did not restore: '+key);
     return { copied: imported?.id !== input.list, original: state.items.some(row => row.id === input.item && row.watchlistId === input.list),
       items: state.items.filter(row => row.watchlistId === imported?.id).length,
       notes: state.notes.filter(row => row.watchItemId === child?.id).length,

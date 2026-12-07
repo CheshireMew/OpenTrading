@@ -44,6 +44,7 @@ import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { DARK_PALETTE } from '@/theme/palette.mjs'
 import { computed,nextTick,onActivated,onBeforeUnmount,onDeactivated,onMounted,ref,watch } from 'vue'
+import { readPreferences, rememberPreferences, writePreferences } from '@/composables/rememberPreferences'
 import { apiErrorMessage } from '@/api/request'
 import { createChart,LineSeries, type IChartApi, type UTCTimestamp } from 'lightweight-charts'
 import { readPineMetadata } from '@/modules/chartWorkspace/pineEngine'
@@ -84,6 +85,13 @@ const busy=ref(false),exporting=ref(false),error=ref(''),runs=ref<PineRun[]>([])
 const requestError=ref(''),retrying=ref(false)
 const history=ref<InstanceType<typeof PineRunHistory>>()
 const records=ref<Record<string,any>[]>([]),offset=ref(0),total=ref(0),recordKind=ref('equity'),equityHost=ref<HTMLElement>()
+rememberPreferences('strategy-tester', { start, end, capital, quantity, qtyType, commission, slippage, accountCurrency, showInputs, recordKind }, {
+  qtyType: value => ['', 'fixed', 'cash', 'percent_of_equity'].includes(value),
+  accountCurrency: value => value === '' || value === 'NONE' || pineCurrencyCodes.includes(value),
+  recordKind: value => ['equity', 'drawdown', 'analysis', 'trades', 'open_trades', 'warnings'].includes(value),
+})
+let inputsScript = ''
+watch(inputs, value => { if (inputsScript) writePreferences('strategy-inputs:' + inputsScript, value) }, { deep: true, flush: 'sync' })
 const legacyAnalysis=ref<Analysis>()
 const analysis=computed<Analysis|undefined>(()=>{const value=selected.value?.summary?.analysis;return isStrategyAnalysis(value)?value:legacyAnalysis.value})
 let timer:ReturnType<typeof setTimeout>|undefined,chart:IChartApi|undefined
@@ -127,10 +135,25 @@ function recordValue(value:unknown){const key=enumKeys[String(value)];return key
 function configValue(value:unknown){return typeof value==='boolean'?cw(value?'yes':'no'):typeof value==='number'?number(value):recordValue(value)}
 watch(()=>[props.script,props.scripts] as const,async([script],_,cleanup)=>{
   metadataTask?.cancel();declaration.value='';declarationProps.value={};error.value=''
+  inputsScript=''
   inputs.value={};inputFields.value=[]
   if(!script)return
   let stale=false;cleanup(()=>{stale=true;metadataTask?.cancel()})
-  try{const libraries=capturePineLibraries(String(script.data.source),pineLibraryCatalog(props.scripts??[]));metadataTask=readPineMetadata(String(script.data.source),libraries);const meta=await metadataTask.result;if(stale)return;declaration.value=meta.kind;declarationProps.value=meta.props;inputFields.value=meta.inputs;for(const f of inputFields.value)inputs.value[f.title??f.varId]=f.defval}
+  try{
+    const libraries=capturePineLibraries(String(script.data.source),pineLibraryCatalog(props.scripts??[]))
+    metadataTask=readPineMetadata(String(script.data.source),libraries)
+    const meta=await metadataTask.result
+    if(stale)return
+    declaration.value=meta.kind;declarationProps.value=meta.props;inputFields.value=meta.inputs
+    const saved=readPreferences('strategy-inputs:' + script.id)
+    for(const field of inputFields.value){
+      const key=field.title??field.varId,value=saved[key]
+      const valid=typeof value===typeof field.defval && (!field.options || field.options.includes(value)) &&
+        (typeof value!=='number' || Number.isFinite(value) && (field.minval==null || value>=field.minval) && (field.maxval==null || value<=field.maxval))
+      inputs.value[key]=valid?value:field.defval
+    }
+    inputsScript=script.id
+  }
   catch(e){if(!stale&&!disposed)error.value=String(e)}
 },{immediate:true})
 async function run(){

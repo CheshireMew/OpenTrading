@@ -20,6 +20,7 @@ test('VIX has localized identity, a consistent icon, points and all nine periods
     const { symbolIconUrl } = await import('/src/modules/chartWorkspace/symbolIcons.ts');
     const { workspacePeriodOptions } = await import('/src/modules/chartWorkspace/cellTimeframes.ts');
     const { default: Watchlist } = await import('/src/components/chartWorkspace/WorkspaceWatchlist.vue');
+    const { default: SymbolDetails } = await import('/src/components/chartWorkspace/WorkspaceSymbolDetails.vue');
     const { default: Picker } = await import('/src/components/chartWorkspace/WorkspaceSymbolPicker.vue');
     const { localizeChart } = await import('/src/modules/chartWorkspace/localize.ts');
     await import('/src/style.css');
@@ -63,8 +64,11 @@ test('VIX has localized identity, a consistent icon, points and all nine periods
     const controller={settings:ref(watchlistSettings()),watchlists:ref([{id:'one',name:'我的自选'}]),watchlist:ref({id:'one',name:'我的自选'}),watchlistId:ref('one'),
       watchSymbols:ref([info.id]),pendingWatch:ref([]),quotes:ref({[info.id]:(await chartApi.quotes())[0]}),dragIndex:ref(-1),managing:ref(false)};
     const aside=document.createElement('div');document.body.append(aside);
-    const app=createApp({render:()=>h(Watchlist,{controller,symbols:[info],activeSymbolId:info.id,visible:true,compact:false,width:380,embedded:true})});app.use(i18n);app.mount(aside);
-    await nextTick(); const details=aside.textContent, watchIcon=aside.querySelector('img')?.getAttribute('src');
+    const app=createApp({render:()=>h('div',[h(Watchlist,{controller,symbols:[info],activeSymbolId:info.id,visible:true,compact:false,width:380,embedded:true}),
+      h(SymbolDetails,{symbol:info,quote:controller.quotes.value[info.id],active:true})])});app.use(i18n);app.mount(aside);
+    await nextTick(); aside.querySelector('.cw-symbol-details > summary').click();
+    await wait(()=>aside.querySelector('.cw-instrument-details')?.matches(':popover-open'));
+    const details=aside.querySelector('.cw-instrument-details').textContent, watchIcon=aside.querySelector('.watch-panel img')?.getAttribute('src');
     const pickerHost=document.createElement('div');document.body.append(pickerHost);
     const picker=createApp({render:()=>h(Picker,{modelValue:true,symbols:[info],title:'addWatch'})});picker.use(i18n);picker.mount(pickerHost);await nextTick();
     const found=[...document.querySelectorAll('.symbol-results strong')].some(node=>node.textContent==='恐慌指数');

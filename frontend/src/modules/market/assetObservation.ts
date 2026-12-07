@@ -57,6 +57,7 @@ export function analyzeObservation(bars: OhlcvPointResponse[], basis: PeakBasis 
   return {
     latest, peak, peakPrice: peak[basis],
     drawdownLow,
+    cycleMaxDrawdown: drawdownLow ? Math.min(0, percentageChange(drawdownLow.price, peak[basis])) : null,
     rebound: drawdownLow ? percentageChange(latest.close, drawdownLow.price) : null,
     drawdown: Math.min(0, percentageChange(latest.close, peak[basis])),
     recovery: Math.max(0, percentageChange(peak[basis], latest.close)),

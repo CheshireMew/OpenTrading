@@ -1,0 +1,241 @@
+//@version=6
+indicator("BTC EMA20 · 回踩后首次确认", overlay=true, max_labels_count=300)
+
+// 1小时EMA20背景不变；5分钟EMA20回踩后，仅首次确认产生新机会。
+// 多：最低价触及/穿过EMA20后，等待首根合格收盘回到线上；空对称。
+// 连续触线算同一轮回踩，确认后消耗机会；离开后重新触线才可重启。
+// 持仓中或背景不合格时也消耗已出现的确认，不在稍后追着补开。
+// 收盘确认信号，下一根开盘模拟成交；信号K极值外0.1ATR初始止损。
+// 持仓K收盘后按该K极值收紧保护，下一根生效；没有固定止盈。
+// 1小时只采纳12根完整5分钟K组成的已收盘小时，不读取未来小时数据。
+// EMA采用SMA预热，ATR采用14根真实波幅预热，与本地Python回测口径一致。
+// 当前图表加载区间决定预热与交易范围，不代表自动加载全量九年历史。
+
+bool requireCandleColor = input.bool(false, "确认K要求阳线做多／阴线做空")
+bool requireBody60 = input.bool(true, "确认K至少60%实体位于EMA20目标一侧")
+int emaLength = input.int(20, "5分钟 EMA 周期", minval=2)
+int hourLength = input.int(20, "1小时 EMA 周期", minval=2)
+int atrLength = input.int(14, "ATR 周期", minval=2)
+float atrBuffer = input.float(0.1, "止损和保护缓冲 ATR", minval=0.0, step=0.05)
+float notional = input.float(10.0, "每笔固定金额 USDT", minval=0.01)
+float feePercent = input.float(0.045, "单边手续费 %", minval=0.0, step=0.005)
+bool showEMA5 = input.bool(false, "额外显示5分钟 EMA（已有原生EMA时无需开启）")
+bool showHour = input.bool(false, "额外显示已确认1小时 EMA")
+bool showProtection = input.bool(false, "显示本根有效保护线")
+bool showEntryPrice = input.bool(false, "显示持仓入场价")
+bool showEarlyLoss = input.bool(false, "标出当根或下一根亏损退出")
+bool showBackground = input.bool(false, "背景标出1小时方向")
+
+if barstate.isfirst and timeframe.in_seconds() != 300
+    runtime.error("本指标对应5分钟原版，请切换到5分钟K线。")
+
+int confirmationForBar = 0
+float feeRate = feePercent / 100.0
+float trueRange = na(close[1]) ? na : math.max(high - low, math.max(math.abs(high - close[1]), math.abs(low - close[1])))
+
+// 均线、波幅和小时状态只在当前5分钟K线收盘时更新。
+var float ema5 = na
+var float emaSeedSum = 0.0
+var int emaSeedCount = 0
+var float signalATR = na
+var float atrSeedSum = 0.0
+var int atrSeedCount = 0
+
+var bool longPullbackPending = false
+var bool shortPullbackPending = false
+var bool previousLongZone = false
+var bool previousShortZone = false
+
+var int hourBucket = na
+var int hourFirst = na
+var int hourLast = na
+var int hourCount = 0
+var bool hourContiguous = false
+var float hourEMA = na
+var float hourPreviousEMA = na
+var float hourSeedSum = 0.0
+var int hourSeedCount = 0
+var int lastHourEnd = na
+var bool hourAdjacent = false
+
+// varip使同一根实时K线的模拟成交不会因后续报价重复执行。
+varip int side = 0
+varip int entryBar = na
+varip float entryPrice = na
+varip float initialStop = na
+varip float protection = na
+varip float frozenBuffer = na
+varip int pendingSide = 0
+varip float pendingStop = na
+varip float pendingBuffer = na
+varip float realizedGross = 0.0
+varip float totalFees = 0.0
+varip int closedTrades = 0
+varip int netWinners = 0
+
+varip bool openedLong = false
+varip bool openedShort = false
+varip bool closedLong = false
+varip bool closedShort = false
+varip bool earlyLoss = false
+varip float exitPrice = na
+varip float exitNet = na
+varip float entryForBar = na
+varip float activeProtection = na
+
+if barstate.isnew
+    openedLong := false
+    openedShort := false
+    closedLong := false
+    closedShort := false
+    earlyLoss := false
+    exitPrice := na
+    exitNet := na
+    entryForBar := side != 0 ? entryPrice : na
+    activeProtection := side != 0 ? protection : na
+    if pendingSide != 0 and side == 0
+        side := pendingSide
+        entryBar := bar_index
+        entryPrice := open
+        initialStop := pendingStop
+        protection := pendingStop
+        frozenBuffer := pendingBuffer
+        totalFees += notional * feeRate
+        entryForBar := entryPrice
+        activeProtection := protection
+        openedLong := side == 1
+        openedShort := side == -1
+    pendingSide := 0
+
+// 始终先检查当前已生效的止损，再处理收盘后的新保护位。
+// 每笔都从本根开盘持仓，因此本根累计高低点均发生在模拟入场以后。
+if side != 0
+    bool gapStop = side * (open - protection) <= 0
+    bool touched = side == 1 ? low <= protection : high >= protection
+    if gapStop or touched
+        exitPrice := gapStop ? open : protection
+        float gross = side * notional * (exitPrice / entryPrice - 1.0)
+        float exitFee = notional * (exitPrice / entryPrice) * feeRate
+        exitNet := gross - notional * feeRate - exitFee
+        realizedGross += gross
+        totalFees += exitFee
+        closedTrades += 1
+        if exitNet > 0
+            netWinners += 1
+        earlyLoss := bar_index - entryBar <= 1 and gross < 0
+        closedLong := side == 1
+        closedShort := side == -1
+        side := 0
+
+if barstate.isconfirmed
+    if emaSeedCount < emaLength
+        emaSeedSum += close
+        emaSeedCount += 1
+        if emaSeedCount == emaLength
+            ema5 := emaSeedSum / emaLength
+    else
+        float emaAlpha = 2.0 / (emaLength + 1.0)
+        ema5 := emaAlpha * close + (1.0 - emaAlpha) * ema5
+
+    if not na(trueRange)
+        if atrSeedCount < atrLength
+            atrSeedSum += trueRange
+            atrSeedCount += 1
+            if atrSeedCount == atrLength
+                signalATR := atrSeedSum / atrLength
+        else
+            signalATR := (signalATR * (atrLength - 1.0) + trueRange) / atrLength
+
+    int bucket = int(math.floor(time / 3600000.0)) * 3600000
+    if na(hourBucket) or bucket != hourBucket
+        hourBucket := bucket
+        hourFirst := time
+        hourLast := time
+        hourCount := 1
+        hourContiguous := true
+    else
+        hourContiguous := hourContiguous and time == hourLast + 300000
+        hourCount += 1
+        hourLast := time
+
+    int currentCloseTime = time + 300000
+    bool completeHour = currentCloseTime == bucket + 3600000 and hourCount == 12 and hourFirst == bucket and hourContiguous
+    if completeHour
+        hourPreviousEMA := hourEMA
+        hourAdjacent := not na(lastHourEnd) and bucket == lastHourEnd
+        if hourSeedCount < hourLength
+            hourSeedSum += close
+            hourSeedCount += 1
+            if hourSeedCount == hourLength
+                hourEMA := hourSeedSum / hourLength
+        else
+            float hourAlpha = 2.0 / (hourLength + 1.0)
+            hourEMA := hourAlpha * close + (1.0 - hourAlpha) * hourEMA
+        lastHourEnd := bucket + 3600000
+
+    if side != 0
+        float candidate = side == 1 ? low - frozenBuffer : high + frozenBuffer
+        if side * (candidate - protection) > 0
+            protection := candidate
+
+    bool backgroundReady = not na(hourEMA) and not na(hourPreviousEMA) and hourAdjacent and not na(lastHourEnd) and currentCloseTime - lastHourEnd < 3600000
+    bool ready = backgroundReady and not na(ema5) and not na(signalATR) and signalATR > 0 and bar_index >= 49
+    bool longZone = not na(ema5) and low <= ema5
+    bool shortZone = not na(ema5) and high >= ema5
+    if longZone and not previousLongZone
+        longPullbackPending := true
+    if shortZone and not previousShortZone
+        shortPullbackPending := true
+    float candleBody = math.abs(close - open)
+    bool longConfirmation = close > ema5 and (not requireCandleColor or close > open) and (not requireBody60 or (candleBody > 0 and math.max(open, close) - ema5 >= 0.6 * candleBody))
+    bool shortConfirmation = close < ema5 and (not requireCandleColor or close < open) and (not requireBody60 or (candleBody > 0 and ema5 - math.min(open, close) >= 0.6 * candleBody))
+    int signalSide = longPullbackPending and longConfirmation ? 1 : shortPullbackPending and shortConfirmation ? -1 : 0
+    if signalSide == 1
+        longPullbackPending := false
+    if signalSide == -1
+        shortPullbackPending := false
+    confirmationForBar := signalSide
+    previousLongZone := longZone
+    previousShortZone := shortZone
+    float hourDelta = hourEMA - hourPreviousEMA
+    bool qualified = ready and signalSide != 0 and signalSide * hourDelta > 0 and signalSide * (close - hourEMA) > 0
+    if side == 0 and qualified
+        pendingSide := signalSide
+        pendingBuffer := atrBuffer * signalATR
+        pendingStop := signalSide == 1 ? low - pendingBuffer : high + pendingBuffer
+
+float floatingGross = side != 0 ? side * notional * (close / entryPrice - 1.0) : 0.0
+float markedGross = realizedGross + floatingGross
+float markedNet = markedGross - totalFees
+bool hourContextReady = not na(hourEMA) and not na(hourPreviousEMA) and hourAdjacent and not na(lastHourEnd) and time + 300000 - lastHourEnd < 3600000
+
+plot(ema5, "5分钟 EMA20", color=#F59E0B, linewidth=2, display=showEMA5 ? display.all : display.data_window)
+plot(hourContextReady ? hourEMA : na, "已确认1小时 EMA20", color=#3B82F6, linewidth=2, style=plot.style_stepline, display=showHour ? display.all : display.data_window)
+plot(activeProtection, "本根有效止损／移动保护", color=#F97316, linewidth=2, style=plot.style_linebr, display=showProtection ? display.all : display.data_window)
+plot(showEntryPrice ? entryForBar : na, "持仓入场价", color=color.new(color.gray, 35), style=plot.style_linebr)
+
+plotshape(openedLong, "开多", shape.triangleup, location.belowbar, #10B981, text="多", textcolor=#10B981, size=size.small)
+plotshape(openedShort, "开空", shape.triangledown, location.abovebar, #EF4444, text="空", textcolor=#EF4444, size=size.small)
+plotshape(closedLong and not (showEarlyLoss and earlyLoss) ? exitPrice : na, "平多", shape.xcross, location.absolute, color=exitNet > 0 ? #10B981 : #EF4444, text="平多", textcolor=color.gray, size=size.small)
+plotshape(closedShort and not (showEarlyLoss and earlyLoss) ? exitPrice : na, "平空", shape.xcross, location.absolute, color=exitNet > 0 ? #10B981 : #EF4444, text="平空", textcolor=color.gray, size=size.small)
+plotshape(showEarlyLoss and earlyLoss ? exitPrice : na, "当根／下一根毛亏退出", shape.labeldown, location.absolute, #F97316, text="早损", textcolor=color.white, size=size.tiny)
+
+color backgroundColor = hourEMA > hourPreviousEMA ? color.new(#10B981, 95) : hourEMA < hourPreviousEMA ? color.new(#EF4444, 95) : na
+bgcolor(showBackground ? backgroundColor : na)
+
+// 在图表数据窗口查看实际成交、下一根保护位和当前加载历史的统计。
+plot(openedLong ? 1 : openedShort ? -1 : 0, "入场方向", display=display.data_window)
+plot(openedLong or openedShort ? entryForBar : na, "入场成交价", display=display.data_window)
+plot(closedLong ? 1 : closedShort ? -1 : 0, "平仓方向", display=display.data_window)
+plot(exitPrice, "退出成交价", display=display.data_window)
+plot(exitNet, "本笔扣费后盈亏 USDT", display=display.data_window)
+plot(side != 0 ? protection : na, "下一根生效的保护价", display=display.data_window)
+plot(side, "当前持仓方向", display=display.data_window)
+plot(closedTrades, "已平仓笔数", display=display.data_window)
+plot(closedTrades > 0 ? netWinners * 100.0 / closedTrades : na, "扣费后胜率 %", display=display.data_window)
+plot(markedGross, "累计毛盈亏含浮动 USDT", display=display.data_window)
+plot(totalFees, "累计手续费 USDT", display=display.data_window)
+plot(markedNet, "累计净盈亏含浮动 USDT", display=display.data_window)
+plot(signalATR, "信号 ATR14", display=display.data_window)
+
+plot(confirmationForBar, "本根回踩确认方向", display=display.data_window)

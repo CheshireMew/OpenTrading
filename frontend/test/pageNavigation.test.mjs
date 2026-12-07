@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test, { after } from 'node:test'
 import { browserSession } from './helpers/browserSession.mjs'
 import { installVisibilityProbe } from './helpers/visibility.mjs'
+import { auditControlAlignment } from './helpers/controlAlignment.mjs'
+import { auditTableAlignment } from './helpers/tableAlignment.mjs'
 
 let session
 after(async () => { await session?.close() })
@@ -87,6 +89,7 @@ const prepare = `
   stub(researchApi,'listSignals',{items:[],total:0});stub(researchApi,'getSignalStats',{overall:{total:0,resolved:0},confidenceCalibration:[],bySource:[],byStrategy:[]});
   stub(researchApi,'getAsset',symbol=>({symbol,assetClass:'crypto',currentPrice:123,indicators:{rsi:42},history:[],watchItems:[],notes:[],signals:[],alerts:[],events:[],marketContext:{}}));
   await import('/src/style.css');
+  await import('/src/styles/workspace-layouts.css');
   const {APP_ROUTE_DEFINITIONS}=await import('/src/app/navigation.ts');
   const routes=APP_ROUTE_DEFINITIONS.map(({nav,...record})=>({...record}));
   window.router=createRouter({history:createMemoryHistory(),routes});await router.push('/referrals');await router.isReady();
@@ -100,6 +103,103 @@ const prepare = `
     [{name:record.name,path:record.name==='AssetResearch'?'/research/assets/BTC~USDT':record.name==='NotFound'?'/not-a-page':record.path}]);
   await settle();
 `
+
+test('page setting preferences survive navigation and a full browser reload, including snapshots older than 30 days',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context())
+  const fixtures=`
+    const workbench=await researchApi.getWorkbench();
+    stub(researchApi,'getWorkbench',{...workbench,watchlists:[...workbench.watchlists,{id:'w2',name:'Second',version:1,archivedAt:null}],items:[...workbench.items,{...workbench.items[0],id:'i2',watchlistId:'w2',symbol:'ETH/USDT'}]});
+    stub(researchApi,'listScreeners',{items:[{id:'s1',name:'Saved screen',version:1,filters:{market:'spot',symbols:[],includeWeb3:false}}]});
+    stub(researchApi,'listScreenerRuns',{items:[]});
+  `
+  const cases=[
+    {name:'AssetObservation',values:{basis:'close',range:'1y',rightOpen:false,rightWidth:420}},
+    {name:'BinanceMarket',values:{activeView:'rankings',activeRank:'spot',query:'BTC',filtersOpen:true,minRisePct:12.5,mode:'all',marketFilter:'usdm',autoRefresh:false,chartTimeframe:'4h',spotSort:{field:'quote_volume',direction:'asc'},contractSort:{field:'funding_rate_pct',direction:'asc'}}},
+    {name:'Web3MarketRank',values:{activeView:'addresses',query:'ETH',chainId:'1',addressChainId:'1',web3KlineInterval:'4h',web3Sort:{field:'liquidity',direction:'asc'}}},
+    {name:'EquityMarket',values:{search:'Apple',platform:'binance',tradingType:'perpetual',assetType:'stock',sharedOnly:false,sort:'name',pageSize:25,selectedTicker:'AAPL',detailOpen:false,filtersOpen:true}},
+    {name:'MacroBitcoin',selector:'.signal-page',values:{activeGroup:'mining',pageLayout:'compact'}},
+    {name:'MacroDollarLiquidity',selector:'.liquidity-page',values:{days:1095,changeDays:90}},
+    {name:'ResearchWorkbench',values:{activeWatchlistId:'w2',activeItemId:'i2',activeTab:'alerts',noteForm:{kind:'review'},alertForm:{metric:'rsi',operator:'lt',cooldownMinutes:120,windows:false}}},
+    {name:'TradeSignalReview',values:{filters:{symbol:'ETH',outcome:'won',source:'manual',archived:true}}},
+    {name:'MarketScreeners',values:{includeArchived:true,replayAt:'2026-11-28T12:00'}},
+    {name:'AssetResearch',values:{timeframe:'4h'}},
+    {name:'Compare',values:{config:{symbolA:'ETH',symbolB:'BTC',days:7,timeframe:'1d'}}},
+    {name:'DCA',values:{config:{symbol:'ETH/USDT',amount:222,start_date:'2026-01-01',investment_time:'18:30',strategy:'ema_deviation',strategy_params:{multiplier:3}}}},
+    {name:'Halving',values:{showPhases:false,scaleType:'logarithmic'}},
+    {name:'DataHealth',values:{symbol:'ETH/USDT',timeframe:'4h',days:730}},
+  ]
+  const check=`
+    const pick=(value,shape)=>Object.fromEntries(Object.entries(shape).map(([key,expected])=>[key,expected&&typeof expected==='object'?pick(value[key],expected):value[key]]));
+    const result=[];
+    for(const item of input.cases){
+      await visit(pages.find(page=>page.name===item.name).path);
+      const state=document.querySelector(item.selector||'#main-content > :last-child').__vueParentComponent.setupState;
+      await wait(()=>!state.loading&&!state.initializing);
+      if(input.edit){
+        for(const [key,value] of Object.entries(item.values)){
+          if(value&&typeof value==='object')for(const [field,next] of Object.entries(value)){
+            if(next&&typeof next==='object')Object.assign(state[key][field],next);else state[key][field]=next;
+          }else state[key]=value;
+        }
+        if(item.name==='MarketScreeners'){await wait(()=>state.screeners.length);await state.select(state.screeners[0])}
+      }
+      await settle();
+      if(item.name==='MarketScreeners')await wait(()=>state.active?.id==='s1');
+      result.push({name:item.name,values:pick(state,item.values),...(item.name==='MarketScreeners'?{active:state.active.id}:{})});
+      await visit('/referrals');
+    }
+    return {result,errors};
+  `
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare+fixtures)
+    const expected={result:cases.map(item=>({name:item.name,values:item.values,...(item.name==='MarketScreeners'?{active:'s1'}:{})})),errors:[]}
+    assert.deepEqual(await page.evaluate(check,{cases,edit:true}),expected)
+    assert.deepEqual(await page.evaluate(check,{cases,edit:false}),expected)
+    await page.evaluate(`
+      for(const key of Object.keys(localStorage).filter(key=>key.startsWith('opentrading_page_snapshot:'))){const value=JSON.parse(localStorage.getItem(key));value.savedAt=Date.now()-45*86400000;localStorage.setItem(key,JSON.stringify(value))}
+      app.unmount();
+    `)
+    await page.navigate(session.origin+'/__tests__/blank')
+    await page.evaluate(prepare+fixtures)
+    assert.deepEqual(await page.evaluate(check,{cases,edit:false}),expected)
+  }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})
+
+for(const width of [1440,390])test(`data columns and list values read from the left across market pages at ${width}px`,options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context())
+  try{
+    await page.viewport(width,900);await page.evaluate(prepare)
+    await page.evaluate(`
+      const {binanceMarketApi,binanceWeb3Api}=await import('/src/modules/market/api.ts');
+      const row={symbol:'BTCUSDT',market:'spot',last_price:45000,mark_price:45000,price_change_pct:12,quote_volume:5000000,funding_rate_pct:.01,oi_change_24h_pct:5};
+      stub(binanceMarketApi,'getBinanceMarketPage',{monitor:{items:[],updated_at:Date.now(),summary:{monitored_count:0,natural_count:0,momentum_count:0,focus_count:0}},spot_boards:{price_change_pct_desc:{items:[row]}},contract_boards:{price_change_pct_desc:{items:[{...row,market:'usdm'}]}},load_errors:[],refresh_status:{monitor_ready:true,boards_ready:true,snapshot_ready:true}});
+      stub(binanceWeb3Api,'getBinanceWeb3HeatRankBoards',{boards:{heat_score_desc:{items:[{rank:1,symbol:'TEST',chain_id:'56',platform:'bsc',contract_address:'0x1234567890',heat_score:90,metrics:{price:1,percent_change_24h:12,market_cap:1000000,liquidity:500000}}]}}});
+      stub(binanceWeb3Api,'getBinanceWeb3AddressPnlRank',{items:[{address:'0x1234567890',rank:1,chain_id:'56',win_rate:.75,pnl:500,pnl_percent:12}]});
+      window.tableState=selector=>document.querySelector(selector||'#main-content > :last-child').__vueParentComponent.setupState;
+    `)
+    const cases=[
+      {name:'BinanceMarket',setup:`s.activeView='rankings';s.activeRank='spot'`,layouts:['table','split']},
+      {name:'Web3MarketRank',setup:`s.activeView='heat'`,layouts:['table','split']},
+      {name:'MacroDollarLiquidity',selector:'.liquidity-page'},
+      {name:'MacroBitcoin',selector:'.signal-page',layouts:['compact']},
+      {name:'EquityMarket',layouts:['matrix','directory']},
+      {name:'MarketScreeners',setup:`s.active={id:'alignment',name:'Alignment',version:1,filters:{market:'spot',symbols:[],includeWeb3:false}};s.lastRun={resultCount:1,resultItems:[{market:'spot',symbol:'BTCUSDT',lastPrice:45000,priceChangePct:12,quoteVolume:5000000,fundingRatePct:.01,breakoutScore:85,oiChange1hPct:5,rsi:60,heatScore:90,web3RiskLevel:1}]}`},
+    ]
+    for(const item of cases){
+      await page.evaluate(`await visit(pages.find(page=>page.name===input.name).path);await wait(()=>!tableState(input.selector).loading);`,item)
+      if(item.setup)await page.evaluate(`const s=tableState(input.selector);${item.setup};await settle();`,item)
+      for(const layout of item.layouts||['default']){
+        await page.evaluate(`const s=tableState(input.selector);if(input.layout!=='default'){if(input.name==='EquityMarket')s.layout=input.layout;else s.pageLayout=input.layout}await settle();`,{...item,layout})
+        const result=await auditTableAlignment(page,'#main-content')
+        assert.ok(result.dataCells+result.values>0,`${item.name} ${layout}: ${JSON.stringify(result)}`)
+        assert.deepEqual(result.bad,[],`${item.name} ${layout}`)
+      }
+    }
+    assert.deepEqual(await page.evaluate('return errors'),[])
+  }finally{await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
 
 for(const [width,height,language] of [[1440,900,'zh-CN'],[1024,600,'zh-CN'],[390,900,'zh-CN'],[390,600,'zh-CN'],[1440,900,'en']]) test(`all route headers and controls stay fixed through loading and refresh at ${width}x${height} ${language}`,options,async()=>{
   session ??= await browserSession({publicSite:false});installResponses()
@@ -164,11 +264,33 @@ for(const [width,height,language] of [[1440,900,'zh-CN'],[1024,600,'zh-CN'],[390
       const selects=[...main.querySelectorAll('select:not([multiple]):not([size]),select[size="1"]')].filter(node=>node.checkVisibility()).map(node=>({label:node.getAttribute('aria-label'),appearance:getComputedStyle(node).appearance,arrow:getComputedStyle(node).backgroundImage}));
       return {name:entry.name,initial:initialShifts,refresh:refreshing,finished,visibility,layoutsChecked,disclosures,selects,checked:initial.length,refreshed:!!refresh,errors,...initialShifts.length?{shellBefore,shellAfter:shellBoxes(),toolbarBefore,toolbarAfter:[...document.querySelectorAll('.cw-header>*')].map(node=>({text:node.textContent,width:node.getBoundingClientRect().width}))}:{}};
       `,{language,entry})
+      row.alignment=await auditControlAlignment(page)
+      const inspectAlignment=async()=>{
+        const extra=await auditControlAlignment(page)
+        row.alignment.measured+=extra.measured;row.alignment.buttonsChecked+=extra.buttonsChecked;row.alignment.issues.push(...extra.issues)
+        row.alignment.fields.push(...extra.fields)
+      }
+      const layouts=await page.evaluate(`return document.querySelectorAll('#main-content .app-layout-switch button').length`)
+      for(let index=0;index<layouts;index++){
+        await page.evaluate(`document.querySelectorAll('#main-content .app-layout-switch button')[input].click();await settle()`,index)
+        await inspectAlignment()
+      }
+      if(entry.name==='ResearchWorkbench'){
+        await page.evaluate(`document.querySelector('.research-asset-list button').click();await settle()`)
+        for(const tab of ['journal','alerts']){
+          await page.evaluate(`const i18n=(await import('/src/i18n/index.ts')).default;[...document.querySelectorAll('.research-detail-pane button')].find(node=>node.textContent.trim()===i18n.global.t('research.tabs.'+input)).click();await settle()`,tab)
+          await inspectAlignment()
+        }
+      }
+      if(entry.name==='MarketScreeners'){
+        await page.evaluate(`const i18n=(await import('/src/i18n/index.ts')).default;[...document.querySelectorAll('#main-content button')].find(node=>node.textContent.trim()===i18n.global.t('screeners.new')).click();await settle()`)
+        await inspectAlignment()
+      }
       result.results.push(row);result.errors=row.errors
     }
     const affected=result.results.filter(row=>row.initial.length||row.refresh.length||row.finished.length)
     const summary=affected.map(row=>({...row,initial:row.initial.slice(0,5),refresh:row.refresh.slice(0,5),finished:row.finished.slice(0,5)}))
-    console.log('Route layout audit '+width+'x'+height+' '+language+':',JSON.stringify({pages:result.results.length,layouts:result.results.reduce((sum,row)=>sum+row.layoutsChecked,0),controls:result.results.reduce((sum,row)=>sum+row.visibility.checked,0),affected:summary}))
+    console.log('Route layout audit '+width+'x'+height+' '+language+':',JSON.stringify({pages:result.results.length,layouts:result.results.reduce((sum,row)=>sum+row.layoutsChecked,0),controls:result.results.reduce((sum,row)=>sum+row.visibility.checked,0),selects:result.results.reduce((sum,row)=>sum+row.alignment.measured,0),buttonLabels:result.results.reduce((sum,row)=>sum+row.alignment.buttonsChecked,0),components:[...new Set(result.results.flatMap(row=>row.alignment.fields.map(field=>field.component)))],affected:summary}))
     assert.deepEqual(result.errors,[])
     for(const row of result.results){
       for(const disclosure of row.disclosures){assert.equal(disclosure.marker,'""',JSON.stringify(disclosure));assert.equal(disclosure.opened,true);assert.notEqual(disclosure.closed,disclosure.expanded)}
@@ -177,6 +299,8 @@ for(const [width,height,language] of [[1440,900,'zh-CN'],[1024,600,'zh-CN'],[390
     assert.equal(affected.length,0,'persistent page controls and content must not shift during data loads: '+affected.map(row=>row.name).join(', '))
     const blocked=result.results.filter(row=>row.visibility.blocked.length).map(row=>({name:row.name,...row.visibility}));
     assert.equal(blocked.length,0,'every route control must remain reachable: '+JSON.stringify(blocked))
+    const misaligned=result.results.filter(row=>row.alignment.issues.length).map(row=>({name:row.name,issues:row.alignment.issues}))
+    assert.deepEqual(misaligned,[],'selected labels must be centered in every page: '+JSON.stringify(misaligned))
   }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
 })
 

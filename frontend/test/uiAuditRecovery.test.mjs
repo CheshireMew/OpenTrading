@@ -11,7 +11,7 @@ function load(path, modules = {}) {
   const content = fs.readFileSync(new URL('../src/' + path, import.meta.url), 'utf8')
   const code = ts.transpileModule(content, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const exports = {}
-  new Function('require', 'exports', code)(id => modules[id] ?? (id === 'vue' ? vue : require(id)), exports)
+  new Function('require', 'exports', code)(id => modules[id] ?? (id === 'vue' ? vue : id === '@/composables/rememberPreferences' ? { rememberPreferences: () => () => {} } : require(id)), exports)
   return exports
 }
 const requestBundle = buildSync({ entryPoints: [new URL('../src/api/request.ts', import.meta.url).pathname.replace(/^\/(\w:)/, '$1')], bundle: true, platform: 'node', format: 'cjs', write: false }).outputFiles[0].text
@@ -64,6 +64,76 @@ for (const complete of [false, true]) test(`asset observation respects index ses
   assert.equal(page.state.data.value.incomplete, !complete)
   assert.equal(page.state.error.value, '')
   page.unmount()
+})
+
+test('asset observation loads discovered listings, keeps them across a racing refresh and restores a saved external listing', async () => {
+  const base = { id: 'yahoo:stock:BASE', symbol: 'BASE', name: 'Base', market: 'stock', exchange: 'NASDAQ', timeframes: ['1d'] }
+  const remote = { ...base, id: 'yahoo:stock:REMOTE', symbol: 'REMOTE', name: 'Remote' }
+  const refresh = deferred(), calls = [], history = []
+  let saved = base.id, refreshing = false
+  const api = {
+    symbols: async (id, options) => {
+      calls.push([id, options?.waitForRefresh])
+      if (id === remote.id) return [base, remote]
+      return refreshing ? refresh.promise : [base]
+    },
+    bars: async query => { history.push(query.symbol); return { symbol: query.symbol === remote.id ? remote : base, source: 'fixture', bars: [
+      { time: Date.UTC(2026, 0, 1), open: 100, high: 110, low: 90, close: 105, volume: 1 },
+    ] } },
+  }
+  const { useAssetObservation } = load('modules/market/useAssetObservation.ts', {
+    'vue-i18n': { useI18n: () => ({ t: key => key }) }, '@/api/request': {},
+    '@/composables/useRequestError': requestErrors, '@/modules/chartWorkspace/api': { chartApi: api },
+    '@/utils/storage': { getLocalStorage: () => ({ getItem: key => key === 'opentrading:asset-observation-symbol' ? saved : null, setItem: (_key, value) => { saved = value } }) },
+    './symbolCatalog': { useSymbolCatalog: () => ({}) }, './assetObservation': load('modules/market/assetObservation.ts'),
+  })
+  let page = mount(useAssetObservation)
+  try {
+    await page.state.load(); await settle()
+    refreshing = true
+    const updating = page.state.refreshSymbols()
+    page.state.registerSymbols([remote]); page.state.selectSymbol(remote.id); await settle()
+    assert.equal(page.state.data.value.instrument.id, remote.id)
+    assert.equal(page.state.error.value, '')
+    refresh.resolve([base]); await updating
+    assert.ok(page.state.symbols.value.some(item => item.id === remote.id))
+    assert.ok(calls.some(([id, wait]) => id === undefined && wait === true))
+    page.unmount(); refreshing = false
+    page = mount(useAssetObservation); await page.state.load(); await settle()
+    assert.equal(page.state.activeSymbolId.value, remote.id)
+    assert.equal(page.state.data.value.instrument.id, remote.id)
+    assert.ok(calls.some(([id]) => id === remote.id))
+    assert.equal(history.at(-1), remote.id)
+    assert.equal(page.state.error.value, '')
+  } finally { page.unmount() }
+})
+
+test('a late external-symbol resolution cannot replace a newer asset observation selection', async () => {
+  const base = { id: 'yahoo:stock:BASE', symbol: 'BASE', market: 'stock', exchange: 'NASDAQ', timeframes: ['1d'] }
+  const remote = { ...base, id: 'yahoo:stock:REMOTE', symbol: 'REMOTE' }
+  const resolving = deferred(), requested = []
+  const { useAssetObservation } = load('modules/market/useAssetObservation.ts', {
+    'vue-i18n': { useI18n: () => ({ t: key => key }) }, '@/api/request': {},
+    '@/composables/useRequestError': requestErrors,
+    '@/modules/chartWorkspace/api': { chartApi: {
+      symbols: async id => { requested.push(id); return id ? resolving.promise : [base] },
+      bars: async () => ({ symbol: base, source: 'fixture', bars: [{ time: Date.UTC(2026, 0, 1), open: 1, high: 2, low: 1, close: 2 }] }),
+    } },
+    '@/utils/storage': { getLocalStorage: () => ({ getItem: () => base.id, setItem() {} }) },
+    './symbolCatalog': { useSymbolCatalog: () => ({}) }, './assetObservation': load('modules/market/assetObservation.ts'),
+  })
+  const page = mount(useAssetObservation)
+  try {
+    await page.state.load(); await settle()
+    page.state.selectSymbol(remote.id); await settle()
+    assert.ok(requested.includes(remote.id))
+    page.state.selectSymbol(base.id); await settle()
+    resolving.resolve([base, remote]); await settle()
+    assert.equal(page.state.activeSymbolId.value, base.id)
+    assert.equal(page.state.data.value.instrument.id, base.id)
+    assert.equal(page.state.loading.value, false)
+    assert.equal(page.state.error.value, '')
+  } finally { page.unmount() }
 })
 
 test('a stored transport error follows language changes and is cleared after recovery', () => {

@@ -92,7 +92,14 @@ test('liquidity indicators open full interactive histories without expanding the
         scroll:Math.abs(scrollY-scrollBefore)<2,height:document.querySelector('.indicator-row').getBoundingClientRect().height===rowHeight,inert:document.querySelector('#app').inert,overflow:document.body.style.overflow};
     `)
     assert.deepEqual(restored, { closed: true, focus: true, scroll: true, height: true, inert: false, overflow: '' })
-    await page.evaluate(`await open(0,true);await wait(()=>chart()?.getOption().series?.[0]?.data.length===365);await close();`)
+    const reopened = await page.evaluate(`
+      await open(0,true);await wait(()=>chart()?.getOption().series?.[0]?.data.length===1095);await settle();
+      const period=document.querySelector('.liquidity-detail-periods [aria-pressed=true]').textContent;
+      document.querySelectorAll('.liquidity-detail-periods button')[1].click();await wait(()=>chart()?.getOption().series?.[0]?.data.length===365);await settle();
+      const start=chart().getOption().dataZoom[0].start;await close();return {period,start};
+    `)
+    assert.equal(reopened.period, zoomed.range)
+    assert.ok(Math.abs(reopened.start-zoomed.dragged)<0.001, JSON.stringify({reopened,zoomed}))
     assert.equal(reads.length, 2, 'Reopening the same history uses the page cache')
     await page.evaluate(`await open(1,true);await wait(()=>chart()?.getOption().series?.[0]?.data.length===365);await close();await open(2);await wait(()=>chart()?.getOption().series?.[0]?.data.length===365);await close();await open(3);await wait(()=>document.querySelector('.liquidity-detail-empty'));await close();`)
     assert.deepEqual(reads.map(item => item.id), ['TGA', 'TGA', 'SOFR_IORB', 'NET_LIQUIDITY', 'M2'])

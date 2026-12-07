@@ -316,6 +316,7 @@
 import AppFeedback from '@/components/AppFeedback.vue'
 import AppLayoutSwitch from "@/components/AppLayoutSwitch.vue"
 import { usePageLayout } from "@/composables/usePageLayout"
+import { rememberPreferences } from '@/composables/rememberPreferences'
 defineOptions({ name: 'BinanceMarket' })
 
 import { computed, ref } from 'vue'
@@ -390,6 +391,9 @@ const {
 const pageLayout = usePageLayout('binance', ['table', 'split', 'filters'] as const, 'table')
 const filtersOpen = ref(false)
 const query = ref('')
+rememberPreferences('binance-market-view', { activeView, activeRank, query, filtersOpen }, {
+  activeView: value => ['monitor', 'rankings'].includes(value), activeRank: value => ['contracts', 'spot'].includes(value),
+})
 const layoutOptions = computed(() => ['table', 'split', 'filters'].map(value => ({ value, label: t(`workspaceViews.${value}`) })))
 const matches = (item: { symbol?: string | null }) => !query.value || String(item.symbol || '').toLowerCase().includes(query.value.toLowerCase())
 const filteredItems = computed(() => allMonitorItems.value.filter(matches))

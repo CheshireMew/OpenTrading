@@ -89,7 +89,7 @@ test('workspace panels, layout links, settings and themes stay consistent across
       const closed = getComputedStyle(document.querySelector('.cw-sidebar')).display === 'none';
       setup.panels.restore({ ...saved, rightOpen: false, state: { panels: { open: 'objects' } } }); await settle();
       const remainsClosed = getComputedStyle(document.querySelector('.cw-sidebar')).display === 'none';
-      [...document.querySelectorAll('.cw-header > button')].find(button => button.getAttribute('aria-label') === '右侧栏').click(); await settle();
+      document.querySelector('.cw-header .cw-sidebar-toggle').click(); await settle();
       return { rows, secondSelection, firstSelection, savedTab: Object.hasOwn(saved, 'rightTab'), retiredPanels, removedEvents, removedEventDetails, duplicateDock, restoredPanel, closed, remainsClosed,
         reopened: getComputedStyle(document.querySelector('.cw-sidebar')).display !== 'none', errors };
     `)
@@ -224,7 +224,7 @@ test('workspace panels, layout links, settings and themes stay consistent across
     const compact = await page.evaluate(`
       await settle();
       const sidebar = document.querySelector('.cw-sidebar'), initiallyClosed = getComputedStyle(sidebar).display === 'none';
-      [...document.querySelectorAll('.cw-header > button')].find(button => button.getAttribute('aria-label') === '右侧栏').click(); await settle();
+      document.querySelector('.cw-header .cw-sidebar-toggle').click(); await settle();
       const bounds = sidebar.getBoundingClientRect(), role = sidebar.getAttribute('role');
       theme.value = 'light'; await settle();
       const themeColor = getComputedStyle(sidebar).getPropertyValue('--ui-panel').trim();
@@ -283,7 +283,8 @@ test('workspace header stays on one row and its chart-style menu remains visible
         trigger.click();await waitFor(()=>menu.dataset.state==='open');await settle();
         setup.chart.pause(true);await waitFor(()=>menu.dataset.state==='closed');await settle();
         const paused=!menu.parentElement.matches(':popover-open');
-        return {rows,height:header.getBoundingClientRect().height,scrollable:header.scrollWidth>header.clientWidth,first,second,last,inside,escaped,paused,errors};
+        const tools=header.querySelector('.cw-header-scroll');
+        return {rows,height:header.getBoundingClientRect().height,scrollable:tools.scrollWidth>tools.clientWidth,first,second,last,inside,escaped,paused,errors};
       `)
       assert.equal(result.rows, 1, JSON.stringify({ width, ...result }))
       assert.ok(result.height <= 50, JSON.stringify({ width, ...result }))

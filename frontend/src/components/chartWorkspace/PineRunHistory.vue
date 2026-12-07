@@ -32,6 +32,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { chartApi, type PineRun } from '@/modules/chartWorkspace/api'
 import { cw, formatDate } from '@/modules/chartWorkspace/locale'
@@ -40,6 +41,7 @@ import { apiErrorMessage } from '@/api/request'
 const props=defineProps<{selectedId:string;selected?:PineRun}>()
 const emit=defineEmits<{'update:selectedId':[string];select:[];updated:[PineRun[]]}>()
 const open=ref(false),items=ref<PineRun[]>([]),total=ref(0),offset=ref(0),query=ref(''),status=ref(''),checked=ref<string[]>([])
+rememberPreferences('pine-run-history', { query, status })
 const loading=ref(false),deleting=ref(false),error=ref(''),limit=20
 const statuses=['queued','loading','running','completed','failed','cancelled','interrupted'] as const
 const active=(row:PineRun)=>['queued','loading','running'].includes(row.status)

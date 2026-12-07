@@ -1,5 +1,5 @@
 <template>
-  <WorkspaceReplayControls :controller="r" :paper="paper" :orders="orders" :host="overlayHost" :geometry="geometry" :time-zone="timeZone" :date-open="dateOpen" :order-error="orderError" :visible="pageActive" @date="showDate" @toggle="togglePlayback" @clear-order-error="orderError=''" />
+  <WorkspaceReplayControls :controller="r" :paper="paper" :orders="orders" :host="overlayHost" :trading-host="tradingHost" :trading-open="tradingOpen" :geometry="geometry" :time-zone="timeZone" :date-open="dateOpen" :order-error="orderError" :visible="pageActive" @date="showDate" @toggle="togglePlayback" @clear-order-error="orderError=''" @close-trading="emit('closeTrading')" />
   <WorkspaceReplayDatePicker :open="dateOpen" :value="date" :minimum="r.minimum.value" :time-zone="timeZone" :busy="r.loading.value" :error="r.error.value" @select="chooseDate" @random="chooseRandom" @retry="retryDate" @close="closeDate" @pick="dateOpen=false;r.picking.value=true" />
   <WorkspaceTradingSettings :workspace="workspace" :target="t" :replay="r.active.value" />
   <Teleport v-if="overlayHost" :to="overlayHost">
@@ -53,7 +53,8 @@ import WorkspaceReplayControls from './WorkspaceReplayControls.vue'
 import WorkspaceQuantityField from './WorkspaceQuantityField.vue'
 import WorkspaceTradingSettings from './WorkspaceTradingSettings.vue'
 
-const props=defineProps<{controller:WorkspaceReplay;paper:WorkspacePaper;workspace?:VelaWorkspace}>()
+const props=withDefaults(defineProps<{controller:WorkspaceReplay;paper:WorkspacePaper;workspace?:VelaWorkspace;tradingHost?:HTMLElement;tradingOpen?:boolean}>(),{tradingOpen:true})
+const emit=defineEmits<{closeTrading:[]}>()
 const r=props.controller,t=computed(()=>r.active.value?r:props.paper)
 let interaction:ReturnType<typeof createWorkspaceTradingInteraction>
 const orders=createWorkspaceTradingOrders({target:t,replay:r,paper:()=>props.paper,beforeChange:()=>interaction?.cancelDrag()})

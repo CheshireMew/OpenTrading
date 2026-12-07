@@ -141,8 +141,8 @@ html.dark .liquidity-button.primary { color: #102c21; }
 .indicator-group-row th { padding: 0 8px 8px; border-bottom: 1px solid var(--line); text-align: left; }
 .indicator-group-row strong { font-size: 13px; }
 .indicator-group-row span { margin-left: 10px; color: var(--muted); font-size: 11px; font-weight: 400; }
-.indicator-column-head th { padding:6px 8px; color: var(--muted); font-size: 10px; font-weight: 600; text-align: right; }
-.indicator-table td { padding:7px 8px; border-top: 1px solid var(--faint-line); text-align: right; vertical-align: middle; font-size: 12px; }
+.indicator-column-head th { padding:6px 8px; color: var(--muted); font-size: 10px; font-weight: 600; text-align: left; }
+.indicator-table td { padding:7px 8px; border-top: 1px solid var(--faint-line); text-align: left; vertical-align: middle; font-size: 12px; }
 .indicator-column-head th:first-child, .indicator-table td:first-child { text-align: left; }
 .indicator-name strong, .indicator-name small { display: block; }
 .indicator-name small { margin-top: 1px; color: var(--muted); font-size: 10px; }
@@ -153,7 +153,7 @@ html.dark .liquidity-button.primary { color: #102c21; }
 .indicator-open:focus-visible,.indicator-spark-open:focus-visible { outline:2px solid var(--liquidity-green); outline-offset:3px; }
 .indicator-spark-open { display:inline-flex; align-items:center; justify-content:center; min-width:76px; min-height:30px; border-radius:4px; }
 .indicator-spark-open:hover { background:var(--neutral-soft); }
-.pressure-bar { display: inline-flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 88px; }
+.pressure-bar { display: inline-flex; align-items: center; justify-content: flex-start; gap: 5px; min-width: 88px; }
 .pressure-bar i { width: 48px; height: 5px; background: var(--segment); border-radius: 3px; overflow: hidden; }
 .pressure-bar i::after { display: block; content: ""; width: var(--pressure); height: 100%; background: var(--bar-color); }
 .lag { display: inline-flex; padding: 3px 6px; border-radius: 999px; background: var(--neutral-soft); color: var(--neutral-text); font-size: 10px; }

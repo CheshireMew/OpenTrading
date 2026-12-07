@@ -1,4 +1,5 @@
 import { computed, ref, watch, type Ref } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { registerStatePersistence } from '@luxalgo/vela/plugin'
 import type { ChartConfig, Vela } from '@luxalgo/vela'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
@@ -58,6 +59,7 @@ registerStatePersistence({ key: 'opentrading.comparisonScale', scope: 'cell',
 export function createWorkspaceComparisons(deps: { workspace: Ref<VelaWorkspace | undefined>; symbols: Ref<ChartSymbol[]>; replayTime?: () => number | undefined; dirty: () => void; onError: (error: unknown) => void }) {
   const revision = ref(0)
   const addMode = ref<ComparisonMode>('percent')
+  const stopPreference = rememberPreferences('chart-comparisons', { addMode }, { addMode: value => COMPARISON_MODES.includes(value) })
   let paused = false
   const cleanups = new Map<Vela, () => void>()
   const cells = computed(() => { revision.value; return deps.workspace.value?.cells() ?? [] })
@@ -137,7 +139,7 @@ export function createWorkspaceComparisons(deps: { workspace: Ref<VelaWorkspace 
       for (const action of runtime.actions.values()) action.activity()
     }
   }
-  return { activeItems, legends, addMode, add, edit, setPaused, dispose: stop }
+  return { activeItems, legends, addMode, add, edit, setPaused, dispose: () => { stopPreference(); stop() } }
 }
 export type WorkspaceComparisons = ReturnType<typeof createWorkspaceComparisons>
 export type ComparisonRow = WorkspaceComparisons['activeItems']['value'][number]

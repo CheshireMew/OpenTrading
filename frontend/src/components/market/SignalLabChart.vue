@@ -24,6 +24,7 @@ const props = defineProps<{
   min?: number
   thresholds?: number[]
   timeOfDay?: boolean
+  preferenceKey?: string
 }>()
 const { theme } = useTheme()
 const { locale } = useI18n()
@@ -50,7 +51,7 @@ const { chartContainer, renderChart, navigation } = useEcharts(() => {
       ...(index===0&&props.thresholds?.length?{markLine:{symbol:'none',silent:true,label:{show:false},lineStyle:{color:palette.muted,type:'dashed',opacity:.5},data:props.thresholds.map(value=>({yAxis:value}))}}:{}),
     })),
   }
-})
+}, { dataKey: () => props.preferenceKey, preferenceKey: () => props.preferenceKey })
 watch([() => props.dates, () => props.series, theme, locale, timezone], renderChart)
 </script>
 

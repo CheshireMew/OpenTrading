@@ -51,7 +51,7 @@
             <div><h2>{{ t('signalLab.pressureHistory') }}</h2></div>
             <span class="legend"><i></i>{{ t('signalLab.pressure') }}</span>
           </div>
-          <SignalLabChart v-if="liquidity.history.length" :label="t('signalLab.pressureHistory')" :dates="liquidity.history.map(point=>point.date)" :series="[{name:t('signalLab.pressure'),values:liquidity.history.map(point=>point.score)}]" :min="0" :max="100" :thresholds="[liquidity.thresholds.p20,liquidity.thresholds.p50,liquidity.thresholds.p80]" />
+          <SignalLabChart v-if="liquidity.history.length" preference-key="liquidity-pressure" :label="t('signalLab.pressureHistory')" :dates="liquidity.history.map(point=>point.date)" :series="[{name:t('signalLab.pressure'),values:liquidity.history.map(point=>point.score)}]" :min="0" :max="100" :thresholds="[liquidity.thresholds.p20,liquidity.thresholds.p50,liquidity.thresholds.p80]" />
           <p v-else class="empty">{{ t('signalLab.noPressure') }}</p>
         </article>
 
@@ -121,7 +121,7 @@
         </article>
       </div>
     </div>
-    <LiquidityIndicatorDialog v-if="selectedIndicator" :indicator="selectedIndicator" :component="selectedComponent" :initial-days="days" :load-history="loadIndicatorHistory" @close="selectedId = ''" />
+    <LiquidityIndicatorDialog v-if="selectedIndicator" :key="selectedIndicator.indicator_id" :indicator="selectedIndicator" :component="selectedComponent" :initial-days="days" :load-history="loadIndicatorHistory" @close="selectedId = ''" />
   </section>
 </template>
 
@@ -136,6 +136,7 @@ import { useI18n } from 'vue-i18n'
 import { apiGet, apiPost } from '@/api/request'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import { useDateTime } from '@/composables/useDateTime'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { backendText } from '@/i18n/backendText'
 import type { SignalLabIndicator, SignalLabLiquidityResponse, SignalLabPoint, SignalLabPressureComponent } from '@/modules/market/contracts'
 import { useSignalResource } from '@/modules/market/signalLab'
@@ -151,6 +152,7 @@ const columns = ['indicator', 'value', 'trend', 'pressureScore', 'pressureZ', 'p
 const methodSteps = ['Direction', 'Normalize', 'Weight', 'Rank']
 const days = ref(365)
 const changeDays = ref(30)
+rememberPreferences('signal-lab', { days, changeDays }, { days: value => periods.includes(value), changeDays: value => windows.includes(value) })
 const refreshing = ref(false)
 const { data: liquidity, loading, error: liquidityError, load } = useSignalResource<SignalLabLiquidityResponse>()
 const selectedId = ref('')

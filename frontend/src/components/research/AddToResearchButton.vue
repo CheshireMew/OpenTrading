@@ -59,6 +59,7 @@ import { apiErrorMessage } from '@/api/request'
 import { useModalDialog } from '@/composables/useModalDialog'
 import { researchApi } from '@/modules/research'
 import type { ResearchWatchItemCreateCommand, ResearchWatchItemResponse, ResearchWorkbenchResponse } from '@/modules/research/contracts'
+import { readPreferences, rememberPreferences } from '@/composables/rememberPreferences'
 
 const props = withDefaults(defineProps<{
   symbol: string
@@ -79,6 +80,7 @@ const saving = ref(false)
 const error = ref('')
 const data = ref<ResearchWorkbenchResponse>({ watchlists: [], items: [], notes: [], alerts: [], events: [], unacknowledgedEventCount: 0 })
 const watchlistId = ref('')
+rememberPreferences('add-to-research', { watchlistId })
 const newListName = ref('')
 const thesis = ref('')
 const tags = ref('')
@@ -86,12 +88,14 @@ const { dialogRef } = useModalDialog(open, closeDialog)
 const activeLists = computed(() => (data.value.watchlists || []).filter((list) => !list.archivedAt))
 
 const openDialog = async () => {
+  const previous = readPreferences('add-to-research').watchlistId
+  if (typeof previous === 'string') watchlistId.value = previous
   open.value = true
   loading.value = true
   error.value = ''
   try {
     data.value = await researchApi.getWorkbench(20, 20)
-    watchlistId.value = activeLists.value[0]?.id || ''
+    if (!activeLists.value.some(list => list.id === watchlistId.value)) watchlistId.value = activeLists.value[0]?.id || ''
   } catch (cause) {
     error.value = apiErrorMessage(cause, t('research.loadFailed'))
   } finally {
@@ -122,6 +126,7 @@ const submit = async () => {
       tags: tags.value.split(/[,，]/).map((value) => value.trim()).filter(Boolean),
       sourceContext: props.sourceContext,
     })
+    watchlistId.value = targetListId
     emit('added', item.symbol, item)
     closeDialog()
   } catch (cause) {

@@ -4,6 +4,7 @@ import { apiGet } from '@/api/request'
 import { useRequestError } from '@/composables/useRequestError'
 import { chartApi, type ChartSymbol } from '@/modules/chartWorkspace/api'
 import { getLocalStorage } from '@/utils/storage'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { useSymbolCatalog } from './symbolCatalog'
 import { analyzeObservation, DAY_MS, normalizeObservationBars, type PeakBasis } from './assetObservation'
 import type { OhlcvPointResponse } from './contracts'
@@ -56,6 +57,7 @@ export function useAssetObservation() {
   const activeSymbolId = ref('')
   const selected = savedSymbol()
   const basis = ref<PeakBasis>('high')
+  rememberPreferences('asset-observation-analysis', { basis }, { basis: value => ['high', 'close'].includes(value) })
   const snapshot = shallowRef<(AssetHistory & { instrument: ChartSymbol }) | null>(null)
   const loading = ref(false)
   const { error, setError, clearError } = useRequestError(t)
@@ -67,9 +69,18 @@ export function useAssetObservation() {
   const instrument = computed(() => data.value?.instrument ?? symbols.value.find(item => item.id === activeSymbolId.value))
   const isIndex = computed(() => instrument.value?.market === 'index')
   const stale = computed(() => !!stats.value && Date.now() - stats.value.latest.timestamp > (isIndex.value ? 5 : 2) * DAY_MS)
+  const discovered = new Map<string, ChartSymbol>()
+  function registerSymbols(items: ChartSymbol[]) {
+    if (disposed) return
+    for (const item of items) if (item.timeframes.includes('1d')) discovered.set(item.id, item)
+    symbols.value = [...new Map([...symbols.value, ...discovered.values()].map(item => [item.id, item])).values()]
+  }
+  function updateCatalog(items: ChartSymbol[]) {
+    symbols.value = [...new Map([...discovered.values(), ...items.filter(item => item.timeframes.includes('1d'))].map(item => [item.id, item])).values()]
+  }
   async function refreshSymbols() {
-    const loaded = await chartApi.symbols()
-    if (!disposed) symbols.value = loaded.filter(item => item.timeframes.includes('1d'))
+    const loaded = await chartApi.symbols(undefined, { waitForRefresh: true })
+    if (!disposed) updateCatalog(loaded)
   }
 
   async function readHistory(instrument: ChartSymbol, signal: AbortSignal): Promise<AssetHistory> {
@@ -110,19 +121,25 @@ export function useAssetObservation() {
       if (!symbols.value.length) {
         const loaded = await chartApi.symbols()
         if (requestId !== sequence) return
-        symbols.value = loaded.filter(item => item.timeframes.includes('1d'))
+        updateCatalog(loaded)
         if (!activeSymbolId.value) {
           const initial = symbols.value.find(item => item.id === selected)
             ?? symbols.value.find(item => item.market !== 'usdm' && (item.symbol === selected || item.name === selected))
             ?? symbols.value.find(item => item.id === DEFAULT_SYMBOL)
             ?? symbols.value[0]
-          if (initial) {
-            activeSymbolId.value = initial.id
+          if (initial || selected.includes(':')) {
+            activeSymbolId.value = selected.includes(':') ? selected : initial!.id
             return
           }
         }
       }
-      const current = symbols.value.find(item => item.id === activeSymbolId.value)
+      let current = symbols.value.find(item => item.id === activeSymbolId.value)
+      if (!current && activeSymbolId.value) {
+        const resolved = await chartApi.symbols(activeSymbolId.value)
+        if (requestId !== sequence) return
+        registerSymbols(resolved)
+        current = symbols.value.find(item => item.id === activeSymbolId.value)
+      }
       if (!current) throw new Error(t('observation.unsupported'))
       const history = await readHistory(current, signal)
       if (requestId !== sequence) return
@@ -145,5 +162,5 @@ export function useAssetObservation() {
     void load()
   })
   onBeforeUnmount(() => { disposed = true; sequence++; controller?.abort() })
-  return { symbols, activeSymbolId, basis, data, stats, instrument, isIndex, stale, loading, error, selectSymbol, load, refreshSymbols }
+  return { symbols, activeSymbolId, basis, data, stats, instrument, isIndex, stale, loading, error, selectSymbol, load, refreshSymbols, registerSymbols }
 }

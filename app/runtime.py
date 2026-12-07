@@ -84,6 +84,7 @@ class SystemRuntimeServices:
     currency_rates: "CurrencyRateService"
     llm_config: "LlmConfigService"
     llm_clients: "LLMClientFactory | None" = None
+    binance_account: "object | None" = None
 
 
 @dataclass(slots=True)
@@ -290,6 +291,8 @@ def build_app_runtime_services(role: RuntimeRole | None = None) -> AppRuntimeSer
         realtime = RealtimeService()
         currency_rates = CurrencyRateService()
         llm_config = LlmConfigService()
+        from app.services.binance_account_service import BinanceAccountService
+        binance_account = BinanceAccountService()
         llm_clients = LLMClientFactory(llm_config)
         binance_research_store = BinanceMarketResearchStore(database_runtime=database_runtime)
         binance_intel = BinanceMarketIntelService(
@@ -390,6 +393,7 @@ def build_app_runtime_services(role: RuntimeRole | None = None) -> AppRuntimeSer
                 currency_rates=currency_rates,
                 llm_config=llm_config,
                 llm_clients=llm_clients,
+                binance_account=binance_account,
             ),
             market=MarketRuntimeServices(
                 exchange_gateway=exchange_gateway,

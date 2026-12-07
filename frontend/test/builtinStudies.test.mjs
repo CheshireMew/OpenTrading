@@ -31,7 +31,7 @@ const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-7,
 const wma = (values, n) => values.slice(-n).reduce((sum, value, index) => sum + value * (index + 1), 0) / (n * (n + 1) / 2)
 
 test('all catalog studies compile, calculate every plot, expose editable inputs and support persistent alerts', async t => {
-  assert.equal(new Set(BUILTIN_STUDIES.map(item => item.id)).size, 43)
+  assert.equal(new Set(BUILTIN_STUDIES.map(item => item.id)).size, 44)
   for (const study of BUILTIN_STUDIES) await t.test(study.key, async () => {
     const data=study.key==='pivot-points'?Array.from({length:3000},(_,index)=>({...bars[index%bars.length],time:bars[0].time+index*60000,closeTime:bars[0].time+(index+1)*60000})):bars
     const { prepared, model } = await evaluate(study,{},data)
@@ -44,6 +44,56 @@ test('all catalog studies compile, calculate every plot, expose editable inputs 
     models.set(study.key, model)
     normalizeTechnicalSpec({ version: 1, kind: 'pine', timeframe: '1m', source: study.source })
   })
+})
+
+test('LazyBear VMA starts at price and matches the closed-form response on a rising series', async () => {
+  const study = builtinStudy('builtin-study:opentrading:vma-lb')
+  const data = bars.slice(0, 24).map((bar, i) => ({ ...bar, close: 100 + i }))
+  const { prepared, model } = await evaluate(study, {}, data)
+  assert.equal(prepared.meta.overlay, true)
+  assert.equal(prepared.inputs.find(input => input.key === 'l').defval, 6)
+  const series = model.series.find(item => item.title === 'VMA')
+  assert.equal(series.points.length, data.length)
+  for (const [i, point] of series.points.entries()) near(point.value, 100 + i - 5 * (1 - (5 / 6) ** i))
+  assert.equal(series.style.width, 3)
+  assert.ok(series.points.every(point => point.color === '#FF9800'))
+  assert.deepEqual(model.barColors ?? [], [])
+})
+
+test('LazyBear VMA stays finite on flat prices, recovers when trading resumes, and supports a one-bar period', async () => {
+  const study = builtinStudy('builtin-study:opentrading:vma-lb')
+  const data = bars.map(bar => ({ ...bar, close: 123.5 }))
+  const flat = await evaluate(study, {}, data)
+  assert.ok(flat.model.series[0].points.every(point => point.value === 123.5))
+  const resumed = [...data, ...bars.slice(0, 3).map((bar, i) => ({ ...bar,
+    time: data.at(-1).time + (i + 1) * step, close: 129.5 + 6 * i }))]
+  const recovered = await evaluate(study, {}, resumed)
+  const points = recovered.model.series[0].points
+  assert.ok(points.every(point => Number.isFinite(point.value)))
+  near(points.at(-3).value, 124.5)
+  assert.ok(points.at(-1).value > points.at(-3).value)
+  const one = await evaluate(study, { l: 1, src: 'open' })
+  for (const [i, point] of one.model.series[0].points.entries()) near(point.value, bars[i].open)
+})
+
+test('LazyBear VMA freezes and resumes across reversals; line and candle coloring are independent', async () => {
+  const study = builtinStudy('builtin-study:opentrading:vma-lb')
+  const closes = [100, 102, 104, 103, 101, 101, 101, 105, 106, 99, 98, 97]
+  const data = bars.slice(0, closes.length).map((bar, i) => ({ ...bar, close: closes[i] }))
+  // With a two-bar normalization window, gain alternates between 0 and 1/2.
+  const expected = [100, 101, 102.5, 102.5, 102.5, 102.5, 101.75, 101.75, 103.875, 103.875, 100.9375, 98.96875]
+  const colors = ['#2196F3', '#4CAF50', '#4CAF50', '#2196F3', '#2196F3', '#2196F3', '#F23645', '#2196F3', '#4CAF50', '#2196F3', '#F23645', '#F23645']
+  const both = await evaluate(study, { l: 2, std: true, bc: true }, data)
+  assert.deepEqual(both.model.series[0].points.map(point => point.value), expected)
+  assert.deepEqual(both.model.series[0].points.map(point => point.color), colors)
+  assert.deepEqual(both.model.barColors.map(point => point.color), colors)
+  const candlesOnly = await evaluate(study, { l: 2, std: false, bc: true, lineColor: '#AABBCC' }, data)
+  assert.deepEqual(candlesOnly.model.series[0].points.map(point => point.value), expected)
+  assert.ok(candlesOnly.model.series[0].points.every(point => point.color === '#AABBCC'))
+  assert.deepEqual(candlesOnly.model.barColors.map(point => point.color), colors)
+  const lineOnly = await evaluate(study, { l: 2, std: true, bc: false }, data)
+  assert.deepEqual(lineOnly.model.series[0].points.map(point => point.color), colors)
+  assert.deepEqual(lineOnly.model.barColors ?? [], [])
 })
 
 test('moving averages, momentum, volume, channels and volatility match independent numeric references', () => {

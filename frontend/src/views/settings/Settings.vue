@@ -2,7 +2,7 @@
   <div class="app-page">
     <div class="app-page-inner-wide settings-page-inner">
       <header class="app-workspace-header"><h1 class="app-title">{{ $t('settings.title') }}</h1></header>
-      <nav class="settings-section-nav" :aria-label="$t('settings.title')"><a href="#settings-preferences">{{ $t('workspaceViews.preferences') }}</a><a href="#settings-browser-data">{{ $t('chartWorkspace.browserDataTitle') }}</a><a v-if="!PUBLIC_SITE" href="#settings-model">{{ $t('workspaceViews.model') }}</a><a href="#settings-runtime">{{ $t('ui.runtime') }}</a></nav>
+      <nav class="settings-section-nav" :aria-label="$t('settings.title')"><a href="#settings-preferences">{{ $t('workspaceViews.preferences') }}</a><a href="#settings-browser-data">{{ $t('chartWorkspace.browserDataTitle') }}</a><a v-if="!PUBLIC_SITE" href="#settings-binance">{{ $t('settings.binanceAccount') }}</a><a v-if="!PUBLIC_SITE" href="#settings-model">{{ $t('workspaceViews.model') }}</a><a href="#settings-runtime">{{ $t('ui.runtime') }}</a></nav>
 
       <section id="settings-preferences" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('ui.preferences') }}</h2></div><div>
         <div class="grid gap-4 md:grid-cols-3">
@@ -25,6 +25,7 @@
       </div></section>
 
       <BrowserDataSettings />
+      <BinanceAccountSettings v-if="!PUBLIC_SITE" />
 
       <section v-if="!PUBLIC_SITE" id="settings-model" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('settings.llmProvider') }}</h2></div><div>
         <span v-if="llmLoading" role="status" aria-live="polite" class="sr-only">{{ $t('settings.loading') }}</span>
@@ -130,6 +131,7 @@ defineOptions({ name: 'Settings' })
 import AppCurrencySelect from '@/components/AppCurrencySelect.vue'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import BrowserDataSettings from '@/components/chartWorkspace/BrowserDataSettings.vue'
+import BinanceAccountSettings from '@/components/settings/BinanceAccountSettings.vue'
 import AppLanguageSelect from '@/components/AppLanguageSelect.vue'
 import AppTimezoneSelect from '@/components/AppTimezoneSelect.vue'
 import { useDateTime } from '@/composables/useDateTime'

@@ -58,7 +58,7 @@
 
               <div class="metric-card-readout">
                 <div class="min-w-0 text-2xl font-semibold text-slate-950 dark:text-white">{{ card.valueLabel }}</div>
-                <div class="text-right text-xs app-muted">{{ card.lastUpdatedLabel }}</div>
+                <div class="text-left text-xs app-muted">{{ card.lastUpdatedLabel }}</div>
               </div>
 
               <div class="metric-card-chart">
@@ -100,6 +100,7 @@ import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import AppLayoutSwitch from "@/components/AppLayoutSwitch.vue"
 import { usePageLayout } from "@/composables/usePageLayout"
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { nextTick, computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import IndicatorChart from '@/components/IndicatorChart.vue'
@@ -113,6 +114,7 @@ const { t } = useI18n()
 const { loading, error, groups, totalCount, load, refresh, changeDays } = useMarketSignalIndicators()
 
 const activeGroup = ref('all')
+rememberPreferences('market-signals', { activeGroup }, { activeGroup: value => ['all', 'cycle', 'stablecoins', 'mining'].includes(value) })
 const visibleGroups = computed(() => activeGroup.value === 'all' ? groups.value : groups.value.filter(group => group.definition.id === activeGroup.value))
 
 const changeToneClass = (value: number | null) => {
@@ -172,7 +174,7 @@ const selectIndicator = (id: string) => { selectedId.value = selectedId.value ==
 .signal-compact-list button { display:grid; grid-template-columns:minmax(180px,1fr) minmax(100px,.6fr) 170px 140px; gap:12px; align-items:center; width:100%; padding:10px 12px; text-align:left; border-bottom:1px solid var(--ui-border); font-size:13px; }
 .signal-compact-list button:hover,.signal-compact-list button[aria-expanded=true] { background:var(--ui-hover); }
 .signal-list-value { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
-.signal-compact-list time { color:var(--ui-muted); font-size:11px; text-align:right; }
+.signal-compact-list time { color:var(--ui-muted); font-size:11px; text-align: left; }
 @container app-content (max-width:48rem) { .signal-compact-list button { grid-template-columns:minmax(0,1fr) auto; gap:8px 16px; } .signal-compact-list time { grid-column:1; text-align:left; grid-row:2; } }
 </style>
 

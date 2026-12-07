@@ -123,7 +123,7 @@ watch(()=>props.workspace,(workspace,_old,cleanup)=>{
 .cw-paper-settings .cw-paper-checkbox{display:flex;align-items:center;gap:8px}
 .cw-paper-checkbox input{width:15px;min-height:15px;margin:0;accent-color:var(--vela-selected-bg)}
 .cw-paper-settings dl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;margin:0;font-size:12px}
-.cw-paper-settings dt{color:var(--vela-fg-muted)}.cw-paper-settings dd{margin:0;text-align:right}
+.cw-paper-settings dt{color:var(--vela-fg-muted)}.cw-paper-settings dd{margin:0;text-align: left}
 .cw-paper-hint{margin:0;color:var(--vela-fg-muted);font-size:11px;line-height:1.7}
 .cw-paper-actions{display:flex;justify-content:flex-end}
 .cw-paper-actions button{background:var(--vela-selected-bg);color:var(--vela-selected-fg)}

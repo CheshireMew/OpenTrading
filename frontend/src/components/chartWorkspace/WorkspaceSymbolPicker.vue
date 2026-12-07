@@ -3,7 +3,7 @@
     <div v-if="open" class="workspace-dialog-backdrop" @click.self="open = false">
       <section ref="dialogRef" tabindex="-1" class="workspace-dialog symbol-picker" role="dialog" aria-modal="true" :aria-label="cw(title)">
         <header><strong>{{ cw(title) }}</strong><button class="app-icon-button" type="button" :aria-label="cw('close')" @click="open = false"><XMarkIcon class="h-4 w-4" /></button></header>
-        <input ref="searchInput" v-model="query" class="app-control" type="search" :aria-label="cw('searchSymbolHint')" :placeholder="cw('searchSymbolHint')" />
+        <input ref="searchInput" v-model="query" class="app-control" type="search" maxlength="128" :aria-label="cw('searchSymbolHint')" :placeholder="cw('searchSymbolHint')" @keydown.enter="selectFirst" />
         <div class="symbol-filters">
           <button v-for="filter in filters" :key="filter.value" type="button" class="app-segment-button" :class="{ 'is-active': market === filter.value }" :aria-pressed="market === filter.value" @click="market = filter.value">{{ cw(filter.label) }}</button>
         </div>
@@ -13,7 +13,7 @@
           </button>
           <p v-if="!results.length && !searching && !searchError">{{ cw('noSymbols') }}</p>
           <p v-if="searching" role="status">{{ cw(isOnchainAddressQuery(query)?'searchingOnchain':'searchingSymbols') }}</p>
-          <p v-else-if="searchError" role="alert">{{ cw(isOnchainAddressQuery(query)?'onchainSearchFailed':'symbolSearchFailed') }}</p>
+          <p v-else-if="searchError" role="alert">{{ cw(isOnchainAddressQuery(query)?'onchainSearchFailed':'symbolSearchFailed') }} <button type="button" class="underline" @click="searchAttempt++">{{ cw('retryRequest') }}</button></p>
         </div>
       </section>
     </div>
@@ -24,24 +24,35 @@
 import { computed, ref, watch } from 'vue'
 import { XMarkIcon } from '@heroicons/vue/24/outline'
 import { useModalDialog } from '@/composables/useModalDialog'
+import { readPreferences, rememberPreferences } from '@/composables/rememberPreferences'
 import type { ChartSymbol } from '@/modules/chartWorkspace/api'
 import { chartApi } from '@/modules/chartWorkspace/api'
 import { cw, workspaceMarketLabel, symbolName } from '@/modules/chartWorkspace/locale'
-import { isOnchainAddressQuery, matchesChartSymbol } from '@/modules/chartWorkspace/symbolSearch'
+import { isOnchainAddressQuery, searchChartSymbols } from '@/modules/chartWorkspace/symbolSearch'
 
 const props = defineProps<{ symbols: ChartSymbol[]; title: 'addWatch' | 'switchSymbol' | 'addComparison'; initialQuery?: string }>()
 const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ select: [id: string]; preload: [id: string]; discovered: [symbols: ChartSymbol[]] }>()
 const query = ref('')
-watch(() => [open.value, props.initialQuery] as const, ([visible, seed]) => { if (visible && seed !== undefined) query.value = seed })
 const market = ref('all')
+rememberPreferences('symbol-picker', { market }, { market: value => ['all', 'spot', 'usdm', 'stock', 'etf', 'alpha', 'web3', 'index', 'fx', 'commodity'].includes(value) })
 const searchInput = ref<HTMLInputElement>()
 const remote = ref<ChartSymbol[]>([]), searching = ref(false), searchError = ref(false)
+const searchAttempt = ref(0)
+watch(() => [open.value, props.initialQuery] as const, ([visible, seed], previous) => {
+  if (!visible) return
+  if (!previous?.[0]) {
+    const saved = readPreferences('symbol-picker').market
+    if (typeof saved === 'string' && ['all', 'spot', 'usdm', 'stock', 'etf', 'alpha', 'web3', 'index', 'fx', 'commodity'].includes(saved)) market.value = saved
+    query.value = seed ?? ''
+  }
+  else if (seed !== undefined) query.value = seed
+}, { immediate: true })
 const filters = [{ value: 'all', label: 'all' }, { value: 'spot', label: 'spot' }, { value: 'usdm', label: 'perpetual' }, { value: 'stock', label: 'stock' }, { value: 'etf', label: 'etf' }, { value: 'alpha', label: 'alpha' }, { value: 'web3', label: 'web3' }, { value: 'index', label: 'index' }, { value: 'fx', label: 'fx' }, { value: 'commodity', label: 'commodity' }]
-const results = computed(() => [...new Map([...props.symbols, ...remote.value].map(item => [item.id, item])).values()].filter(item => (market.value === 'all' || item.market === market.value)
-  && (remote.value.some(result=>result.id===item.id) || matchesChartSymbol(item, query.value) || workspaceMarketLabel(item.id).toLowerCase().includes(query.value.trim().toLowerCase()))).slice(0, 100))
+const results = computed(() => searchChartSymbols(props.symbols, query.value, item => workspaceMarketLabel(item.id), remote.value)
+  .filter(item => market.value === 'all' || item.market === market.value).slice(0, 100))
 const { dialogRef } = useModalDialog(open, () => { open.value = false }, searchInput)
-watch([open, query, market], ([isOpen, text, category], _, cleanup) => {
+watch([open, query, market, searchAttempt], ([isOpen, text, category], _, cleanup) => {
   remote.value = []; searching.value = false; searchError.value = false
   if (!isOpen || !text.trim() || !(isOnchainAddressQuery(text)||['all','stock','etf'].includes(category)&&!/^0x/i.test(text.trim()))) return
   const abort = new AbortController()
@@ -55,7 +66,13 @@ watch([open, query, market], ([isOpen, text, category], _, cleanup) => {
       .finally(() => { if (!abort.signal.aborted) searching.value = false })
   }, 300)
   cleanup(() => { clearTimeout(timer); abort.abort() })
-})
+}, { immediate: true })
+function selectFirst(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
+  event.preventDefault()
+  const first = results.value[0]
+  if (first) pick(first.id)
+}
 function pick(id: string) {
   emit('select', id)
   open.value = false

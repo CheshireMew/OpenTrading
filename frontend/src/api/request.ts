@@ -79,8 +79,10 @@ const attachInterceptors = (client: AxiosInstance) => {
         },
         (error: unknown) => {
             if (!isRequestCanceled(error)) {
-                console.error('API Request Failed:', error)
-                return Promise.reject(normalizeApiError(error))
+                const safeError = normalizeApiError(error)
+                // Axios errors retain request bodies, including local secret forms.
+                console.error('API Request Failed:', safeError)
+                return Promise.reject(safeError)
             }
             return Promise.reject(error)
         }

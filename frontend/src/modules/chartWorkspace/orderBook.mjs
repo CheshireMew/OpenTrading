@@ -1,4 +1,6 @@
 const powers = n => 10n ** BigInt(n)
+export const BOOK_GROUPINGS = [1, 5, 10, 50, 100]
+export const BOOK_DISPLAY_INTERVALS = [500, 1000, 2000]
 export { decimal as bookDecimal, fixed as bookDecimalString }
 function decimal(value) {
   const text = String(value), match = /^(\d+)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text)
@@ -34,7 +36,7 @@ export function parseBook(message, symbol) {
 }
 
 export function aggregateBook(book, tickSize, multiple = 1, quote = false) {
-  if (![1, 5, 10, 50, 100].includes(multiple)) throw Error('Invalid book grouping')
+  if (!BOOK_GROUPINGS.includes(multiple)) throw Error('Invalid book grouping')
   const tick = decimal(tickSize)
   if (tick.units <= 0n) throw Error('Invalid price increment')
   const group = (rows, ask) => {
@@ -55,6 +57,56 @@ export function aggregateBook(book, tickSize, multiple = 1, quote = false) {
   const bids = group(book.bids, false), asks = group(book.asks, true)
   const bid = Number(book.bids[0].price), ask = Number(book.asks[0].price), mid = (ask + bid) / 2
   return { bids, asks, spread: ask - bid, spreadPercent: (ask - bid) / mid * 100, mid }
+}
+
+// Batch only the visible ladder. Execution consumers keep every source snapshot.
+export function createBookDisplay({ publish, interval = 1000, now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {
+  let pending, timer, paintedAt, paused = false
+  const clear = () => {
+    if (timer !== undefined) cancel(timer)
+    timer = pending = paintedAt = undefined
+  }
+  const flush = () => {
+    if (paused) return
+    const value = pending
+    if (timer !== undefined) cancel(timer)
+    timer = pending = undefined
+    if (!value) return
+    paintedAt = value.status === 'live' && value.book ? now() : undefined
+    publish(value)
+  }
+  const queue = () => {
+    if (paused || !pending) return
+    const elapsed = paintedAt === undefined ? interval : now() - paintedAt
+    if (elapsed >= interval) flush()
+    else if (timer === undefined) timer = schedule(flush, interval - elapsed)
+  }
+  const push = value => {
+    if (value.status !== 'live' || !value.book) {
+      clear()
+      if (paused) pending = value
+      else publish(value)
+      return
+    }
+    pending = value
+    queue()
+  }
+  const setPaused = value => {
+    if (paused === value) return
+    paused = value
+    if (timer !== undefined) cancel(timer)
+    timer = undefined
+    if (!paused) flush()
+  }
+  const setInterval = value => {
+    if (!Number.isFinite(value) || value <= 0) throw Error('Invalid book display interval')
+    if (interval === value) return
+    interval = value
+    if (timer !== undefined) cancel(timer)
+    timer = undefined
+    queue()
+  }
+  return { push, clear, setPaused, setInterval }
 }
 
 export function connectOrderBook({ url, symbol, publish, socket = value => new WebSocket(value), now = Date.now, schedule = setTimeout, cancel = clearTimeout }) {

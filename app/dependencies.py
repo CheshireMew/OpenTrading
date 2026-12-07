@@ -48,6 +48,13 @@ def get_llm_config_service(connection: HTTPConnection) -> "LlmConfigService":
     return get_runtime_services(connection).require_api().system.llm_config
 
 
+def get_binance_account_service(connection: HTTPConnection):
+    service = get_runtime_services(connection).require_api().system.binance_account
+    if service is None:
+        raise RuntimeError("Binance account service is not initialized")
+    return service
+
+
 def get_tools_app_service(connection: HTTPConnection) -> "ToolsAppService":
     return get_runtime_services(connection).require_api().tools.app
 

@@ -1,4 +1,5 @@
-import { computed, reactive, ref, watch, type Ref } from 'vue'
+import { computed, reactive, ref, watch, toRef, type Ref } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import type { DataProvider, BarRange, OHLCV, Vela } from '@luxalgo/vela'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { chartApi, type ChartBar, type ChartSymbol } from './api'
@@ -61,6 +62,11 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
   const sourceListeners = new Set<(event: ReplaySourceBar) => void>(), sessionId = ref('')
   const sourceStep = ref('1m'), symbol = ref<ChartSymbol>(), timeframe = ref('5m'), cellId = ref('')
   const synchronized=ref(false),stepInterval=ref('source')
+  const stopReplayPreferences = rememberPreferences('replay', { speed, amount, synchronized, stepInterval, initialBalance: toRef(account, 'initialBalance') }, {
+    speed: value => [1, 2, 5, 10, 30, 60, 120].includes(value), amount: value => value > 0, initialBalance: value => value > 0,
+    stepInterval: value => value === 'source' || /^[1-9]\d*[smhdwM]$/.test(value),
+  })
+  clock.setSpeed(speed.value, performance.now())
   let stepBusy=false,cancelStep=false,stepSettled:Promise<void>=Promise.resolve()
   const stepOptions=computed(()=>[...new Set([...(symbol.value?.timeframes??[]),timeframe.value])].filter(tf=>sourceStep.value==='1d'||periodDuration(tf)<=86400000))
   let journalTracker:ReturnType<PaperJournal['track']>|undefined
@@ -553,7 +559,7 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
   }, 50)
   const visibility = () => { if (document.hidden) pause() }
   document.addEventListener('visibilitychange', visibility)
-  function dispose() { stopPreferences();journalTracker?.finish(now.value); journalTracker?.dispose();account.onChange=undefined;disposed = true; pause(); generation++; viewEpoch++;viewAbort?.abort();abort.abort();void peers.dispose();clearInterval(timer); document.removeEventListener('visibilitychange', visibility); listeners.clear(); pulses.clear(); sourceListeners.clear() }
+  function dispose() { stopPreferences();stopReplayPreferences();journalTracker?.finish(now.value); journalTracker?.dispose();account.onChange=undefined;disposed = true; pause(); generation++; viewEpoch++;viewAbort?.abort();abort.abort();void peers.dispose();clearInterval(timer); document.removeEventListener('visibilitychange', visibility); listeners.clear(); pulses.clear(); sourceListeners.clear() }
   async function setSynchronized(value:boolean){pause();await advancing;synchronized.value=value;loading.value=true;try{await peers.reconcile()}catch(cause){synchronized.value=false;await peers.clear();report(cause)}finally{loading.value=false;changed()}}
   async function reconcileLayout(){
     if(!active.value)return

@@ -1,6 +1,35 @@
 // This file is generated from backend FastAPI route contracts.
 // Do not edit manually.
 
+export interface BinanceAccountConfigResponse {
+  configured: boolean
+  apiKeyPreview?: string
+  apiSecretSet?: boolean
+  markets?: Array<"spot" | "usdm" | "coinm">
+  historyDays?: 7 | 30 | 90
+  readOnly?: boolean | null
+  checkedAt?: number | null
+  ipRestricted?: boolean | null
+}
+
+export interface BinanceAccountUpdateRequest {
+  apiKey?: string | null
+  apiSecret?: string | null
+  markets: Array<"spot" | "usdm" | "coinm">
+  historyDays?: 7 | 30 | 90 | null
+}
+
+export interface BinanceTradeHistoryResponse {
+  symbol: string
+  start: number
+  end: number
+  updatedAt: number
+  trades: Array<BinanceAccountTrade>
+  sources: Array<string>
+  complete: boolean
+  warnings: Array<string>
+}
+
 export interface DataHealthResponse {
   status: "healthy" | "degraded" | "empty"
   checkedAt: string
@@ -64,6 +93,21 @@ export interface LlmProviderConfigUpdateRequest {
   reasoningEnabled?: boolean
 }
 
+export interface BinanceAccountTrade {
+  id: string
+  tradeId: string
+  orderId: string
+  market: "spot" | "usdm" | "coinm"
+  symbol: string
+  time: number
+  price: number
+  quantity: number
+  side: "BUY" | "SELL"
+  positionSide: string
+  realizedPnl?: number | null
+  settlementAsset: string
+}
+
 export interface DataRepairCoverageResponse {
   complete: boolean
   startDate: string
@@ -123,4 +167,10 @@ export interface SystemRuntimeConfigResponse {
   database_engine: string
   database_source: string
   cache_backend: string
+}
+
+export interface GetBinanceTradeHistoryQueryParams {
+  symbol: string
+  days?: number | null
+  refresh?: boolean
 }

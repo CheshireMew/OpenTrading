@@ -1,7 +1,13 @@
 import { idbValue, personalTransaction } from './browserDatabase'
 import { getLocalStorage } from '@/utils/storage'
 
-export const isBackupPreference = (key: string) => ['locale', 'theme', 'opentrading_user_preferences', 'opentrading:macro-signals:section', 'opentrading:asset-observation-symbol', 'opentrading:price-alert-defaults', 'opentrading:paper-capital', 'opentrading:paper-costs', 'opentrading:paper-margin', 'opentrading.chart.periods', 'opentrading.chart.drawing-templates', 'opentrading.chart.indicator-templates'].includes(key) || key.startsWith('opentrading:layout:')
+const PREFERENCE_KEYS = new Set([
+  'locale', 'theme', 'opentrading_user_preferences', 'opentrading:sidebar-collapsed', 'opentrading:macro-signals:section',
+  'opentrading:asset-observation-symbol', 'opentrading:equity-catalog-layout', 'opentrading:price-alert-defaults',
+  'opentrading:pattern-search-defaults', 'opentrading:paper-capital', 'opentrading:paper-costs', 'opentrading:paper-margin',
+  'opentrading.chart.periods', 'opentrading.chart.drawing-templates', 'opentrading.chart.indicator-templates',
+])
+export const isBackupPreference = (key: string) => PREFERENCE_KEYS.has(key) || ['opentrading:layout:', 'opentrading:preferences:', 'opentrading_page_snapshot:'].some(prefix => key.startsWith(prefix))
 export const IMPORTED_PREFERENCES_KEY = 'imported-preferences'
 
 /** localStorage is a mirror. The committed import remains recoverable if its

@@ -284,6 +284,8 @@ import AppLoadingState from '@/components/AppLoadingState.vue'
 import { useI18n } from 'vue-i18n'
 import SymbolSearchBox from '@/components/SymbolSearchBox.vue'
 import { useDateTime } from '@/composables/useDateTime'
+import { toRef } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import { useResearchWorkbench } from '@/modules/research'
 import type { MarketSymbolSearchItem } from '@/modules/market/contracts'
 
@@ -320,6 +322,11 @@ const noteForm = reactive({ kind: 'update' as 'thesis' | 'update' | 'review' | '
 const alertMetrics = ['price', 'price_change_24h', 'breakout_score', 'funding_rate_pct', 'oi_change_1h_pct', 'rsi'] as const
 const alertOperators = ['gt', 'gte', 'lt', 'lte', 'crosses_above', 'crosses_below', 'between', 'outside'] as const
 const alertForm = reactive({ name: '', metric: 'price', operator: 'crosses_above', threshold: '' as string | number, secondaryThreshold: '' as string | number, cooldownMinutes: 60, windows: false })
+rememberPreferences('research-workbench', { activeTab, noteKind: toRef(noteForm, 'kind'), alertMetric: toRef(alertForm, 'metric'), alertOperator: toRef(alertForm, 'operator'), alertCooldown: toRef(alertForm, 'cooldownMinutes'), alertWindows: toRef(alertForm, 'windows') }, {
+  activeTab: value => tabs.includes(value), noteKind: value => ['thesis', 'update', 'review', 'decision'].includes(value),
+  alertMetric: value => (alertMetrics as readonly string[]).includes(value), alertOperator: value => (alertOperators as readonly string[]).includes(value),
+  alertCooldown: value => value >= 0 && value <= 10080,
+})
 
 const filteredEvents = computed(() => (workbench.value.events || []).filter((event) => (
   !activeItem.value || event.symbol === activeItem.value.symbol || event.entityId === activeItem.value.id

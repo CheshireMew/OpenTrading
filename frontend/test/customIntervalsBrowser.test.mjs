@@ -35,7 +35,7 @@ test('grouped interval stars control the only shortcut bar, retain choices on re
       const quick=()=>[...document.querySelectorAll('.cw-period-favorites button')].map(button=>button.dataset.timeframe);
       const initial=quick();row('1m').querySelector('[data-period-favorite]').click();await waitFor(()=>!quick().includes('1m'));
       row('3m').querySelector('[data-period-favorite]').click();await waitFor(()=>quick().includes('3m'));
-      const changed=quick(),onlyOneBar=document.querySelectorAll('.cw-header>.cw-periods').length===1;
+      const changed=quick(),onlyOneBar=document.querySelectorAll('.cw-header .cw-periods').length===1;
       row('3m').querySelector('.cw-period-option').click();await waitFor(()=>backendTimeframe(workspace.active.timeframe)==='3m');await workspace.active.chart.historyComplete();await settle();
       const selected={period:backendTimeframe(workspace.active.timeframe),duration:renderer().drawingBars.at(-1).closeTime-renderer().drawingBars.at(-1).time,
         active:document.querySelector('.cw-period-favorites button[data-timeframe="3m"]').getAttribute('aria-pressed'),titlePeriods:[...workspace.active.host.querySelector('.cw-cell-timeframe').options].map(option=>option.value)};

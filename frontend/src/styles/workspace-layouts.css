@@ -5,9 +5,10 @@
 .market-quick-list { display:flex; flex-direction:column; max-height:760px; overflow:auto; border:1px solid var(--ui-border); border-radius:6px; background:var(--ui-panel); }
 .market-quick-list > button { display:flex; gap:12px; align-items:center; justify-content:space-between; padding:15px; text-align:left; min-height:66px; border-bottom:1px solid var(--ui-border); }
 .market-quick-list > button:hover,.market-quick-list > button[aria-pressed=true] { background:var(--ui-hover); }
-.market-quick-list strong { color:var(--ui-title); display:block; font-size:14px; }
+.market-quick-list > button > span:first-child { flex:1; min-width:0; }
+.market-quick-list strong { color:var(--ui-title); display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
 .market-quick-list small { color:var(--ui-muted); display:block; margin-top:4px; font-size:11px; }
-.market-quick-list .market-list-value { text-align:right; font-variant-numeric:tabular-nums; font-size:14px; }
+.market-quick-list .market-list-value { flex:0 0 min(112px,50%); min-width:0; text-align: left; font-variant-numeric:tabular-nums; font-size:14px; }
 .market-row-clickable { cursor:pointer; }
 .market-row-clickable:hover { background:var(--ui-hover); }
 .market-filters { min-width:0; display:flex; flex-direction:column; gap:16px; }

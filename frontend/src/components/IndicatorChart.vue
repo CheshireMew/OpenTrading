@@ -26,7 +26,8 @@ const props = defineProps({
   height: {
     type: String,
     default: 'h-48'
-  }
+  },
+  preferenceKey: String,
 })
 
 const { theme } = useTheme()
@@ -106,7 +107,7 @@ const getChartOption = (indicator, isDark) => {
 
 const { chartContainer, renderChart, navigation, timeDomain, visibleTimeRange, timePoints, setTimeRange } = useEcharts(() => (
   props.indicator?.history ? getChartOption(props.indicator, theme.value === 'dark') : {}
-), { externalTimeRange: true, dataKey: () => props.indicator?.indicator_id || props.indicator?.name })
+), { externalTimeRange: true, dataKey: () => props.indicator?.indicator_id || props.indicator?.name, preferenceKey: () => props.preferenceKey || 'indicator:' + (props.indicator?.indicator_id || props.indicator?.name) })
 
 watch(() => props.indicator, () => {
   renderChart()

@@ -1,0 +1,344 @@
+//@version=6
+indicator("BTC EMA20 · 收盘入场／候选突破／动量退出", overlay=true, behind_chart=false, max_labels_count=500, max_lines_count=100)
+
+// 完整条件成立：当根收盘成交。条件尚未完整：冻结候选K高低点，后续盘中突破成交。
+// 只有一个仓位方向，任何反手都先平旧仓再开新仓。收盘入场不回查入场前的高低点止损。
+// 初始止损固定在信号或候选K极值外0.1ATR。候选突破价加减一个最小跳动。
+// 动量：最近6根顺方向推进>=1ATR，且效率=净位移/逐根位移绝对值之和>=0.6。
+// 强时停止收紧已建立的保护底线，并采用收盘破EMA退出；弱时继续前一根K外0.1ATR。
+// 动量判断只影响下一根；已经发生的止损不能因本根收盘动量变强而撤销。
+// 历史5m若突破价与新止损同根均被触及，按开仓后止损的保守顺序记录，并计入同根歧义。
+
+int reviewStart = input.time(1796565600000, "复盘起点（北京时间12月6日22:00）")
+string exitMode = input.string("前一根K线0.1ATR", "退出方式", options=["前一根K线0.1ATR", "原初始止损＋EMA20收盘", "动量切换"])
+float nearATR = input.float(0.25, "EMA20附近范围 ATR", minval=0.0, step=0.05)
+float initialATR = input.float(0.1, "初始止损缓冲 ATR", minval=0.0, step=0.05)
+float trailATR = input.float(0.1, "前一根K线保护缓冲 ATR", minval=0.0, step=0.05)
+float advanceThreshold = input.float(1.0, "强动量：6根净推进至少几ATR", minval=0.0, step=0.25)
+float efficiencyThreshold = input.float(0.6, "强动量：6根方向效率", minval=0.0, maxval=1.0, step=0.05)
+float notional = input.float(10.0, "每笔固定金额 USDT", minval=0.01)
+float feePercent = input.float(0.045, "单边手续费 %", minval=0.0, step=0.005)
+float markerATR = input.float(0.8, "成交标记离K线距离 ATR", minval=0.3, step=0.2)
+bool showCandidates = input.bool(true, "显示候选标记与固定突破价")
+bool showEMA = input.bool(false, "额外显示EMA（已有原生EMA时无需开启）")
+if barstate.isfirst and timeframe.in_seconds() != 300
+    runtime.error("请使用5分钟K线。")
+
+float feeRate = feePercent / 100.0
+varip float ema = na
+varip float emaSum = 0.0
+varip int emaCount = 0
+varip float atr = na
+varip float atrSum = 0.0
+varip int atrCount = 0
+varip int lastConfirmed = na
+varip int crossPending = 0
+varip bool longRetest = false
+varip bool shortRetest = false
+varip bool previousNear = false
+varip int side = 0
+varip int entryBar = na
+varip bool entryWasIntrabar = false
+varip float entryPrice = na
+varip float protection = na
+varip float frozenBuffer = na
+varip bool strongPrevious = false
+varip int triggerSide = 0
+varip float triggerPrice = na
+varip float triggerStop = na
+varip float triggerBuffer = na
+varip int triggerSource = na
+varip int triggerKind = 0
+varip float realizedGross = 0.0
+varip float totalFees = 0.0
+varip int closedTrades = 0
+varip int ambiguousBars = 0
+varip int signalSide = 0
+varip int signalKind = 0
+varip bool candidateCreated = false
+varip bool strongNow = false
+varip float advanceNow = 0.0
+varip float efficiencyNow = 0.0
+varip string eventText = ""
+varip int eventDirection = 0
+varip int entryCount = 0
+varip int exitCount = 0
+varip int e1 = 0
+varip int e2 = 0
+varip float ep1 = na
+varip float ep2 = na
+varip int x1 = 0
+varip int x2 = 0
+varip int x3 = 0
+varip float xp1 = na
+varip float xp2 = na
+varip float xp3 = na
+varip float activeProtection = na
+varip bool intrabarEntryThisBar = false
+varip bool ambiguityCounted = false
+var line candidateLine = na
+varip int candidateLineEnd = na
+
+if barstate.isnew
+    eventText := ""
+    eventDirection := 0
+    entryCount := 0
+    exitCount := 0
+    e1 := 0
+    e2 := 0
+    ep1 := na
+    ep2 := na
+    x1 := 0
+    x2 := 0
+    x3 := 0
+    xp1 := na
+    xp2 := na
+    xp3 := na
+    signalSide := 0
+    signalKind := 0
+    candidateCreated := false
+    intrabarEntryThisBar := false
+    ambiguityCounted := false
+    activeProtection := side != 0 ? protection : na
+
+bool processClose = barstate.isconfirmed and (na(lastConfirmed) or lastConfirmed != bar_index)
+for phase = 0 to 3
+    bool doClose = false
+    int doOpen = 0
+    float fillPrice = na
+    float newStop = na
+    float newBuffer = na
+    string actionPrefix = ""
+    bool triggerTouch = triggerSide != 0 and triggerSource < bar_index and (triggerSide == 1 ? high >= triggerPrice : low <= triggerPrice)
+    float triggerFill = triggerSide == 1 ? math.max(open, triggerPrice) : math.min(open, triggerPrice)
+    bool stopEligible = side != 0 and (entryBar < bar_index or entryWasIntrabar)
+    bool stopTouch = stopEligible and (side * (open-protection) <= 0 or (side == 1 ? low <= protection : high >= protection))
+    bool reverseFirst = side != 0 and triggerTouch and triggerSide == -side and side * (open-protection) > 0 and (triggerSide == 1 ? triggerFill <= protection : triggerFill >= protection)
+    if phase == 0 and stopTouch and not reverseFirst
+        doClose := true
+        fillPrice := side * (open-protection) <= 0 ? open : protection
+        actionPrefix := "保护"
+    if phase == 1 and triggerTouch
+        if side != triggerSide
+            doClose := side != 0
+            doOpen := triggerSide
+            fillPrice := triggerFill
+            newStop := triggerStop
+            newBuffer := triggerBuffer
+            actionPrefix := "突破"
+            intrabarEntryThisBar := true
+        if crossPending == triggerSide
+            crossPending := 0
+        if triggerSide == 1
+            longRetest := false
+        else
+            shortRetest := false
+        triggerSide := 0
+        candidateLineEnd := bar_index
+    if phase == 2 and intrabarEntryThisBar and side != 0 and (side == 1 ? low <= protection : high >= protection)
+        doClose := true
+        fillPrice := protection
+        actionPrefix := "保护"
+        if not ambiguityCounted and entryPrice != open
+            ambiguousBars += 1
+            ambiguityCounted := true
+    if phase == 3 and processClose
+        float previousEMA = ema
+        if emaCount < 20
+            emaSum += close
+            emaCount += 1
+            if emaCount == 20
+                ema := emaSum / 20.0
+        else
+            ema := close * (2.0/21.0) + ema * (19.0/21.0)
+        float tr = na(close[1]) ? na : math.max(high-low, math.max(math.abs(high-close[1]), math.abs(low-close[1])))
+        if not na(tr)
+            if atrCount < 14
+                atrSum += tr
+                atrCount += 1
+                if atrCount == 14
+                    atr := atrSum / 14.0
+            else
+                atr := (atr * 13.0 + tr) / 14.0
+        bool ready = not na(previousEMA) and not na(ema) and not na(atr) and atr > 0
+        int direction = close > ema ? 1 : close < ema ? -1 : 0
+        bool consecutive = not na(time[1]) and time == time[1]+300000
+        if ready
+            if not consecutive
+                crossPending := 0
+                longRetest := false
+                shortRetest := false
+                previousNear := false
+                triggerSide := 0
+            int previousDirection = close[1] > previousEMA ? 1 : close[1] < previousEMA ? -1 : 0
+            bool nearNow = low <= ema + nearATR*atr and high >= ema-nearATR*atr
+            if consecutive and direction != 0 and direction != previousDirection
+                crossPending := direction
+            if direction == 1
+                shortRetest := false
+            else if direction == -1
+                longRetest := false
+            if crossPending != 0 and direction != 0 and direction != crossPending
+                crossPending := 0
+            if triggerSide != 0 and direction != 0 and direction != triggerSide
+                triggerSide := 0
+                candidateLineEnd := bar_index
+            if nearNow and not previousNear and consecutive
+                triggerSide := 0
+                candidateLineEnd := bar_index
+                if previousDirection == 1
+                    longRetest := true
+                else if previousDirection == -1
+                    shortRetest := true
+            float body = math.abs(close-open)
+            bool longBody = body > 0 and math.max(open,close)-ema >= 0.6*body
+            bool shortBody = body > 0 and ema-math.min(open,close) >= 0.6*body
+            if consecutive and crossPending != 0 and direction == crossPending and (crossPending == 1 ? longBody : shortBody)
+                signalSide := crossPending
+                signalKind := 1
+                crossPending := 0
+            else if consecutive and longRetest and direction == 1 and longBody and close > high[1]
+                signalSide := 1
+                signalKind := 2
+            else if consecutive and shortRetest and direction == -1 and shortBody and close < low[1]
+                signalSide := -1
+                signalKind := 2
+            if signalSide == 1
+                longRetest := false
+            else if signalSide == -1
+                shortRetest := false
+            previousNear := nearNow
+        bool emaExit = side != 0 and (exitMode == "原初始止损＋EMA20收盘" or exitMode == "动量切换" and strongPrevious) and side*(close-ema) < 0
+        bool reverseExit = side != 0 and time >= reviewStart and signalSide == -side
+        if emaExit or reverseExit
+            doClose := true
+            fillPrice := close
+            actionPrefix := reverseExit ? "反向" : "EMA"
+        if time >= reviewStart and signalSide != 0
+            triggerSide := 0
+            candidateLineEnd := bar_index
+            if side == 0 or signalSide == -side
+                doOpen := signalSide
+                fillPrice := close
+                newStop := signalSide == 1 ? low-initialATR*atr : high+initialATR*atr
+                newBuffer := trailATR*atr
+                actionPrefix := signalKind == 1 ? "穿越" : "回踩"
+        // 先计划成交；候选创建在共享成交逻辑完成之后。
+
+    if doClose and side != 0
+        float gross = side*notional*(fillPrice/entryPrice-1.0)
+        realizedGross += gross
+        totalFees += notional*fillPrice/entryPrice*feeRate
+        closedTrades += 1
+        exitCount += 1
+        if exitCount == 1
+            x1 := side
+            xp1 := fillPrice
+        else if exitCount == 2
+            x2 := side
+            xp2 := fillPrice
+        else
+            x3 := side
+            xp3 := fillPrice
+        eventText := eventText + (eventText == "" ? "" : "\n") + (side == 1 ? "平多" : "平空")
+        eventDirection := -side
+        side := 0
+        strongPrevious := false
+    if doOpen != 0 and side == 0
+        side := doOpen
+        entryBar := bar_index
+        entryWasIntrabar := phase == 1
+        entryPrice := fillPrice
+        protection := newStop
+        frozenBuffer := newBuffer
+        totalFees += notional*feeRate
+        entryCount += 1
+        if entryCount == 1
+            e1 := side
+            ep1 := fillPrice
+        else
+            e2 := side
+            ep2 := fillPrice
+        eventText := eventText + (eventText == "" ? "" : "→") + (side == 1 ? "开多" : "开空") + "（" + actionPrefix + "）"
+        eventDirection := side
+        strongPrevious := false
+        if phase == 3
+            intrabarEntryThisBar := false
+
+    if phase == 3 and processClose
+        bool readyAfter = not na(ema) and not na(atr) and atr > 0
+        int directionAfter = close > ema ? 1 : close < ema ? -1 : 0
+        bool adjacentAfter = not na(time[1]) and time == time[1]+300000
+        if readyAfter and time >= reviewStart and signalSide == 0 and triggerSide == 0
+            int candidate = 0
+            int candidateKind = 0
+            if adjacentAfter and crossPending != 0 and directionAfter == crossPending
+                candidate := crossPending
+                candidateKind := 1
+            else if adjacentAfter and longRetest and directionAfter == 1 and close > close[1]
+                candidate := 1
+                candidateKind := 2
+            else if adjacentAfter and shortRetest and directionAfter == -1 and close < close[1]
+                candidate := -1
+                candidateKind := 2
+            if candidate != 0 and side != candidate
+                triggerSide := candidate
+                triggerPrice := candidate == 1 ? high+syminfo.mintick : low-syminfo.mintick
+                triggerStop := candidate == 1 ? low-initialATR*atr : high+initialATR*atr
+                triggerBuffer := trailATR*atr
+                triggerSource := bar_index
+                triggerKind := candidateKind
+                candidateCreated := true
+        float travelled = 0.0
+        if not na(close[6])
+            for j = 0 to 5
+                travelled += math.abs(close[j]-close[j+1])
+        efficiencyNow := travelled > 0 ? math.abs(close-close[6])/travelled : 0.0
+        advanceNow := side != 0 and not na(close[6]) and atr > 0 ? side*(close-close[6])/atr : 0.0
+        strongNow := side != 0 and advanceNow >= advanceThreshold and efficiencyNow >= efficiencyThreshold
+        if side != 0 and (exitMode == "前一根K线0.1ATR" or exitMode == "动量切换" and not strongNow)
+            float nextStop = side == 1 ? low-frozenBuffer : high+frozenBuffer
+            if side*(nextStop-protection) > 0
+                protection := nextStop
+        strongPrevious := strongNow
+        lastConfirmed := bar_index
+
+float markerGap = math.max(nz(atr,high-low)*markerATR, (high-low)*0.35)
+if eventText != ""
+    label.new(bar_index, eventDirection == 1 ? low-markerGap : high+markerGap, eventText, xloc=xloc.bar_index, yloc=yloc.price, style=eventDirection == 1 ? label.style_label_up : label.style_label_down, color=entryCount == 0 ? #565B66 : eventDirection == 1 ? #087F69 : #AE3544, textcolor=color.white, size=size.small)
+if showCandidates and candidateCreated
+    label.new(bar_index, triggerSide == 1 ? low-markerGap*2.5 : high+markerGap*2.5, triggerSide == 1 ? "候多" : "候空", xloc=xloc.bar_index, yloc=yloc.price, style=triggerSide == 1 ? label.style_label_up : label.style_label_down, color=color.new(color.gray,35), textcolor=color.white, size=size.small)
+    candidateLine := line.new(bar_index,triggerPrice,bar_index+1,triggerPrice,color=color.new(color.gray,25),style=line.style_dashed,width=1)
+    candidateLineEnd := bar_index+1
+if showCandidates and not na(candidateLine)
+    if triggerSide != 0
+        candidateLineEnd := bar_index+1
+    line.set_x2(candidateLine,candidateLineEnd)
+
+float floatingGross = side != 0 ? side*notional*(close/entryPrice-1.0) : 0.0
+plot(ema,"EMA20",color=#F5A623,display=showEMA ? display.all : display.data_window)
+plot(e1,"入场1方向",display=display.data_window)
+plot(ep1,"入场1价格",display=display.data_window)
+plot(e2,"入场2方向",display=display.data_window)
+plot(ep2,"入场2价格",display=display.data_window)
+plot(x1,"退出1方向",display=display.data_window)
+plot(xp1,"退出1价格",display=display.data_window)
+plot(x2,"退出2方向",display=display.data_window)
+plot(xp2,"退出2价格",display=display.data_window)
+plot(x3,"退出3方向",display=display.data_window)
+plot(xp3,"退出3价格",display=display.data_window)
+plot(side,"持仓方向",display=display.data_window)
+plot(activeProtection,"本根开始保护价",display=display.data_window)
+plot(side != 0 ? protection : na,"下一根保护价",display=display.data_window)
+plot(triggerSide,"候选方向",display=display.data_window)
+plot(triggerSide != 0 ? triggerPrice : na,"固定突破价",display=display.data_window)
+plot(strongPrevious ? 1 : 0,"下一根强动量模式",display=display.data_window)
+plot(advanceNow,"6根顺向推进 ATR",display=display.data_window)
+plot(efficiencyNow,"6根方向效率",display=display.data_window)
+plot(closedTrades,"已平仓笔数",display=display.data_window)
+plot(realizedGross,"已平仓毛盈亏 USDT",display=display.data_window)
+plot(floatingGross,"持仓毛浮盈亏 USDT",display=display.data_window)
+plot(realizedGross+floatingGross,"毛盈亏含浮动 USDT",display=display.data_window)
+plot(totalFees,"已付手续费 USDT",display=display.data_window)
+plot(realizedGross+floatingGross-totalFees,"净盈亏含浮动 USDT",display=display.data_window)
+plot(ambiguousBars,"同根先后不明累计",display=display.data_window)

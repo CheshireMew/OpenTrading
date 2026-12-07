@@ -1,4 +1,5 @@
 import { computed, reactive, ref, watch, markRaw, type Ref } from 'vue'
+import { rememberPreferences } from '@/composables/rememberPreferences'
 import type { LiveQuote } from './provider'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { chartApi, BASE, type ChartSymbol } from './api'
@@ -27,6 +28,7 @@ export function createWorkspacePaper(deps: {
   const symbol = computed(() => deps.symbols.value.find(info => info.id === deps.symbolId.value))
   const active = computed(() => accounts.has(deps.symbolId.value))
   const amount = ref(1000), loading = ref(!!deps.journal), error = ref(''), restored = ref(false)
+  const stopAmountPreference = rememberPreferences('paper-trading', { amount }, { amount: value => value > 0 })
   const subscriptions = new Map<string, () => void>()
   const observed = new Map<string, LiveQuote>()
   const books=new Map<string,{liquidity:ReturnType<typeof createBookLiquidity>;release:()=>void;state:BookState;waiters:Set<()=>void>}>()
@@ -332,7 +334,7 @@ export function createWorkspacePaper(deps: {
     } catch (cause) { if (!disposed&&deps.symbolId.value===info.id) error.value = cause instanceof Error ? cause.message : String(cause); return false }
     finally { loading.value = false }
   }
-  function dispose() { disposed = true; fundingAbort.abort(); clearTimeout(fundingTimer); stopSubscriptions(); for (const off of subscriptions.values()) off(); subscriptions.clear();for(const book of books.values()){book.release();for(const wake of book.waiters)wake()}books.clear(); trackers.forEach(tracker => tracker.dispose()) }
+  function dispose() { disposed = true; stopAmountPreference(); fundingAbort.abort(); clearTimeout(fundingTimer); stopSubscriptions(); for (const off of subscriptions.values()) off(); subscriptions.clear();for(const book of books.values()){book.release();for(const wake of book.waiters)wake()}books.clear(); trackers.forEach(tracker => tracker.dispose()) }
   return { active, symbol, timeframe: deps.timeframe, amount, capital, setInitialBalance, costs, setCosts, margin,setMargin,costError, loading, error, restored, hasOrder, roundedPrice, place, close, initialize, dispose,
     get account() { return account() }, get chart() { return deps.workspace.value?.active.chart } }
 }

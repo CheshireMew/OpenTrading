@@ -1,6 +1,7 @@
 <template>
   <Teleport v-if="host" :to="host">
     <div class="cw-indicator-shortcuts" role="group" :aria-label="cw('indicators')">
+      <WorkspaceAccountTrades :workspace="props.workspace" @error="emit('error', $event)" />
       <button v-for="item in WORKSPACE_INDICATORS" :key="item.type" type="button"
         :class="{ active: selected.has(item.type) }" :aria-pressed="selected.has(item.type)"
         :title="cw(item.name)" :aria-haspopup="selected.has(item.type) ? 'dialog' : undefined"
@@ -14,6 +15,7 @@ import { computed, onBeforeUnmount } from 'vue'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { cw } from '@/modules/chartWorkspace/locale'
 import { createWorkspaceIndicators, WORKSPACE_INDICATORS } from '@/modules/chartWorkspace/workspaceIndicators'
+import WorkspaceAccountTrades from './WorkspaceAccountTrades.vue'
 
 const props = defineProps<{ workspace?: VelaWorkspace }>()
 const emit = defineEmits<{ error: [unknown] }>()

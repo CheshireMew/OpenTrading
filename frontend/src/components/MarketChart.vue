@@ -13,7 +13,9 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { VelaWorkspace } from '@luxalgo/vela/workspace'
-import type { OHLCV, VisibleRange } from '@luxalgo/vela'
+import type { ChartConfig, OHLCV, VisibleRange } from '@luxalgo/vela'
+import { readPreferences, writePreferences } from '@/composables/rememberPreferences'
+import { isRecord } from '@/utils/typeGuards'
 import { useTheme } from '@/composables/useTheme'
 import { applyChartAppearance, chartTheme, WorkspaceRenderer } from '@/modules/chartWorkspace/chartPresentation'
 import { bindWorkspaceRenderer } from '@/modules/chartWorkspace/persistence'
@@ -47,6 +49,28 @@ let observer: ResizeObserver | undefined, frame = 0, generation = 0
 let active = true, visible = false, disposed = false, resizing = false
 let rememberedRange: VisibleRange | null = null, changingRange = false
 let width = 0, height = 0
+let settingsKey = '', restoringPreferences = false
+const preferenceKey = () => `market-chart:${props.data === undefined ? 'live' : 'offline'}:${props.symbol}`
+function savePreferences() {
+  if (!workspace.value || !settingsKey || loading.value || restoringPreferences) return
+  writePreferences(settingsKey, { state: workspace.value.getState() })
+}
+function restorePreferences() {
+  const current = workspace.value
+  if (!current) return
+  const state = readPreferences(settingsKey).state, initial = current.getState()
+  if (!isRecord(state) || state.version !== initial.version || !Array.isArray(state.charts) || !isRecord(state.charts[0])) return
+  restoringPreferences = true
+  try {
+    // The parent owns the market and calculation timeframe; restore its chart
+    // settings without navigating to the market recorded by an older visit.
+    current.applyState({ ...initial, ...state, charts: [{ ...state.charts[0], id: current.active.id,
+      symbol: currentSymbol(), timeframe: velaTimeframe(props.timeframe) }] })
+    const appearance = current.active.chart.renderer.getConfig() as ChartConfig
+    current.setTheme(chartTheme(theme.value))
+    applyChartAppearance(current.active.chart, theme.value, appearance)
+  } finally { restoringPreferences = false }
+}
 const disposers: Array<() => void> = []
 const isVisible = () => active && visible && !document.hidden && !disposed
 const currentSymbol = () => props.data === undefined ? velaSymbol(props.symbol) : props.symbol
@@ -80,10 +104,12 @@ function separateVolume() {
 async function switchMarket() {
   const current = chart.value, request = ++generation
   if (!current || disposed) return
+  savePreferences(); settingsKey = preferenceKey()
   error.value = ''; loading.value = true; rememberedRange = null
   try {
     await current.setMarket({ symbol: currentSymbol(), timeframe: velaTimeframe(props.timeframe), data: props.data, bars: 1000 })
     if (!disposed && request === generation) {
+      restorePreferences()
       rememberedRange = null
       const cell = workspace.value?.active
       if (cell && props.data === undefined) WorkspaceRenderer.forHost(cell.host)?.frameRecentCandles()
@@ -124,6 +150,8 @@ onMounted(async () => {
   })
   registerWorkspaceIndicatorDefinitions(); registerMovingAverageDefinitions(); registerWorkspaceDrawingDefaults()
   const cell = workspace.value.active, current = cell.chart
+  settingsKey = preferenceKey()
+  disposers.push(workspace.value.on('state:changed', savePreferences))
   const styleMenu = installChartStyleMenu(host.value.querySelector<HTMLButtonElement>('.vela-widget-style'))
   if (styleMenu) disposers.push(styleMenu.dispose)
   bindWorkspaceRenderer(current, cell.host)
@@ -159,11 +187,13 @@ onMounted(async () => {
   disposers.push(current.on('indicator:added', separateVolume))
   disposers.push(current.on('data:unresolved', () => { loading.value = false; error.value = t('binanceMarket.chartLoadFailed') }))
   observer = new ResizeObserver(resize); observer.observe(host.value)
+  window.addEventListener('pagehide', savePreferences)
   document.addEventListener('visibilitychange', activity)
   resize()
   try {
     await current.ready()
     if (disposed) return
+    restorePreferences()
     locale?.refresh()
     separateVolume(); loading.value = false
     emit('ready')
@@ -174,8 +204,10 @@ watch(theme, () => { workspace.value?.setTheme(chartTheme(theme.value)); if (cha
 onDeactivated(() => { active = false; activity() })
 onActivated(async () => { active = true; await nextTick(); if (!disposed) { resize(); activity() } })
 onBeforeUnmount(() => {
+  savePreferences()
   disposed = true; generation++; if (frame) cancelAnimationFrame(frame)
   observer?.disconnect(); document.removeEventListener('visibilitychange', activity)
+  window.removeEventListener('pagehide', savePreferences)
   history?.dispose(); disposers.forEach(dispose => dispose())
   workspace.value?.destroy(); workspace.value = undefined; provider?.destroy()
 })

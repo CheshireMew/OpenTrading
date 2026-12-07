@@ -13,14 +13,18 @@ const options = { timeout: 90_000, skip: !process.env.OPENTRADING_TEST_BROWSER }
 for (const [width, language] of [[1440, 'zh-CN'], [390, 'zh-CN'], [1440, 'en']]) {
   test(`selected text stays centered in workspace panels and settings at ${width}px ${language}`, options, async () => {
     session ??= await browserSession({ publicSite: false })
-    const page = await session.page(await session.context())
+    // This case opens the editor and audits 37 surfaces; its browser evaluation
+    // budget must fit the 90-second case budget on a cold CI machine.
+    const page = await session.page(await session.context(), { evaluateTimeout: 45_000 })
     const inspected = []
     const inspect = async (name, action = '', selector = 'body') => {
-      if (action) await page.evaluate(action)
-      const result = await auditControlAlignment(page, selector)
-      inspected.push({ name, measured: result.measured, buttons: result.buttonsChecked, components: result.fields.map(field=>field.component), labels: result.fields.map(field => field.label) })
-      assert.deepEqual(result.issues, [], JSON.stringify({ name, issues: result.issues }))
-      return result
+      try {
+        if (action) await page.evaluate(action)
+        const result = await auditControlAlignment(page, selector)
+        inspected.push({ name, measured: result.measured, buttons: result.buttonsChecked, components: result.fields.map(field=>field.component), labels: result.fields.map(field => field.label) })
+        assert.deepEqual(result.issues, [], JSON.stringify({ name, issues: result.issues }))
+        return result
+      } catch (cause) { throw new Error(`Control alignment at ${name}: ${cause.message}`, { cause }) }
     }
     try {
       await page.viewport(width, 900)

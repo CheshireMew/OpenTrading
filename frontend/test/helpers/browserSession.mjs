@@ -68,10 +68,10 @@ class Protocol {
       this.pending.clear()
     })
   }
-  send(method, params = {}, sessionId) {
+  send(method, params = {}, sessionId, timeout = 15_000) {
     const id = ++this.sequence
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`Browser command timed out: ${method}`)) }, 15_000)
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`Browser command timed out: ${method}`)) }, timeout)
       this.pending.set(id, { resolve, reject, timer })
       this.socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }))
     })
@@ -192,7 +192,7 @@ export async function browserSession({ publicSite = true, proxy = {}, allowPushN
     command: (method, params = {}) => protocol.send(method, params),
     respond: (pathname, value) => responses.set(pathname, value),
     context: async () => (await protocol.send('Target.createBrowserContext')).browserContextId,
-    async page(context) {
+    async page(context, { evaluateTimeout = 15_000 } = {}) {
       const { targetId } = await protocol.send('Target.createTarget', { url: 'about:blank', ...(context ? { browserContextId: context } : {}) })
       const { sessionId } = await protocol.send('Target.attachToTarget', { targetId, flatten: true })
       await protocol.send('Page.enable', {}, sessionId)
@@ -217,7 +217,7 @@ export async function browserSession({ publicSite = true, proxy = {}, allowPushN
         async evaluate(body, value) {
           const result = await protocol.send('Runtime.evaluate', {
             expression: `(async (input) => { ${body}\n})(${JSON.stringify(value) ?? 'undefined'})`, awaitPromise: true, returnByValue: true,
-          }, sessionId)
+          }, sessionId, evaluateTimeout)
           if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text)
           return result.result.value
         },

@@ -99,6 +99,8 @@ import { useI18n } from 'vue-i18n'
 import { useRoute } from 'vue-router'
 import {
   ChartBarSquareIcon,
+  ChartPieIcon,
+  EyeIcon,
   ScaleIcon,
   BanknotesIcon,
   CogIcon,
@@ -151,6 +153,8 @@ const { loadSymbols } = useSymbolCatalog()
 useDesktopAlertNotifications()
 const iconMap: Record<AppNavIconName, Component> = {
   ChartBarSquareIcon,
+  ChartPieIcon,
+  EyeIcon,
   ScaleIcon,
   BanknotesIcon,
   CogIcon,

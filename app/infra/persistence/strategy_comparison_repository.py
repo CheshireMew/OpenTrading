@@ -49,8 +49,7 @@ class StrategyComparisonRepository:
     @staticmethod
     def sample(engine: ForwardComparison, *, sleeves=None, at=None):
         return dict(time=engine.state["observed_at"] if at is None else at,
-                    **{a["id"]: a["equity"] for a in engine.snapshot() if (sleeves is None or a["id"] in sleeves)
-                       and (a["id"] != "ema20_5m" or "ema20_5m" in engine.state)})
+                    **{a["id"]: a["equity"] for a in engine.snapshot() if sleeves is None or a["id"] in sleeves})
 
     @staticmethod
     def _samples(session, engine, points):
@@ -103,14 +102,14 @@ class StrategyComparisonRepository:
             points = [dict(time=r.time, **{key: (getattr(r, key) / INITIAL - 1) * 100
                        if getattr(r, key) is not None else None for key in SLEEVES}) for r in rows]
             if since is None or since <= run.started_at:
-                extension = run.state.get("ema20_5m", {})
-                points.insert(0, dict(time=run.started_at, **{key: None if key == "ema20_5m" and extension.get("started_at") != run.started_at else 0.0 for key in SLEEVES}))
+                points.insert(0, dict(time=run.started_at, **{key: 0.0 if key in run.state["accounts"] else None for key in SLEEVES}))
             return points
 
     def fills(self, *, offset: int = 0, limit: int = 30):
         with self.database.session_scope() as session:
-            rows = session.scalars(select(StrategyComparisonFill).where(StrategyComparisonFill.run_id == RUN_ID)
-                .order_by(StrategyComparisonFill.sequence.desc()).offset(offset).limit(limit))
+            rows = session.scalars(select(StrategyComparisonFill).where(StrategyComparisonFill.run_id == RUN_ID,
+                StrategyComparisonFill.sleeve.in_(SLEEVES))
+                .order_by(StrategyComparisonFill.time.desc(), StrategyComparisonFill.sequence.desc()).offset(offset).limit(limit))
             return [dict(sequence=r.sequence, sleeve=r.sleeve, time=r.time, side=r.side, kind=r.kind,
                 price=r.price, quantity=r.quantity, fee=r.fee, reason=r.reason,
                 realized_pnl=r.realized_pnl, equity=r.equity) for r in rows]

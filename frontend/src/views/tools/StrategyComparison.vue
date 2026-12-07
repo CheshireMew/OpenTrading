@@ -28,7 +28,6 @@
             <span v-if="mode === 'live' && status?.updated_at">{{ t('strategyComparison.updated', { time: formatDateTime(status.updated_at) }) }}</span>
             <span v-if="mode === 'history'">{{ t('strategyComparison.historyBasis') }}</span>
           </div>
-          <p v-if="mode === 'history'" class="strategy-history-note">{{ t('strategyComparison.historyEmaUnavailable') }}</p>
         </section>
         <section v-if="status" class="app-panel strategy-table-panel">
           <div class="strategy-table-scroll"><table class="strategy-table">
@@ -38,7 +37,7 @@
               <td class="strategy-return" :class="sign(account.return_pct)">{{ percent(account.return_pct) }}</td>
               <td v-if="mode === 'history'">{{ account.annualized_return_pct == null ? '—' : percent(account.annualized_return_pct) }}</td>
               <td>{{ number(account.equity) }}<small> USDT</small></td><td>{{ number(account.max_drawdown_pct) }}%</td>
-              <td><span>{{ t(`strategyComparison.positions.${account.position}`) }}</span><small v-if="account.quantity"> {{ number(Math.abs(account.quantity), 6) }} BTC</small><span v-if="mode === 'live' && account.pending" class="strategy-pending">{{ t(account.id === 'ema20_5m' ? 'strategyComparison.emaPending' : `strategyComparison.pending.${account.pending}`) }}</span></td>
+              <td><span>{{ t(`strategyComparison.positions.${account.position}`) }}</span><small v-if="account.quantity"> {{ number(Math.abs(account.quantity), 6) }} BTC</small><span v-if="mode === 'live' && account.pending" class="strategy-pending">{{ t(`strategyComparison.pending.${account.pending}`) }}</span></td>
               <td>{{ account.closed_trades }}</td><td>{{ number(account.fees) }}<small> USDT</small></td>
             </tr></tbody>
           </table></div>
@@ -52,7 +51,7 @@
           </table></div>
         </section>
       </div>
-      <details class="strategy-rules"><summary>{{ t('strategyComparison.rules') }}</summary><p>{{ t('strategyComparison.rulesDonchian') }}</p><p>{{ t('strategyComparison.rulesMomentum') }}</p><p>{{ t('strategyComparison.rulesAroon') }}</p><p>{{ t('strategyComparison.rulesSupertrend') }}</p><p v-if="mode === 'live'">{{ t('strategyComparison.rulesEma20') }}</p><p>{{ t('strategyComparison.execution') }}</p><p>{{ t(mode === 'history' ? 'strategyComparison.historyMethod' : 'strategyComparison.recovery') }}</p></details>
+      <details class="strategy-rules"><summary>{{ t('strategyComparison.rules') }}</summary><p>{{ t('strategyComparison.rulesDonchian') }}</p><p>{{ t('strategyComparison.rulesMomentum') }}</p><p>{{ t('strategyComparison.rulesNeutral') }}</p><p>{{ t('strategyComparison.rulesAroon') }}</p><p>{{ t('strategyComparison.rulesSupertrend') }}</p><p>{{ t('strategyComparison.execution') }}</p><p>{{ t(mode === 'history' ? 'strategyComparison.historyMethod' : 'strategyComparison.recovery') }}</p></details>
     </div>
   </div>
 </template>
@@ -90,7 +89,7 @@ const loading = ref(false), busy = ref(false), error = ref(''), confirmStop = re
 const ranges = ['all', '7d', '30d', '90d'] as const
 type Range = typeof ranges[number]
 const range = ref<Range>('all')
-const colors = { donchian: '#5086f5', momentum: '#089981', aroon_v2: '#a371f7', supertrend: '#d69b35', ema20_5m: '#e85d75', buy_hold: '#8b8b8b' }
+const colors = { donchian: '#5086f5', momentum: '#089981', neutral: '#e85d75', aroon_v2: '#a371f7', supertrend: '#d69b35', buy_hold: '#8b8b8b' }
 const stale = computed(() => mode.value === 'live' && liveStatus.value?.status === 'running' && !!liveStatus.value.updated_at && now.value - liveStatus.value.updated_at > 120000)
 const number = (value: number, digits = 2) => value.toLocaleString(locale.value, { minimumFractionDigits: digits === 2 ? 2 : 0, maximumFractionDigits: digits })
 const percent = (value: number) => `${value > 0 ? '+' : ''}${number(value)}%`

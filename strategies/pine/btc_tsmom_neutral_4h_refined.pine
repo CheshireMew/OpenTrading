@@ -1,0 +1,85 @@
+//@version=6
+strategy("BTC 4H · 单期限中性区型 · 改进研究版", overlay=true, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.045, slippage=0, margin_long=0, margin_short=0, process_orders_on_close=false, calc_on_order_fills=false, calc_on_every_tick=false)
+
+// Retrospective 4H research candidate,2026-12-08;both directions.
+// This round:fit2017-2021;validate2022-2023;lock;evaluate2024-2026-12-07.
+// Frozen configuration: {"anchor":false,"band":1e-08,"cap":0.04,"component":"sign","component_scale":1.0,"component_threshold":0.0,"confirm":1,"entry":0.5,"exit":0.0,"initial_atr":2.5,"interval":0,"lookback":180,"mapping":"linear","periods":[60,180,540],"quantum":0.0,"r2_min":0.0,"return_gate":0,"scale":1.0,"short_entry_multiplier":1.0,"smooth":3,"trail":4.0,"weights":[1.0,1.0,1.0]}
+// Entry: 1 confirmed closes;541 consecutive4H bars before new entries.
+// Initial distance=min(2.5ATR20,4%signal close);4.0ATR close-based monotone trail.
+// Signals fill next open. Stops are active intrabar. No forced terminal exit.
+// Pine sizes at the signal close. The comparison CLI also reports exact-open sizing.
+// Signal-driven resizing=false; no separate volatility target or leverage.
+
+lookback = input.int(180, "动量回看根数", minval=20, maxval=540)
+showStop = input.bool(true, "保护线", group="图表显示")
+if barstate.isfirst and timeframe.in_seconds() != 14400
+    runtime.error("请切换到4小时图表")
+atr = ta.atr(20)
+logReturn = math.log(close / close[1])
+noise = ta.stdev(logReturn, lookback, true) * math.sqrt(lookback)
+rawNormalized = math.log(close / close[lookback]) / math.max(noise, 0.000000000001)
+normalized = ta.ema(rawNormalized, 3)
+
+forecast = math.sign(normalized)
+exitLong = normalized <= 0.0
+exitShort = normalized >= -0.0
+longBase = normalized > 0.5 and forecast > 0.000000000001
+shortBase = normalized < -0.5 and forecast < -0.000000000001
+longRun = ta.barssince(not longBase)
+shortRun = ta.barssince(not shortBase)
+var int consecutiveBars = 0
+consecutiveBars := na(time[1]) or time - time[1] != 14400000 ? 1 : consecutiveBars + 1
+ready = barstate.isconfirmed and consecutiveBars >= 541 and not na(atr) and atr > 0
+longSignal = longBase and not na(longRun) and longRun >= 1
+shortSignal = shortBase and not na(shortRun) and shortRun >= 1
+position = strategy.position_size
+previousPosition = nz(position[1])
+var float entryDistance = na
+var float protectiveStop = na
+var float extremeClose = na
+var float lastWeight = 0.0
+targetSignedQuantity = forecast * strategy.equity / close
+
+float activeStop = previousPosition > 0 ? math.floor(protectiveStop[1] / syminfo.mintick) * syminfo.mintick : previousPosition < 0 ? math.ceil(protectiveStop[1] / syminfo.mintick) * syminfo.mintick : na
+if position == 0
+    protectiveStop := na
+    extremeClose := na
+if position > 0
+    if previousPosition <= 0
+        protectiveStop := strategy.position_avg_price - entryDistance
+        activeStop := protectiveStop
+        extremeClose := close
+    extremeClose := math.max(extremeClose, close)
+    protectiveStop := math.max(protectiveStop, extremeClose - 4.0 * atr)
+if position < 0
+    if previousPosition >= 0
+        protectiveStop := strategy.position_avg_price + entryDistance
+        activeStop := protectiveStop
+        extremeClose := close
+    extremeClose := math.min(extremeClose, close)
+    protectiveStop := math.min(protectiveStop, extremeClose + 4.0 * atr)
+
+if position != 0
+    leave = position > 0 ? exitLong : exitShort
+    if barstate.isconfirmed and leave
+        strategy.close(position > 0 ? "L" : "S", comment="动量退出")
+
+
+if position > 0
+    strategy.exit("L-Stop", "L", stop=math.floor(protectiveStop / syminfo.mintick) * syminfo.mintick, comment="保护退出")
+if position < 0
+    strategy.exit("S-Stop", "S", stop=math.ceil(protectiveStop / syminfo.mintick) * syminfo.mintick, comment="保护退出")
+if position == 0 and ready and strategy.equity > 0 and (longSignal or shortSignal)
+    stopTicks = math.min(math.ceil(2.5 * atr / syminfo.mintick), math.max(1, math.floor(close * 0.04 / syminfo.mintick)))
+    entryDistance := stopTicks * syminfo.mintick
+    lastWeight := forecast
+    if longSignal
+        strategy.entry("L", strategy.long, qty=math.abs(targetSignedQuantity), comment="开多")
+        strategy.exit("L-Stop", "L", loss=stopTicks, comment="保护退出")
+    else
+        strategy.entry("S", strategy.short, qty=math.abs(targetSignedQuantity), comment="开空")
+        strategy.exit("S-Stop", "S", loss=stopTicks, comment="保护退出")
+
+plot(showStop ? activeStop : na, "本根保护价", color=color.new(color.red, 15), style=plot.style_linebr, display=display.pane + display.data_window)
+plot(forecast, "目标仓位比例", display=display.data_window)
+plot(normalized, "标准化动量", display=display.data_window)

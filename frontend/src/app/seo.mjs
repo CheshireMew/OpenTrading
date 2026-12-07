@@ -11,7 +11,7 @@ const page = (path, zhTitle, zhDescription, enTitle, enDescription) => ({
 // Search and share metadata describe the existing tools without adding interface copy.
 export const SEARCH_PAGES = [
   page('/', '行情图表与 Pine 历史模拟', '在线行情图表、技术指标与 Pine 脚本历史模拟。', 'Market charts and Pine backtesting', 'Market charts, technical indicators and historical Pine strategy simulations.'),
-  page('/strategy-comparison', '策略跟踪', '对比唐奇安、时间序列动量、Aroon 趋势策略、超级趋势策略与买入持有的模拟收益和历史回测。', 'Strategy tracking', 'Compare paper returns and historical backtests for Donchian, time-series momentum, Aroon Trend, Supertrend and buy and hold.'),
+  page('/strategy-comparison', '策略跟踪', '对比唐奇安、时间序列动量、中性区动量、Aroon 趋势策略、超级趋势策略与买入持有的模拟收益和历史回测。', 'Strategy tracking', 'Compare paper returns and historical backtests for Donchian, time-series momentum, neutral-zone momentum, Aroon Trend, Supertrend and buy and hold.'),
   page('/tools/dca', '定投模拟', '按资产、每日金额和开始日期计算历史定投收益。', 'DCA Simulator', 'Calculate historical daily investment results by asset, amount and start date.'),
   page('/tools/compare', '资产对比', '对比两种资产的价格、比价 K 线和历史统计。', 'Asset comparison', 'Compare two assets using price charts, ratio candles and historical statistics.'),
   page('/tools/halving', '比特币减半周期', '查看比特币历次减半、历史价格与当前周期进度。', 'Bitcoin halving cycles', 'View Bitcoin halving events, historical prices and cycle progress.'),

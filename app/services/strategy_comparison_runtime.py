@@ -6,7 +6,6 @@ import math
 import time
 
 from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, SYMBOL, STEP, RECIPE_VERSION, SLEEVES, BASE_SLEEVES, NAMES
-from app.domain.comparison_ema20 import Ema20Forward, KEY as EMA_KEY, STEP as EMA_STEP, MINUTE
 from app.infra.executor import run_database
 from app.infra.persistence.strategy_comparison_repository import ComparisonConflict
 from app.services.periodic_task import PeriodicTask
@@ -36,7 +35,7 @@ class StrategyComparisonRuntime:
                 accounts=[dict(id=key, name=NAMES[key], equity=INITIAL, return_pct=0.0,
                     max_drawdown_pct=0.0, fees=0.0, realized_pnl=0.0, closed_trades=0, quantity=0.0,
                     position="flat", entry_price=None, stop=None, pending=None,
-                    timeframe="5m" if key == EMA_KEY else "4h") for key in SLEEVES])
+                    timeframe="4h") for key in SLEEVES])
         engine = ForwardComparison(row["state"])
         return dict(status=row["status"], symbol=SYMBOL, timeframe="4h", initial_equity=INITIAL,
             commission_pct=FEE * 100, recipe_version=RECIPE_VERSION, started_at=row["started_at"],
@@ -63,7 +62,6 @@ class StrategyComparisonRuntime:
         if len(warmup) < 541:
             raise ValueError("四小时历史行情不足541根，未启动跟踪")
         engine = ForwardComparison.create(started_at=now, price=latest.close, warmup=warmup)
-        await self._prepare_ema(engine, now)
         await run_database(lambda: self.repository.create(engine))
         self.initial_error = None
 
@@ -81,8 +79,7 @@ class StrategyComparisonRuntime:
             if row["status"] != "running":
                 return
             try:
-                engine, version = await self._advance_locked(row)
-                await self._advance_ema_locked(engine, version)
+                await self._advance_locked(row)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -92,6 +89,8 @@ class StrategyComparisonRuntime:
 
     async def _advance_locked(self, row):
         engine = ForwardComparison(row["state"])
+        engine.state["accounts"].pop("ema20_5m", None)
+        engine.state.pop("ema20_5m", None)
         version = row["version"]
         now = self.clock()
         # Catch up in bounded pages after downtime, checkpointing each page atomically.
@@ -101,7 +100,7 @@ class StrategyComparisonRuntime:
             data = await self.market.bars(SYMBOL, "4h", limit=1000, start=start, end=now)
             if not data.bars or data.observed_at is None or not -5000 <= now - data.observed_at <= 120_000:
                 raise ValueError("实时BTC行情暂不可用，等待恢复")
-            points = []
+            points, latest = [], None
             for bar in data.bars:
                 if bar.time < start or bar.time > now:
                     continue
@@ -110,62 +109,63 @@ class StrategyComparisonRuntime:
                 at = bar.closeTime if bar.closed else data.observed_at
                 engine.process(bar.model_dump(), observed_at=at)
                 points.append(self.repository.sample(engine, sleeves=BASE_SLEEVES))
+                latest = bar
             if not points:
                 raise ValueError("尚未收到可用的四小时行情")
             await run_database(lambda: self.repository.commit(version, engine, points))
             engine.fills.clear()
             version += 1
-            if len(data.bars) < 1000 or not data.bars[-1].closed:
+            if len(data.bars) < 1000 or not latest.closed:
                 if now - engine.state["observed_at"] > 120_000:
                     raise ValueError("最新行情已过期，等待行情恢复后继续")
-                return engine, version
+                return await self._include_missing_sleeves(engine, version, latest.model_dump())
         # The next periodic tick continues from the last committed candle.
         return engine, version
 
-    async def _prepare_ema(self, engine, now):
-        # Activation/backfill happens on the deployed runtime, using the existing
-        # run's original start rather than a locally frozen cutoff or a new run.
-        anchor = engine.state["started_at"]
-        data = await self.market.bars(SYMBOL, "5m", limit=1500, end=anchor)
-        if not data.bars:
-            raise ValueError("EMA20五分钟行情暂不可用，等待恢复")
+    async def _include_missing_sleeves(self, engine, version, latest):
+        missing = tuple(key for key in SLEEVES if key not in engine.sleeves)
+        if not missing:
+            return engine, version
+        # Feed missed candles through the SAME four-hour broker. This is an
+        # in-memory replay of the missing sleeve, not a new run or worker. Only
+        # its account, fills and curve fields join the original ledger.
+        anchor, cutoff = engine.state["started_at"], engine.state["observed_at"]
+        data = await self.market.bars(SYMBOL, "4h", limit=1500, end=anchor)
         warmup = [bar.model_dump() for bar in data.bars if bar.closed and bar.closeTime <= anchor]
-        if len(warmup) < 20:
-            raise ValueError("EMA20五分钟预热行情不足20根")
-        if anchor - warmup[-1]["closeTime"] >= EMA_STEP:
-            raise ValueError("EMA20原跟踪起点附近的五分钟行情尚未补齐")
-        return Ema20Forward.attach(engine, started_at=anchor, price=warmup[-1]["close"], warmup=warmup)
-
-    async def _advance_ema_locked(self, engine, version):
-        now = self.clock()
-        attached = EMA_KEY not in engine.state
-        ema = await self._prepare_ema(engine, now) if attached else Ema20Forward(engine)
-        initial = [self.repository.sample(engine, sleeves=(EMA_KEY,), at=engine.state["started_at"])] if attached else []
-        for _ in range(8):
-            last = ema.state["minute"]
-            start = last["time"] + (MINUTE if last["closed"] else 0) if last else ema.state["last5"] + EMA_STEP
-            data = await self.market.bars(SYMBOL, "1m", limit=1000, start=start, end=now)
-            if not data.bars or data.observed_at is None or not -5000 <= now - data.observed_at <= 120_000:
-                raise ValueError("EMA20一分钟成交行情暂不可用，等待恢复")
-            points = initial
-            initial = []
-            for bar in data.bars:
-                if bar.time < start or bar.time > now or bar.closed and bar.closeTime > now:
-                    continue
-                at = bar.closeTime if bar.closed else data.observed_at
-                ema.process(bar.model_dump(), observed_at=at)
-                if ema.state["observed_at"] >= ema.state["started_at"] and at >= ema.state["started_at"]:
-                    points.append(self.repository.sample(engine, sleeves=(EMA_KEY,), at=ema.state["observed_at"]))
-            if not points:
-                raise ValueError("EMA20尚未收到可用的一分钟成交行情")
-            await run_database(lambda: self.repository.commit(version, engine, points))
-            engine.fills.clear()
-            version += 1
-            if len(data.bars) < 1000 or not data.bars[-1].closed:
-                if now - ema.state["observed_at"] > 120_000:
-                    raise ValueError("EMA20最新一分钟行情已过期，等待恢复")
-                return engine, version
-        raise ValueError("EMA20正在追赶中断期间的一分钟行情，下次继续")
+        if len(warmup) < 541:
+            raise ValueError("原跟踪起点之前的四小时预热行情不足541根，等待补齐")
+        replay = ForwardComparison.create(started_at=anchor, price=warmup[-1]["close"], warmup=warmup, sleeves=missing)
+        points = [self.repository.sample(replay, at=anchor)]
+        cursor = replay.state["through"] + STEP
+        while cursor <= latest["time"]:
+            page = await self.market.bars(SYMBOL, "4h", limit=1000, start=cursor, end=cutoff)
+            bars = [bar.model_dump() for bar in page.bars if cursor <= bar.time < latest["time"] and bar.closeTime <= cutoff and bar.closed]
+            # The active candle must be the exact observation just consumed by
+            # the shared broker, rather than a later/full candle fetched now.
+            if not bars or bars[-1]["time"] + STEP >= latest["time"]:
+                bars.append(latest)
+            if not bars or bars[0]["time"] > cursor:
+                raise ValueError("补跑所需的四小时K线尚未补齐，等待恢复")
+            for bar in bars:
+                at = bar["closeTime"] if bar["closed"] else cutoff
+                replay.process(bar, observed_at=at)
+                points.append(self.repository.sample(replay, sleeves=missing))
+            next_cursor = bars[-1]["time"] + STEP
+            if next_cursor <= cursor:
+                raise ValueError("四小时补跑行情没有前进，等待恢复")
+            cursor = next_cursor
+        if replay.state["through"] != engine.state["through"] or replay.state["current_open"] != engine.state["current_open"]:
+            raise ValueError("补跑K线尚未追上当前跟踪，等待恢复")
+        for key in missing:
+            engine.state["accounts"][key] = replay.state["accounts"][key]
+        if "neutral" in missing:
+            engine.state["indicator"]["neutral_score"] = replay.state["indicator"].get("neutral_score")
+        for fill in replay.fills:
+            engine.state["next_fill"] += 1
+            engine.fills.append(dict(fill, sequence=engine.state["next_fill"]))
+        await run_database(lambda: self.repository.commit(version, engine, points))
+        engine.fills.clear()
+        return engine, version + 1
 
     async def stop_tracking(self):
         async with self.lock:
@@ -173,7 +173,6 @@ class StrategyComparisonRuntime:
             if row is None or row["status"] != "running":
                 raise ComparisonConflict("当前没有正在运行的跟踪")
             engine, version = await self._advance_locked(row)
-            engine, version = await self._advance_ema_locked(engine, version)
             now = self.clock()
             if now - engine.state["observed_at"] > 120_000:
                 raise ValueError("最新行情尚未恢复，暂不能按过期价格结束跟踪")

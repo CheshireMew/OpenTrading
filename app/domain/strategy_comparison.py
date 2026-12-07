@@ -10,11 +10,11 @@ TICK = .01
 FEE = .00045
 INITIAL = 100_000.0
 SYMBOL = "binance:spot:BTCUSDT"
-BASE_SLEEVES = ("donchian", "momentum", "aroon_v2", "supertrend", "buy_hold")
-SLEEVES = (*BASE_SLEEVES[:-1], "ema20_5m", "buy_hold")
+BASE_SLEEVES = ("donchian", "momentum", "neutral", "aroon_v2", "supertrend", "buy_hold")
+SLEEVES = BASE_SLEEVES
 STRATEGIES = BASE_SLEEVES[:-1]
 NAMES = {"donchian": "唐奇安趋势跟随", "momentum": "时间序列动量组合",
-         "aroon_v2": "Aroon 趋势策略", "supertrend": "超级趋势策略", "ema20_5m": "EMA20 穿越回踩策略", "buy_hold": "买入持有"}
+         "neutral": "中性区时间序列动量", "aroon_v2": "Aroon 趋势策略", "supertrend": "超级趋势策略", "buy_hold": "买入持有"}
 RECIPE_VERSION = "btc-4h-full-equity-v2"
 
 
@@ -51,13 +51,21 @@ class ForwardComparison:
         self.state = deepcopy(state)
         self.fills: list[dict] = []
 
+    @property
+    def sleeves(self):
+        return tuple(key for key in SLEEVES if key in self.state["accounts"])
+
+    @property
+    def strategies(self):
+        return tuple(key for key in STRATEGIES if key in self.state["accounts"])
+
     @classmethod
-    def create(cls, *, started_at: int, price: float, warmup: list[dict], initial: float = INITIAL):
+    def create(cls, *, started_at: int, price: float, warmup: list[dict], initial: float = INITIAL, sleeves=SLEEVES):
         if not math.isfinite(price) or price <= 0 or initial != INITIAL:
             raise ValueError("本次对比固定为每组100,000 USDT，且需要有效的启动价格")
         state = dict(recipe_version=RECIPE_VERSION, started_at=started_at, stopped_at=None,
                      initial=initial, price=price, observed_at=started_at, through=None, current_open=None,
-                     next_fill=0, accounts={key: empty_account(initial) for key in BASE_SLEEVES},
+                     next_fill=0, accounts={key: empty_account(initial) for key in sleeves},
                      indicator=dict(bars=[], ema=None, atr=None, tr_sum=0.0, count=0,
                                     previous_close=None, streak=0, long_run=0, short_run=0,
                                     trends=initial_trends()))
@@ -67,7 +75,8 @@ class ForwardComparison:
             if not b["closed"] or b["closeTime"] > started_at:
                 raise ValueError("指标准备数据包含未收盘或启动之后的K线")
             engine._indicator(b)
-        engine._open("buy_hold", 1, price, started_at, distance=None)
+        if "buy_hold" in engine.sleeves:
+            engine._open("buy_hold", 1, price, started_at, distance=None)
         engine.mark(price, started_at)
         return engine
 
@@ -100,6 +109,15 @@ class ForwardComparison:
         i["long_run"] = i["long_run"] + 1 if long_base else 0
         i["short_run"] = i["short_run"] + 1 if short_base else 0
         i["long_votes"], i["short_votes"] = lv, sv
+        # Frozen neutral recipe:180-bar log return / population volatility,
+        # EMA3 smoothing, +/-0.5 entry threshold and zero-cross exits.
+        if len(closes) >= 181:
+            returns = [math.log(closes[j] / closes[j - 1]) for j in range(len(closes) - 180, len(closes))]
+            mean = math.fsum(returns) / 180
+            noise = math.sqrt(math.fsum((value - mean) ** 2 for value in returns))
+            score = math.log(closes[-1] / closes[-181]) / max(noise, 1e-12)
+            prior = i.get("neutral_score")
+            i["neutral_score"] = score if prior is None else .5 * score + .5 * prior
         s["through"] = b["time"]
 
     def _record(self, key: str, delta: float, price: float, at: int, kind: str, reason: str, pnl=None):
@@ -139,7 +157,7 @@ class ForwardComparison:
         if not math.isfinite(price) or price <= 0:
             raise ValueError("BTC行情价格无效")
         self.state["price"], self.state["observed_at"] = price, at
-        for key in BASE_SLEEVES:
+        for key in self.sleeves:
             a = self.state["accounts"][key]
             value = equity(a, price)
             a["peak"] = max(a["peak"], value)
@@ -159,7 +177,7 @@ class ForwardComparison:
         new_bar = s["current_open"] != b["time"]
         if new_bar:
             s["current_open"] = b["time"]
-            for key in STRATEGIES:
+            for key in self.strategies:
                 a = s["accounts"][key]
                 qty, stop = a["quantity"], self.order_stop(a)
                 if qty and stop is not None and (b["open"] <= stop if qty > 0 else b["open"] >= stop):
@@ -171,7 +189,7 @@ class ForwardComparison:
                     else:
                         self._open(key, pending["side"], b["open"], b["time"], pending["distance"])
         # Stops placed at the preceding close cannot use that preceding bar's range.
-        for key in STRATEGIES:
+        for key in self.strategies:
             a = s["accounts"][key]
             qty, stop = a["quantity"], self.order_stop(a)
             if qty and stop is not None and (b["low"] <= stop if qty > 0 else b["high"] >= stop):
@@ -179,6 +197,7 @@ class ForwardComparison:
         if b["closed"]:
             self._indicator(b)
             self._signals(b)
+            self._neutral_signals(b)
             self._trend_signals(b)
         self.mark(b["close"], max(s["observed_at"], observed_at))
 
@@ -191,7 +210,9 @@ class ForwardComparison:
         closes = [r[3] for r in history]
         path = sum(abs(closes[j] - closes[j - 1]) for j in range(len(closes) - 20, len(closes))) if len(closes) > 20 else 0
         er = abs(closes[-1] - closes[-21]) / path if path else 0
-        for key in SLEEVES[:2]:
+        for key in ("donchian", "momentum"):
+            if key not in self.strategies:
+                continue
             a = s["accounts"][key]
             qty = a["quantity"]
             if qty:
@@ -234,9 +255,33 @@ class ForwardComparison:
             return None
         return (math.floor(stop / TICK) if qty > 0 else math.ceil(stop / TICK)) * TICK
 
+    def _neutral_signals(self, b: dict):
+        if "neutral" not in self.strategies:
+            return
+        i = self.state["indicator"]
+        score, atr = i.get("neutral_score"), i["atr"]
+        if score is None or atr is None or atr <= 0:
+            return
+        a = self.state["accounts"]["neutral"]
+        qty = a["quantity"]
+        if qty:
+            a["extreme"] = b["close"] if a["extreme"] is None else (
+                max(a["extreme"], b["close"]) if qty > 0 else min(a["extreme"], b["close"]))
+            candidate = a["extreme"] - (1 if qty > 0 else -1) * 4 * atr
+            a["stop"] = max(a["stop"], candidate) if qty > 0 else min(a["stop"], candidate)
+            if score <= 0 if qty > 0 else score >= 0:
+                a["pending"] = dict(kind="exit", effective_from=b["closeTime"])
+        elif i["streak"] >= 541 and equity(a, b["close"]) > 0:
+            direction = 1 if score > .5 else -1 if score < -.5 else 0
+            if direction:
+                ticks = min(math.ceil(2.5 * atr / TICK), max(1, math.floor(b["close"] * .04 / TICK)))
+                a["pending"] = dict(kind="entry", side=direction, distance=ticks * TICK, effective_from=b["closeTime"])
+
     def _trend_signals(self, b: dict):
         i = self.state["indicator"]
         for key in TREND_KEYS:
+            if key not in self.strategies:
+                continue
             a = self.state["accounts"][key]
             recipe = trend_recipe(key, i, b["close"], TICK)
             if recipe is None:
@@ -263,20 +308,14 @@ class ForwardComparison:
                      max_drawdown_pct=a["max_drawdown_pct"], fees=a["fees"],
                      realized_pnl=a["realized_pnl"], closed_trades=a["closed_trades"],
                      quantity=a["quantity"], position="long" if a["quantity"] > 0 else "short" if a["quantity"] < 0 else "flat",
-                     entry_price=a["entry_price"], stop=a["stop"] if key == "ema20_5m" else self.order_stop(a),
-                     pending=("entry" if extension.get("trigger") else None) if key == "ema20_5m" else a["pending"]["kind"] if a["pending"] else None,
-                     timeframe="5m" if key == "ema20_5m" else "4h")
-                for key in sleeves for extension in [self.state.get("ema20_5m", {})]
-                for a in [self.state["accounts"].get(key, empty_account(self.state["initial"]))]
-                for price in [extension.get("price", self.state["price"]) if key == "ema20_5m" else self.state["price"]]]
+                     entry_price=a["entry_price"], stop=self.order_stop(a),
+                     pending=a["pending"]["kind"] if a["pending"] else None, timeframe="4h")
+                for key in sleeves if key in self.sleeves
+                for a in [self.state["accounts"][key]] for price in [self.state["price"]]]
 
     def stop(self, *, at: int):
-        for key in self.state["accounts"]:
-            price = self.state.get("ema20_5m", {}).get("price", self.state["price"]) if key == "ema20_5m" else self.state["price"]
-            self._close(key, price, at, "tracking_stopped")
+        for key in self.sleeves:
+            self._close(key, self.state["price"], at, "tracking_stopped")
             self.state["accounts"][key]["pending"] = None
         self.state["stopped_at"] = at
         self.mark(self.state["price"], at)
-        if "ema20_5m" in self.state:
-            from app.domain.comparison_ema20 import Ema20Forward
-            Ema20Forward(self)._mark(self.state["ema20_5m"]["price"], at)

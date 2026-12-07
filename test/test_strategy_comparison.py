@@ -114,6 +114,28 @@ def test_serialized_restart_and_duplicate_candles_do_not_duplicate_trades():
     assert resumed.fills == []
 
 
+def test_neutral_filters_weak_entries_and_keeps_positions_until_zero_cross():
+    e = engine()
+    i = e.state['indicator']
+    b = bar(600, 165, open=160)
+    i['neutral_score'] = .2
+    e._neutral_signals(b)
+    assert e.state['accounts']['neutral']['pending'] is None
+    i['neutral_score'] = .6
+    e._neutral_signals(b)
+    a = e.state['accounts']['neutral']
+    assert a['pending']['distance'] <= b['close'] * .04
+    assert a['pending']['kind'] == 'entry'
+    a['pending'] = None
+    e._open('neutral', 1, 165, b['closeTime'], distance=4)
+    i['neutral_score'] = .1
+    e._neutral_signals(b)
+    assert a['pending'] is None
+    i['neutral_score'] = 0
+    e._neutral_signals(b)
+    assert a['pending']['kind'] == 'exit'
+
+
 def test_future_candle_cannot_generate_a_trade():
     e = engine()
     b = bar(600, 165)
@@ -158,10 +180,10 @@ def test_checkpoint_and_executions_commit_together(installed_database_runtime):
     repo.commit(row['version'], e, [repo.sample(e)])
     saved = repo.read()
     assert saved['version'] == 2
-    assert len(repo.fills()) == 5
+    assert len(repo.fills()) == 6
     with pytest.raises(ComparisonConflict):
         repo.commit(row['version'], e, [repo.sample(e)])
-    assert len(repo.fills()) == 5
+    assert len(repo.fills()) == 6
     assert repo.read()['state'] == saved['state']
     assert repo.curve()[0]['momentum'] == 0
     with pytest.raises(ComparisonConflict):
@@ -178,15 +200,7 @@ class FakeMarket:
 
     async def bars(self, symbol, timeframe, *, limit, start=None, end=None):
         self.calls += 1
-        assert symbol == SYMBOL and timeframe in {'4h', '5m', '1m'}
-        if timeframe != '4h':
-            step = 300_000 if timeframe == '5m' else 60_000
-            until = min(self.now, end) if end is not None else self.now
-            first = start if start is not None else until // step * step - (limit - 1) * step
-            rows = [dict(time=at, closeTime=at + step, open=100, high=100, low=100, close=100,
-                         volume=100, closed=at + step <= self.now)
-                    for at in range(first, until + 1, step)][:limit] if self.rows else []
-            return ChartBars(symbol=self.info, timeframe=timeframe, bars=rows, source='test', observed_at=self.now)
+        assert symbol == SYMBOL and timeframe == '4h'
         rows = self.rows[-limit:] if start is None else [b for b in self.rows if b['time'] >= start][:limit]
         return ChartBars(symbol=self.info, timeframe='4h', bars=rows, source='test', observed_at=self.now)
 
@@ -215,17 +229,62 @@ async def test_runtime_recovers_positions_without_redeposit_after_restart(instal
     market.rows = history() + [bar(600, 165, open=160), bar(601, 174, open=170, low=169, closed=False)]
     market.now = BASE + 601 * STEP + 5000
     await runtime.tick()
-    assert len(repo.fills()) == 5
+    assert len(repo.fills()) == 6
     before = repo.read()['state']['accounts']
     restarted = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
     await restarted.tick()
-    assert len(repo.fills()) == 5
+    assert len(repo.fills()) == 6
     assert before == repo.read()['state']['accounts']
     with pytest.raises(ComparisonConflict):
         await restarted.begin()
     await restarted.stop_tracking()
     assert repo.read()['status'] == 'stopped'
     assert all(a['quantity'] == 0 for a in repo.read()['state']['accounts'].values())
+
+
+@pytest.mark.asyncio
+async def test_neutral_replays_original_run_candles_without_resetting_other_sleeves(installed_database_runtime):
+    market = FakeMarket()
+    original_start = market.now
+    expected = ForwardComparison.create(started_at=original_start, price=160, warmup=history())
+    legacy = deepcopy(expected.state)
+    legacy['accounts'].pop('neutral')
+    legacy['indicator'].pop('neutral_score')
+    old = ForwardComparison(legacy)
+    old.fills = deepcopy(expected.fills)
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    repo.create(old)
+    original_points = repo.curve()
+    candles = [bar(600, 165, open=160), bar(601, 174, open=170, low=169),
+               bar(602, 178, open=175, low=174, closed=False)]
+    # A provider can include a later forming candle; it must never become the
+    # replay endpoint after the shared loop has rejected it as future data.
+    market.rows = history() + candles + [bar(603, 200, closed=False)]
+    market.now = candles[-1]['time'] + 5000
+    for candle in candles:
+        expected.process(candle, observed_at=candle['closeTime'] if candle['closed'] else market.now)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    await runtime.tick()
+    saved = repo.read()
+    assert saved['started_at'] == original_start
+    assert saved['state']['accounts'] == expected.state['accounts']
+    assert saved['state']['indicator']['neutral_score'] == expected.state['indicator']['neutral_score']
+    fills = repo.fills(limit=100)
+    neutral = [fill for fill in fills if fill['sleeve'] == 'neutral']
+    assert len(neutral) == 1 and neutral[0]['time'] == candles[1]['time']
+    assert all(fill['time'] >= original_start for fill in fills)
+    assert len({fill['sequence'] for fill in fills}) == len(fills)
+    assert repo.curve()[0]['neutral'] == 0
+    for original in original_points:
+        # The curve includes both a synthetic0%anchor and the first actual
+        # sample (benchmark entry fee) at the same activation timestamp.
+        assert any(all(point[key] == value for key, value in original.items() if key != 'neutral')
+                   for point in repo.curve() if point['time'] == original['time'])
+    assert any(point['neutral'] is not None and point['time'] >= candles[0]['closeTime'] for point in repo.curve())
+    before = deepcopy(saved['state']['accounts'])
+    await StrategyComparisonRuntime(repo, market, clock=lambda: market.now).tick()
+    assert repo.read()['state']['accounts'] == before
+    assert repo.fills(limit=100) == fills
 
 
 @pytest.mark.asyncio
@@ -288,7 +347,7 @@ def test_private_commands_validate_budget_and_never_restart_existing_run(install
         assert next(a for a in stopped.json()['accounts'] if a['id'] == 'buy_hold')['return_pct'] == pytest.approx(-.09)
 
 
-def test_history_reads_are_five_way_bounded_and_never_activate_tracking(installed_database_runtime):
+def test_history_reads_are_six_way_bounded_and_never_activate_tracking(installed_database_runtime):
     market = FakeMarket()
     repo = StrategyComparisonRepository(installed_database_runtime)
     runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
@@ -299,8 +358,8 @@ def test_history_reads_are_five_way_bounded_and_never_activate_tracking(installe
         response = client.get('/strategy-comparison/history')
         assert response.status_code == 200
         result = response.json()
-        assert len(result['accounts']) == 5
-        assert [a['id'] for a in result['accounts']] == ['donchian', 'momentum', 'aroon_v2', 'supertrend', 'buy_hold']
+        assert len(result['accounts']) == 6
+        assert [a['id'] for a in result['accounts']] == ['donchian', 'momentum', 'neutral', 'aroon_v2', 'supertrend', 'buy_hold']
         assert result['bars'] == 20363
         assert len(result['points']) <= 1802
         assert all(result['points'][0][key] == 0 for key in ('donchian', 'momentum', 'aroon_v2', 'supertrend', 'buy_hold'))

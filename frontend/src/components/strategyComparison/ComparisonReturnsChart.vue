@@ -23,7 +23,7 @@ const props = defineProps<{ points: ComparisonCurvePoint[]; sleeves: ComparisonA
 const { t, locale } = useI18n()
 const { theme } = useTheme()
 const { formatDateTime, timezone } = useDateTime()
-const colors = { donchian: '#5086f5', momentum: '#089981', aroon_v2: '#a371f7', supertrend: '#d69b35', ema20_5m: '#e85d75', buy_hold: '#8b8b8b' }
+const colors = { donchian: '#5086f5', momentum: '#089981', neutral: '#e85d75', aroon_v2: '#a371f7', supertrend: '#d69b35', buy_hold: '#8b8b8b' }
 const { chartContainer, renderChart } = useEcharts(() => {
   const palette = theme.value === 'dark' ? DARK_PALETTE : LIGHT_PALETTE
   const dates = props.points.map(p => new Date(p.time).toISOString())

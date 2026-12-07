@@ -14,18 +14,18 @@ export const APP_ROUTE_DEFINITIONS = [
     },
   },
   {
-    path: '/indicators/asset-observation',
-    name: 'AssetObservation',
-    component: () => import('@/views/indicators/AssetObservation.vue'),
-    meta: { titleKey: 'observation.title' },
-    nav: { section: 'primary', labelKey: 'observation.title', icon: 'PresentationChartLineIcon' },
-  },
-  {
     path: '/strategy-comparison',
     name: 'StrategyComparison',
     component: () => import('@/views/tools/StrategyComparison.vue'),
     meta: { titleKey: 'strategyComparison.title' },
-    nav: { section: 'primary', labelKey: 'strategyComparison.title', icon: 'PresentationChartLineIcon' },
+    nav: { section: 'primary', labelKey: 'strategyComparison.title', icon: 'ChartPieIcon' },
+  },
+  {
+    path: '/indicators/asset-observation',
+    name: 'AssetObservation',
+    component: () => import('@/views/indicators/AssetObservation.vue'),
+    meta: { titleKey: 'observation.title' },
+    nav: { section: 'primary', labelKey: 'observation.title', icon: 'EyeIcon' },
   },
   {
     path: '/indicators/macro-signals',

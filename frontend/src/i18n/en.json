@@ -23,7 +23,7 @@
       "buy_hold": "Buy and hold",
       "aroon_v2": "Aroon Trend",
       "supertrend": "Supertrend",
-      "ema20_5m": "EMA20 Cross and Retest"
+      "neutral": "Neutral-Zone Time-Series Momentum"
     },
     "positions": {
       "long": "Long",
@@ -69,7 +69,7 @@
     "rules": "Trading rules and accounting",
     "rulesDonchian": "Donchian: 120-bar breakout plus 0.25 ATR buffer, EMA200 filter, 60-bar channel exit. Initial stop: 3 ATR. Trailing stop: 4 ATR in efficient trends, otherwise 3 ATR; never loosened. Skip entries with an initial stop distance above 10% of the signal close.",
     "rulesMomentum": "Combined momentum: 10/30/90-day votes, at least two in agreement, matching 30-day direction, and two consecutive confirmations. Initial stop: the smaller of 3 ATR and 6% of the signal close; trailing stop: 4 ATR. Both strategies trade long and short at 100% equity per entry, without volatility-target sizing.",
-    "execution": "All five strategies trade long and short at 100% equity. The 4-hour strategies confirm at the close and fill at the next open; EMA20 uses 5-minute signals and 1-minute execution. Buy and hold purchases at activation. Each account starts with 100,000 USDT. Every execution costs 0.045%; funding, slippage and other costs are zero. After deployment, EMA20 replays minute prices from this run’s original start through the latest market data. Existing accounts keep their records.",
+    "execution": "All five strategies use4-hour candles,long and short,and100%equity at entry. Confirm at the close and fill at the next open;buy and hold purchases at activation. Each account starts with100,000USDT. Every execution costs0.045%;funding,slippage and other costs are zero. Neutral zone replays missed4-hour candles from the original tracking start and then continues;other accounts are not reset.",
     "recovery": "Equity includes unrealized P&L. Drawdown uses recorded equity updates. Tracking continues on the server when the page is closed. Complete candles recover interrupted periods; stop timestamps record the first observation of a crossing.",
     "stale": "Market updates are interrupted. Showing the last valid record while reconnecting.",
     "loadError": "Tracking results are unavailable. Please retry.",
@@ -94,9 +94,7 @@
       "4h": "4H",
       "5m": "5m"
     },
-    "rulesEma20": "EMA20: confirmed 5-minute cross/retest signals, followed by a breakout 0.01 above the signal high or below its low. Execution uses 1-minute prices. Initial protection uses the signal and known entry-bar extremes plus 0.1 ATR(14). Trail one bar, or three when 6-bar directional advance reaches 1 ATR and efficiency reaches 0.6. Freeze the buffer on entry. Close on an opposite confirmed signal. Entries use 100% equity.",
-    "historyEmaUnavailable": "EMA20 fills the live comparison curve from this run’s original start; it is not included in this multi-year backtest.",
-    "emaPending": "Awaiting a price breakout"
+    "rulesNeutral": "Neutral zone: normalize the 30-day log return by volatility and smooth with a 3-bar EMA. Enter long above0.5 or short below-0.5; exit at zero or a reversal. Initial stop: min(2.5ATR20,4%of signal close). Trail by4ATR,never loosened;no additional entry-price stop."
   },
   "observation": {
     "bitcoinHistory": "Bitcoin uses exchange candles from 2017-08-17, excluding the early synthetic series used by older simulations. Drawdowns from Bitcoin’s earliest markets are not included.",

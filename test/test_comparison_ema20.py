@@ -126,26 +126,18 @@ def test_confirmed_signals_and_minute_fills_match_the_original_pine_reference():
 
 
 @pytest.mark.asyncio
-async def test_add_ema_to_a_running_ledger_preserves_existing_balances_start_and_samples(installed_database_runtime):
+async def test_runtime_retires_ema_without_executing_or_exposing_it(installed_database_runtime):
     market = FakeMarket()
-    engine = ForwardComparison.create(started_at=market.now - 60_000, price=160., warmup=[])
     repository = StrategyComparisonRepository(installed_database_runtime)
+    engine = ForwardComparison.create(started_at=market.now, price=160., warmup=[])
+    from app.domain.strategy_comparison import empty_account
+    engine.state['accounts'][KEY] = empty_account()
+    engine.state[KEY] = {'price': 160., 'trigger': {'side': 1}}
     repository.create(engine)
-    original = repository.read()
-    old_accounts = deepcopy(original['state']['accounts'])
     runtime = StrategyComparisonRuntime(repository, market, clock=lambda: market.now)
     await runtime.tick()
-    row = repository.read()
-    assert row['started_at'] == original['started_at']
-    assert row['state'][KEY]['started_at'] == original['started_at']
-    for key, account in old_accounts.items():
-        assert row['state']['accounts'][key]['cash'] == account['cash']
-        assert row['state']['accounts'][key]['quantity'] == account['quantity']
-    points = repository.curve()
-    assert points[0]['time'] == original['started_at'] and points[0][KEY] == 0
-    assert any(point['time'] >= market.now and point[KEY] == 0 for point in points)
-    assert len(repository.fills()) == 1
-    restarted = StrategyComparisonRuntime(repository, market, clock=lambda: market.now)
-    await restarted.tick()
-    assert repository.read()['state'][KEY]['started_at'] == original['started_at']
+    assert KEY not in repository.read()['state']['accounts']
+    assert KEY not in repository.read()['state']
+    assert all(account['id'] != KEY for account in (await runtime.status())['accounts'])
+    assert all(KEY not in point for point in repository.curve())
     assert len(repository.fills()) == 1

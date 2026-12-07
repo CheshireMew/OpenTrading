@@ -3,13 +3,13 @@ import test from 'node:test'
 import {browserSession} from './helpers/browserSession.mjs'
 
 const options = {timeout:90_000, skip:!process.env.OPENTRADING_TEST_BROWSER || process.env.OPENTRADING_TEST_COLLECT === '1'}
-const names={donchian:'唐奇安趋势跟随',momentum:'时间序列动量组合',aroon_v2:'Aroon 趋势策略',supertrend:'超级趋势策略',ema20_5m:'EMA20 穿越回踩策略',buy_hold:'买入持有'}
-const historyNames=Object.values(names).filter(name=>name!==names.ema20_5m)
+const names={donchian:'唐奇安趋势跟随',momentum:'时间序列动量组合',neutral:'中性区时间序列动量',aroon_v2:'Aroon 趋势策略',supertrend:'超级趋势策略',buy_hold:'买入持有'}
+const historyNames=Object.values(names)
 function draft(){return {status:'not_started',symbol:'binance:spot:BTCUSDT',timeframe:'4h',initial_equity:100000,
   commission_pct:.045,recipe_version:'btc-4h-full-equity-v2',started_at:null,updated_at:null,stopped_at:null,
   price:null,last_error:null,can_start:true,can_stop:false,accounts:Object.keys(names).map(id=>({id,name:names[id],
     equity:100000,return_pct:0,max_drawdown_pct:0,fees:0,realized_pnl:0,closed_trades:0,quantity:0,
-    position:'flat',entry_price:null,stop:null,pending:null,timeframe:id==='ema20_5m'?'5m':'4h'}))}}
+    position:'flat',entry_price:null,stop:null,pending:null,timeframe:'4h'}))}}
 
 async function layout(page){
   return page.evaluate(`return Object.fromEntries(['.app-title','#comparison-tab-live','#comparison-tab-history',
@@ -24,7 +24,7 @@ function assertStableLayout(actual,expected,label){
   }
 }
 
-test('comparison tracks six aligned live curves while preserving the five-strategy historical snapshot',options,async()=>{
+test('comparison tracks six aligned live curves with the neutral sleeve in live and historical views',options,async()=>{
   const browser=await browserSession(),context=await browser.context(),page=await browser.page(context)
   let status=draft(),writes=[],historyRequests=[]
   let releaseHistory
@@ -32,9 +32,9 @@ test('comparison tracks six aligned live curves while preserving the five-strate
   const started=Date.now()-3600000
   browser.respond('/api/v1/strategy-comparison',()=>status)
   browser.respond('/api/v1/strategy-comparison/curve',()=>({points:status.status==='not_started'?[]:[
-    {time:started,donchian:0,momentum:0,aroon_v2:0,supertrend:0,ema20_5m:0,buy_hold:0},
-    {time:started+1800000,donchian:1,momentum:2,aroon_v2:.6,supertrend:.8,ema20_5m:-.3,buy_hold:-.5},
-    {time:started+3600000,donchian:2.5,momentum:4,aroon_v2:1.5,supertrend:2,ema20_5m:-.7,buy_hold:-1},
+    {time:started,donchian:0,momentum:0,aroon_v2:0,supertrend:0,neutral:0,buy_hold:0},
+    {time:started+1800000,donchian:1,momentum:2,aroon_v2:.6,supertrend:.8,neutral:-.3,buy_hold:-.5},
+    {time:started+3600000,donchian:2.5,momentum:4,aroon_v2:1.5,supertrend:2,neutral:-.7,buy_hold:-1},
   ]}))
   browser.respond('/api/v1/strategy-comparison/fills',{items:[],next_offset:null})
   browser.respond('/api/v1/strategy-comparison/history',async req=>{
@@ -42,14 +42,14 @@ test('comparison tracks six aligned live curves while preserving the five-strate
     await historyReady
     return {symbol:status.symbol,timeframe:'4h',initial_equity:100000,commission_pct:.045,
       recipe_version:status.recipe_version,start:started-86400000,end:started+3600000,bars:20363,data_hash:'test',
-      accounts:draft().accounts.filter(a=>a.id!=='ema20_5m').map((a,n)=>({...a,return_pct:[2.5,4,1.5,2,-1][n],annualized_return_pct:n+10})),
-      points:[{time:started,donchian:0,momentum:0,aroon_v2:0,supertrend:0,buy_hold:0},
-        {time:started+3600000,donchian:2.5,momentum:4,aroon_v2:1.5,supertrend:2,buy_hold:-1}],fills:[]}
+      accounts:draft().accounts.map((a,n)=>({...a,return_pct:[2.5,4,-.7,1.5,2,-1][n],annualized_return_pct:n+10})),
+      points:[{time:started,donchian:0,momentum:0,neutral:0,aroon_v2:0,supertrend:0,buy_hold:0},
+        {time:started+3600000,donchian:2.5,momentum:4,neutral:-.7,aroon_v2:1.5,supertrend:2,buy_hold:-1}],fills:[]}
   })
   browser.respond('/api/v1/strategy-comparison/start',req=>{
     writes.push(req.method)
     status={...draft(),status:'running',can_start:false,can_stop:true,price:100000,started_at:started,updated_at:Date.now()}
-    status.accounts.forEach((a,n)=>{a.return_pct=[2.5,4,1.5,2,-.7,-1][n];a.equity=100000*(1+a.return_pct/100)})
+    status.accounts.forEach((a,n)=>{a.return_pct=[2.5,4,-.7,1.5,2,-1][n];a.equity=100000*(1+a.return_pct/100)})
     return status
   })
   browser.respond('/api/v1/strategy-comparison/stop',req=>{
@@ -66,7 +66,7 @@ test('comparison tracks six aligned live curves while preserving the five-strate
       for(let n=0;n<120&&!document.querySelector('.strategy-table tbody tr');n++)await new Promise(r=>setTimeout(r,50));
     `)
     const initial=await page.evaluate(`return {text:document.body.innerText,rows:document.querySelectorAll('.strategy-table-panel tbody tr').length,canvas:!!document.querySelector('.returns-chart canvas')}`)
-    assert.equal(initial.rows,6);assert.ok(initial.text.includes('尚未启动'));assert.ok(initial.text.includes('5分钟'));assert.equal(writes.length,0);assert.ok(initial.canvas)
+    assert.equal(initial.rows,6);assert.ok(initial.text.includes('尚未启动'));assert.ok(initial.text.includes('中性区时间序列动量'));assert.ok(!initial.text.includes('EMA20'));assert.equal(writes.length,0);assert.ok(initial.canvas)
     const initialLayout=await layout(page)
     await page.evaluate(`document.querySelector('#comparison-tab-history').click();await (await import('/test/helpers/vuePage.ts')).nextTick();`)
     assertStableLayout(await layout(page),initialLayout,'history loading')
@@ -79,7 +79,7 @@ test('comparison tracks six aligned live curves while preserving the five-strate
         startButton:Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='开始跟踪'),
         selected:document.querySelector('#comparison-tab-history').getAttribute('aria-selected')};
     `)
-    assert.deepEqual(historical.names,historyNames);assert.deepEqual(historical.last,[2.5,4,1.5,2,-1])
+    assert.deepEqual(historical.names,historyNames);assert.deepEqual(historical.last,[2.5,4,-.7,1.5,2,-1])
     assert.equal(historical.startButton,false);assert.equal(historical.selected,'true');assert.equal(writes.length,0)
     await page.evaluate(`const {nextTick}=await import('/test/helpers/vuePage.ts');Array.from(document.querySelectorAll('.strategy-ranges button')).find(b=>b.textContent==='7天').click();await nextTick();for(let n=0;n<100&&document.querySelector('[role=tabpanel]').getAttribute('aria-busy')==='true';n++)await new Promise(r=>setTimeout(r,50));`)
     const query=new URL(historyRequests.at(-1),'http://test').searchParams
@@ -94,7 +94,7 @@ test('comparison tracks six aligned live curves while preserving the five-strate
       const option=instance.getOption();return {names:option.series.map(s=>s.name),values:option.series.map(s=>s.data),length:option.xAxis[0].data.length,text:document.body.innerText};
     `)
     assert.deepEqual(chart.names,Object.values(names));assert.equal(chart.length,3)
-    assert.deepEqual(chart.values,[[0,1,2.5],[0,2,4],[0,.6,1.5],[0,.8,2],[0,-.3,-.7],[0,-.5,-1]])
+    assert.deepEqual(chart.values,[[0,1,2.5],[0,2,4],[0,-.3,-.7],[0,.6,1.5],[0,.8,2],[0,-.5,-1]])
     assert.ok(chart.text.includes('跟踪中'))
     assertStableLayout(await layout(page),initialLayout,'live running')
     await page.viewport(390,844)

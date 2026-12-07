@@ -417,6 +417,7 @@ class StrategyComparisonPoint(Base):
     aroon_v2 = Column(Float, nullable=True)
     supertrend = Column(Float, nullable=True)
     ema20_5m = Column(Float, nullable=True)
+    neutral = Column(Float, nullable=True)
 
 
 class StrategyComparisonFill(Base):

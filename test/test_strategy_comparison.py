@@ -190,6 +190,50 @@ def test_checkpoint_and_executions_commit_together(installed_database_runtime):
         repo.create(engine())
 
 
+def test_neutral_curve_uses_recorded_minute_prices_and_restores_drawdown(installed_database_runtime):
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    e = engine()
+    saved = repo.create(e)
+    e.fills.clear()
+    start = e.state['started_at']
+    e._open('neutral', -1, 160, start + 60_000, distance=6)
+    points, expected = [], {}
+    for minute, price in enumerate((164., 158., 166., 161.), 2):
+        at = start + minute * 60_000
+        e.mark(price, at)
+        sample = repo.sample(e)
+        expected[at] = sample['neutral']
+        if minute < 5:
+            sample.pop('neutral')
+        points.append(sample)
+    # This is the old sparse replay:correct cash and position,missing minute
+    # valuations and therefore an understated historical drawdown.
+    e.state['accounts']['neutral'].update(peak=INITIAL, max_drawdown_pct=0.)
+    accounts = deepcopy(e.state['accounts'])
+    repo.commit(saved['version'], e, points)
+    result = {point['time']: point for point in repo.curve()}
+    for at, value in expected.items():
+        assert result[at]['neutral'] == pytest.approx((value / INITIAL - 1) * 100)
+    after = repo.read()['state']
+    for key, account in accounts.items():
+        if key != 'neutral':
+            assert after['accounts'][key] == account
+    for field in ('cash', 'quantity', 'fees', 'closed_trades', 'entry_price'):
+        assert after['accounts']['neutral'][field] == accounts['neutral'][field]
+    values = [INITIAL, *expected.values()]
+    peak, dd = INITIAL, 0.
+    for value in values:
+        peak = max(peak, value)
+        dd = max(dd, (1 - value / peak) * 100)
+    assert after['accounts']['neutral']['max_drawdown_pct'] == pytest.approx(dd)
+    assert after['neutral_curve_version'] == 1
+    assert len(repo.fills(limit=100)) == 2
+    # No straight interpolation:the recorded164->158->166 price reversals
+    # must remain reversals in the short account's equity as well.
+    returns = [result[at]['neutral'] for at in expected]
+    assert returns[0] < returns[1] > returns[2] < returns[3]
+
+
 class FakeMarket:
     def __init__(self):
         self.now = BASE + 600 * STEP + STEP // 2

@@ -34,7 +34,8 @@ const { chartContainer, renderChart } = useEcharts(() => {
       textStyle: { color: palette.text, fontSize: 12 } },
     grid: { top: 46, left: 16, right: 24, bottom: 38, containLabel: true },
     tooltip: { trigger: 'axis', renderMode: 'richText',
-      valueFormatter: (value: unknown) => `${Number(value).toLocaleString(locale.value, { maximumFractionDigits: 3 })}%` },
+      valueFormatter: (value: unknown) => typeof value === 'number' && Number.isFinite(value)
+        ? `${value.toLocaleString(locale.value, { maximumFractionDigits: 3 })}%` : '—' },
     xAxis: { type: 'category', data: dates, boundaryGap: false,
       axisLabel: { color: palette.muted, hideOverlap: true,
         formatter: (value: string) => formatDateTime(value, { year: undefined, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) },
@@ -42,7 +43,7 @@ const { chartContainer, renderChart } = useEcharts(() => {
     yAxis: { type: 'value', scale: true, min: props.points.length ? undefined : -1, max: props.points.length ? undefined : 1,
       axisLabel: { color: palette.muted, formatter: '{value}%' },
       splitLine: { lineStyle: { color: palette.grid } } },
-    series: props.sleeves.map((key, index) => ({ id: key, name: t(`strategyComparison.names.${key}`), type: 'line', connectNulls: true,
+    series: props.sleeves.map((key, index) => ({ id: key, name: t(`strategyComparison.names.${key}`), type: 'line', connectNulls: false,
       showSymbol: props.points.length === 1, symbolSize: 4, data: props.points.map(p => p[key] ?? null),
       lineStyle: { width: key === 'buy_hold' ? 1.5 : 2, type: key === 'buy_hold' ? 'dashed' : 'solid' },
       ...(index === 0 ? { markLine: { silent: true, symbol: 'none', label: { show: false },

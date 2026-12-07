@@ -91,10 +91,12 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
     assert.deepEqual(writes,['POST'])
     const chart=await page.evaluate(`
       const {echarts}=await import('/test/helpers/vuePage.ts');const instance=echarts.getInstanceByDom(document.querySelector('.returns-chart'));
-      const option=instance.getOption();return {names:option.series.map(s=>s.name),values:option.series.map(s=>s.data),length:option.xAxis[0].data.length,text:document.body.innerText};
+      const option=instance.getOption();return {names:option.series.map(s=>s.name),values:option.series.map(s=>s.data),length:option.xAxis[0].data.length,text:document.body.innerText,
+        connectsMissing:option.series.some(s=>s.connectNulls),missingTooltip:['-',null,undefined,NaN].map(v=>option.tooltip[0].valueFormatter(v)),numericTooltip:option.tooltip[0].valueFormatter(-.25)};
     `)
     assert.deepEqual(chart.names,Object.values(names));assert.equal(chart.length,3)
     assert.deepEqual(chart.values,[[0,1,2.5],[0,2,4],[0,-.3,-.7],[0,.6,1.5],[0,.8,2],[0,-.5,-1]])
+    assert.equal(chart.connectsMissing,false);assert.deepEqual(chart.missingTooltip,['—','—','—','—']);assert.equal(chart.numericTooltip,'-0.25%')
     assert.ok(chart.text.includes('跟踪中'))
     assertStableLayout(await layout(page),initialLayout,'live running')
     await page.viewport(390,844)

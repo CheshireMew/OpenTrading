@@ -78,6 +78,58 @@ class StrategyComparisonRepository:
             if saved.rowcount != 1:
                 raise ComparisonConflict("跟踪状态已更新，请重新读取")
             self._samples(session, engine, points)
+            if self._complete_neutral_curve(session, engine):
+                session.execute(update(StrategyComparisonRun).where(StrategyComparisonRun.id == RUN_ID).values(state=deepcopy(s)))
+
+    @staticmethod
+    def _complete_neutral_curve(session, engine):
+        """Value missed observations from recorded quotes and actual executions.
+
+        The four-hour replay determines trades. Existing buy/hold equity gives
+        the exact price observed at every older minute; it is NOT interpolated
+        between candle closes. Account cash/positions/fees are never changed.
+        """
+        state = engine.state
+        if "neutral" not in state["accounts"] or state.get("neutral_curve_version") == 1:
+            return False
+        session.flush()
+        fills = list(session.scalars(select(StrategyComparisonFill).where(
+            StrategyComparisonFill.run_id == RUN_ID,
+            StrategyComparisonFill.sleeve.in_(("neutral", "buy_hold")))
+            .order_by(StrategyComparisonFill.time, StrategyComparisonFill.sequence)))
+        cash = {key: state["initial"] for key in ("neutral", "buy_hold")}
+        quantity = {key: 0.0 for key in cash}
+        cursor, unresolved = 0, 0
+        peak, drawdown = state["initial"], 0.0
+        rows = session.scalars(select(StrategyComparisonPoint).where(
+            StrategyComparisonPoint.run_id == RUN_ID).order_by(StrategyComparisonPoint.time, StrategyComparisonPoint.bucket))
+        for point in rows:
+            while cursor < len(fills) and fills[cursor].time <= point.time:
+                fill = fills[cursor]
+                delta = fill.quantity * (1 if fill.side == "buy" else -1)
+                cash[fill.sleeve] -= delta * fill.price + fill.fee
+                quantity[fill.sleeve] += delta
+                if fill.kind == "exit":
+                    quantity[fill.sleeve] = 0.0
+                cursor += 1
+            if point.neutral is None:
+                if not quantity["neutral"]:
+                    point.neutral = cash["neutral"]
+                elif point.buy_hold is not None and quantity["buy_hold"]:
+                    price = (point.buy_hold - cash["buy_hold"]) / quantity["buy_hold"]
+                    if math.isfinite(price) and price > 0:
+                        point.neutral = cash["neutral"] + quantity["neutral"] * price
+            if point.neutral is None:
+                unresolved += 1
+            else:
+                peak = max(peak, point.neutral)
+                drawdown = max(drawdown, (1 - point.neutral / peak) * 100)
+        account = state["accounts"]["neutral"]
+        account["peak"] = max(account["peak"], peak)
+        account["max_drawdown_pct"] = max(account["max_drawdown_pct"], drawdown)
+        if not unresolved:
+            state["neutral_curve_version"] = 1
+        return True
 
     def record_error(self, message: str):
         with self.database.session_scope() as session:

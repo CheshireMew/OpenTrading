@@ -148,3 +148,16 @@ test('failed history reads can retry and closing a pending detail cannot reopen 
     assert.deepEqual(closed, { closed: true, rows: 4, errors: [] })
   } finally { pending?.(); await page.evaluate('app?.unmount()').catch(() => {}); await page.close() }
 })
+
+test('stale liquidity is excluded from the current gauge while dated history remains visible',options,async()=>{
+  session??=await browserSession()
+  const stale={...fixture,score:null,raw_score:null,coverage:0,indicators:indicators.map(item=>({...item,is_stale:item.is_scored}))}
+  session.respond('/api/v1/signal-lab/liquidity',stale)
+  const page=await session.page(await session.context())
+  try{
+    await page.evaluate(prepare)
+    const result=await page.evaluate(`await wait(()=>document.querySelector('.score-panel'));return {text:document.body.innerText,gauge:document.querySelector('.gauge-value').textContent,history:!!document.querySelector('.history-panel canvas'),errors}`)
+    assert.ok(result.text.includes('已过期'));assert.ok(result.text.includes('已从当前评分中排除'))
+    assert.ok(result.gauge.includes('—'));assert.equal(result.history,true);assert.deepEqual(result.errors,[])
+  }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})

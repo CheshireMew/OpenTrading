@@ -44,7 +44,7 @@ async function handle(data:any){
       }):undefined}
       const handlers:ExecutionHandlers={onModel:model=>send({type:'model',model}),onError:error=>{send({type:'error',message:error.message});finish()},
         onWarning:warning=>send({type:'warning',warning}),onAlert:alert=>send({type:'alert',alert}),onDone:()=>{send({type:'done'});finish()}}
-      const windowed=!replaying&&request.mode==='live'&&!isTickTimeframe(request.market.timeframe)&&!isPriceChart(request.market.chartStyle)
+      const windowed=!replaying&&!isTickTimeframe(request.market.timeframe)&&!isPriceChart(request.market.chartStyle)
       session=windowed?createPineChartSession(engine,request,handlers,{source:data.request.prepared.token.source}):engine.execute(request,handlers)
       await done
     }else if(data.type==='bars'){

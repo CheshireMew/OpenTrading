@@ -63,6 +63,24 @@ test('unchanged completed history settles without starting another computation',
   session.stop()
 })
 
+test('static chart windows retain completion callbacks and bounded execution while panning',async()=>{
+  const engine=new PineEngine(),source='//@version=6\nindicator("Static window")\nplot(close,"Close")'
+  const prepared=await engine.prepare(source,'static-window'),rows=candles(5000)
+  let session,resolveDone,rejectDone,model,timer
+  const next=()=>new Promise((resolve,reject)=>{resolveDone=resolve;rejectDone=reject;timer=setTimeout(()=>reject(Error('Static window did not complete')),5000)})
+  try{
+    let done=next()
+    session=createPineChartSession(engine,{prepared,bars:rows,getBars:()=>rows,market:{symbol:'TEST',timeframe:'5'},
+      visibleRange:{left:rows[4900].time,right:rows[4999].time},mode:'static'},
+      {onModel:value=>model=value,onDone:()=>{clearTimeout(timer);resolveDone()},onError:error=>{clearTimeout(timer);rejectDone(error)}},{source})
+    await done
+    assert.ok(model.series[0].points.length<1200)
+    done=next();await session.setVisibleRange({left:rows[1000].time,right:rows[1100].time});await done
+    assert.ok(model.series[0].points.length<1200)
+    assert.ok(model.series[0].points.some(point=>point.time===rows[1000].time))
+  }finally{clearTimeout(timer);session?.stop()}
+})
+
 test('extra primary warm-up is fetched by candle count and secondary requests avoid the blanket thirty-day range',async()=>{
   let rows=candles(1000),queries=[],calls=[]
   const source='//@version=6\nindicator("Warmup")\nplot(ta.ema(close,20))'

@@ -10,6 +10,14 @@ import { browserSession } from './helpers/browserSession.mjs'
 
 const template = await readFile(new URL('../index.html', import.meta.url), 'utf8')
 
+test('strategy tracking has its own initial title, canonical and share metadata',()=>{
+  const html=renderSearchDocument(template,'/strategy-comparison')
+  assert.ok(html.includes('<title>策略跟踪 · OpenTrading</title>'))
+  assert.ok(html.includes('property="og:title" content="策略跟踪 · OpenTrading"'))
+  assert.ok(html.includes('rel="canonical" href="https://trade.blacknico.com/strategy-comparison"'))
+  assert.equal(getSearchPage('/strategy-comparison','en').heading,'Strategy tracking')
+})
+
 test('public documents keep distinct metadata and a concise fallback without adding tool descriptions', () => {
   const titles = new Set(), descriptions = new Set()
   for (const entry of SEARCH_PAGES) {

@@ -29,6 +29,7 @@
     <div class="liquidity-content">
       <AppFeedback :message="liquidityError" :action-label="t('common.retry')" @action="loadLiquidity" />
       <AppFeedback :message="liquidity?.score===null?t('signalLab.noScore'):''" kind="warning" />
+      <AppFeedback :message="liquidity?.indicators.some(item=>item.is_scored&&item.is_stale)?t('signalLab.staleScore'):''" kind="warning" />
 
       <div v-if="liquidity" class="content-grid">
         <article class="panel score-panel">

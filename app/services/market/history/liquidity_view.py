@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,20 @@ class LiquidityView:
 
     def indicator_history(self, indicator_id: str, *, days: int = 365) -> dict[str, Any]:
         return LiquidityService(self._database).indicator_history(indicator_id, days=days)
+
+    def health(self) -> dict[str, Any]:
+        from app.domain.market.liquidity_definitions import SOURCE_DEFINITIONS, FRESHNESS_DAYS_BY_FREQUENCY
+        from app.infra.persistence.market.history.macro_repository import IndicatorRepository
+
+        definitions = [item for item in SOURCE_DEFINITIONS if item.indicator_id != "M2"]
+        latest = IndicatorRepository(self._database).latest_dates([item.indicator_id for item in definitions])
+        today = datetime.now(timezone.utc).date()
+        stale = [item.indicator_id for item in definitions if item.indicator_id not in latest
+                 or (today - latest[item.indicator_id]).days > FRESHNESS_DAYS_BY_FREQUENCY[item.frequency]]
+        run = self._operations.latest_runs().get(LIQUIDITY_REFRESH_JOB.job_id)
+        return dict(status="degraded" if stale or run and run["status"] in {"error", "blocked", "interrupted", "cancelled"} else "ready",
+                    stale_sources=stale, last_run_status=run["status"] if run else None,
+                    last_attempt_at=run["started_at"] if run else None)
 
     def refresh(self, *, request_id: str | None = None) -> dict[str, Any]:
         scheduler = JobScheduler(self._config, self._database)

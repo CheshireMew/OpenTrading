@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 import math
@@ -9,7 +9,7 @@ from typing import Any, Callable, Protocol
 
 from config.market_data import MarketDataConfig
 from app.infra.market_data.fred_client import FredObservationClient
-from app.infra.market_data.http import HttpPolicy, HttpTransport, HttpxJsonTransport
+from app.infra.market_data.http import HttpPolicy, HttpTransport, HttpxJsonTransport, UrllibJsonTransport
 from app.infra.persistence.market.history.snapshots import RawSnapshotStore
 from app.infra.persistence.market.history import MarketHistoryDatabase
 from app.infra.persistence.market.history.macro_repository import IndicatorRepository
@@ -52,9 +52,13 @@ class PublicLiquidityClient:
 
     def __init__(self, transport: HttpTransport | None = None) -> None:
         self.transport = transport or HttpxJsonTransport(
-            HttpPolicy(timeout_seconds=30.0),
+            HttpPolicy(timeout_seconds=15.0, attempts=2),
         )
-        self._fred = FredObservationClient(transport=self.transport)
+        # The public CSV feed stalls on the HTTPX connection used in production.
+        # Keep the official feed and bounded reads, using its working stdlib transport.
+        self._fred = FredObservationClient(transport=transport or UrllibJsonTransport(
+            HttpPolicy(timeout_seconds=15.0, attempts=2),
+        ))
 
     def fetch_fred(self, provider_series_id: str, start: date, end: date) -> list[dict[str, Any]]:
         payload, _transport_name = self._fred.fetch_latest(provider_series_id, start, end)
@@ -179,11 +183,9 @@ def _sync_liquidity_data(
         }
         return definition, provider, resource, rows, raw_payload
 
-    with ThreadPoolExecutor(max_workers=min(4, len(SOURCE_DEFINITIONS))) as executor:
-        fetched = [item for item in executor.map(fetch, SOURCE_DEFINITIONS) if item is not None]
-
-    results = []
-    for definition, provider, resource, rows, raw_payload in fetched:
+    results, errors = [], []
+    def persist(result):
+        definition, provider, resource, rows, raw_payload = result
         snapshot = snapshots.save(provider, resource, raw_payload, retrieved_at)
         count = indicators.upsert_indicator_observations(
             definition.indicator_id,
@@ -192,7 +194,7 @@ def _sync_liquidity_data(
             retrieved_at=retrieved_at,
             snapshot_hash=snapshot.snapshot_hash,
         )
-        results.append(
+        return (
             {
                 "indicator_id": definition.indicator_id,
                 "provider": provider,
@@ -202,11 +204,27 @@ def _sync_liquidity_data(
                 "snapshot_hash": snapshot.snapshot_hash,
             }
         )
+    # A failed source must not discard successful feeds or their checkpoints.
+    with ThreadPoolExecutor(max_workers=min(4, len(SOURCE_DEFINITIONS))) as executor:
+        pending = {executor.submit(fetch, definition): definition for definition in SOURCE_DEFINITIONS}
+        for future in as_completed(pending):
+            definition = pending[future]
+            try:
+                result = future.result()
+                if result is not None:
+                    results.append(persist(result))
+            except Exception as exc:
+                errors.append(dict(indicator_id=definition.indicator_id, error_type=type(exc).__name__,
+                                   message=f"{definition.indicator_id}: {type(exc).__name__}"))
+    results.sort(key=lambda item: SOURCE_IDS.index(item["indicator_id"]))
+    errors.sort(key=lambda item: item["indicator_id"])
     return {
         "retrieved_at": retrieved_at.isoformat(),
         "series_count": len(results),
         "row_count": sum(item["row_count"] for item in results),
         "series": results,
+        "errors": errors,
+        "status": "error" if not results else "warning" if errors else "success",
     }
 
 

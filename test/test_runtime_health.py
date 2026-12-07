@@ -65,6 +65,18 @@ def test_product_health_uses_cross_process_heartbeat(tmp_path):
     runtime.dispose()
 
 
+def test_product_health_exposes_stale_liquidity_while_liveness_remains_available():
+    app = SimpleNamespace(state=SimpleNamespace(runtime_services=SimpleNamespace(
+        api=None, infra=SimpleNamespace(runtime_status=None, market_data=SimpleNamespace(views=SimpleNamespace(
+            liquidity=SimpleNamespace(health=lambda: {"status": "degraded", "stale_sources": ["FED_BALANCE"]})
+        )))
+    )))
+    payload, code = build_health_payload(app)
+    assert code == 200 and payload["status"] == "degraded"
+    assert payload["components"]["liquidity"]["stale_sources"] == ["FED_BALANCE"]
+    assert build_health_payload(app, include_background=False)[0]["status"] == "healthy"
+
+
 def test_product_health_rejects_worker_before_first_collection(tmp_path):
     runtime = DatabaseRuntime(
         database_url=f"sqlite:///{(tmp_path / 'not-ready.db').as_posix()}",

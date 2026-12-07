@@ -178,4 +178,13 @@ def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[
         and background_runtime_state.status == BackgroundRuntimeStatus.FAILED
     ):
         return response("unhealthy", 503, "Background runtime failed")
+    market_data = getattr(getattr(runtime_services, "infra", None), "market_data", None)
+    liquidity = getattr(getattr(market_data, "views", None), "liquidity", None)
+    if liquidity is not None and hasattr(liquidity, "health"):
+        try:
+            components["liquidity"] = liquidity.health()
+        except Exception:
+            components["liquidity"] = {"status": "degraded", "error": "health_read_failed"}
+        if components["liquidity"]["status"] != "ready":
+            return response("degraded", 200, "Dollar liquidity data needs attention")
     return response("healthy", 200)

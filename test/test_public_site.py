@@ -49,6 +49,22 @@ async def test_public_tools_pages_can_read_their_initial_configuration(public_ap
 
 
 @pytest.mark.asyncio
+async def test_public_symbol_search_reaches_the_market_without_private_document_access(public_app):
+    from app.routers.chart_workspace import services
+    from app.contracts.chart_workspace import ChartSymbol
+
+    async def search(query):
+        assert query == "AAPL"
+        return [ChartSymbol(id="yahoo:stock:AAPL", symbol="AAPL", name="Apple", exchange="NASDAQ", market="stock", currency="USD", timeframes=["1d"])]
+
+    public_app.dependency_overrides[services] = lambda: SimpleNamespace(market=SimpleNamespace(search_symbols=search))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app), base_url="https://trade.blacknico.com") as client:
+        response = await client.get("/api/v1/chart-workspace/symbols/search?query=AAPL")
+        assert response.status_code == 200 and response.json()[0]["symbol"] == "AAPL"
+        assert (await client.get("/api/v1/chart-workspace/symbols/search?query=")).status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_public_symbol_icons_are_readable_and_keep_browser_cache_headers(public_app):
     from app.routers.chart_workspace import services
 

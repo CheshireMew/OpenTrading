@@ -220,14 +220,17 @@ class JobScheduler:
         if job.task != "liquidity_refresh":
             raise ValueError(f"unsupported job: {job.task}")
         refreshed = sync_liquidity_data(self._database, self.config)
+        errors = refreshed.get("errors", [])
+        status = refreshed.get("status", "success")
         return (
-            "success",
+            status,
             f"refreshed {refreshed['series_count']} dollar-liquidity series and "
-            f"{refreshed['row_count']} observations",
+            f"{refreshed['row_count']} observations" + (f"; failed: {', '.join(item['indicator_id'] for item in errors)}" if errors else ""),
             {
                 "series_count": int(refreshed["series_count"]),
                 "row_count": int(refreshed["row_count"]),
                 "retrieved_at": str(refreshed["retrieved_at"]),
+                "errors": errors,
             },
         )
 

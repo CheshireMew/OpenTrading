@@ -406,6 +406,8 @@ CME 品种按产品日历处理夏令时、维护休市、谷物盘中休市及�
 
 图表内的模拟持仓、累计笔数、手续费及盈亏从该计算窗口起算，不能当作全部历史的持仓或统计；策略测试器、警报复盘及保存的引擎快照仍按各自指定区间执行。依赖补丁 v18 同时修复直接请求 `[time, open, high, low, close]` 时分钟时间戳意外共享同一动态对象的问题。优化后的 `strategies/pine/btc_ema20_5m_live.pine` 沿用 5 分钟信号和分钟成交规则，历史与实时共用一次分钟请求；历史预留和窗口缓存不再写进单份 Pine 脚本。
 
+普通图表的静态与实时 Pine 调用都按可见区域分配历史窗口。静态计算保留静态模式和完成通知，实时窗口保留原有持续更新；回放、逐笔和价格生成图继续使用各自的完整有序输入。
+
 现有 20 个指数均提供 1/5/15/30 分钟、1/4 小时、日、周、月线。盘中使用 Yahoo 免费原生指数接口；VIX 日线优先使用 Cboe 官方历史，美股其他指数和 ICE 美元指数 DXY 优先使用 Yahoo 原生日线，中港股优先使用腾讯免费日线，保留新浪、东方财富、搜狐、BaoStock 等长历史回退。腾讯分页读取每页最多 640 根；单个来源缺少的正式发布后记录可由其他指数来源补充，完整 OHLC 优先于仅收盘记录。周、月线按自然周和月份聚合日线；30 分钟由 15 分钟聚合，4 小时由小时线聚合。恒生科技使用 `HSTECH.HK`，不使用无效的 `^HSTECH`。
 
 指数历史统一按 `IndexInstrument.launch_date` 截断，只使用正式发布后的观测；发布前的回溯值不下载、不进入图表，即使旧缓存中已有也不会返回。恒生科技从 2020-07-27、中证 A500 从 2024-09-23、现行 SPX 方法的 VIX 从 2003-09-22 开始。日期分别依据[恒生指数目录](https://www.hsi.com.hk/content/dam/wpb/hsil/index/index_catalogue.pdf)、[中证 A500 说明](https://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/000510factsheet.pdf)及 [Cboe 方法文件](https://cdn.cboe.com/resources/indices/governance/Volatility_Index_Methodology_Cboe_Volatility_Index.pdf)；不能把基日当作正式发布日期。周、月线的时间仍按自然周期起点标记，但只聚合发布后的实际观测。

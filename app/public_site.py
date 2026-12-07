@@ -15,6 +15,7 @@ PUBLIC_READS = {
     "get_tools_contract",
     "workspace_defaults",
     "chart_symbols",
+    "search_chart_symbols",
     "chart_symbol_icon",
     "chart_bars",
     "chart_replay_bars",

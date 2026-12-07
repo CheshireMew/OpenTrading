@@ -122,6 +122,17 @@ class IndicatorRepository:
     def __init__(self, database: MarketHistoryDatabase) -> None:
         self._database = database
 
+    def latest_dates(self, indicator_ids: Sequence[str]) -> dict[str, date]:
+        if not indicator_ids:
+            return {}
+        placeholders = ",".join("?" for _ in indicator_ids)
+        with self._database.connect() as connection:
+            rows = connection.execute(
+                f"SELECT indicator_id,MAX(observation_date) AS latest FROM indicator_observations "
+                f"WHERE indicator_id IN ({placeholders}) GROUP BY indicator_id", list(indicator_ids),
+            ).fetchall()
+        return {row["indicator_id"]: date.fromisoformat(row["latest"][:10]) for row in rows}
+
     def upsert_indicator_series(self, definitions: Sequence[dict[str, Any]]) -> None:
         now = _utc_now()
         with self._database.connect() as connection:

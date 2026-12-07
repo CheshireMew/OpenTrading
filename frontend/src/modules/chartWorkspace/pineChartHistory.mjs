@@ -120,7 +120,7 @@ export function createPineChartSession(engine,request,handlers,{source}={}){
     entries.add(entry);if(activate)active=entry
     if(entry.live){live?.session?.stop();if(live)entries.delete(live);live=entry}
     entry.session=engine.execute({...request,bars:entry.rows,getBars:()=>entry.rows,inputs,props,visibleRange:entry.viewport,
-      mode:entry.live?'live':'static',historyState:'complete',fetchSeries:fetchSeries?(...args)=>gateway(entry,...args):undefined},{
+      mode:entry.live&&request.mode==='live'?'live':'static',historyState:'complete',fetchSeries:fetchSeries?(...args)=>gateway(entry,...args):undefined},{
       onModel:model=>{entry.pending=false;entry.model=model;emit(entry);evict();if(active!==entry&&active?.model&&!active.pending)handlers.onDone?.()},
       onError:error=>{
         entry.pending=false

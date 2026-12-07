@@ -1,6 +1,6 @@
 <template>
   <WorkspacePopover class="cw-layout" :label="cw('layout')">
-    <template #trigger><span v-if="selected" class="cw-layout-preview cw-layout-current" :style="{gridTemplateColumns:`repeat(${selected.cols},1fr)`,gridTemplateRows:`repeat(${selected.rows},1fr)`}" aria-hidden="true"><i v-for="cell in selected.cells" :key="cell" /></span><span>{{ selectedLabel }}</span></template>
+    <template #trigger><span v-if="selected" class="cw-layout-preview cw-layout-current" :style="selectedStyle" aria-hidden="true"><i v-for="cell in selected.cells" :key="cell" :style="{gridArea:selected.cellAreas?.[cell-1]}" /></span><span>{{ selectedLabel }}</span></template>
     <div class="cw-layout-menu">
       <fieldset class="cw-layout-choices">
         <legend class="sr-only">{{ cw('layout') }}</legend>
@@ -20,6 +20,7 @@
 
 <script setup lang="ts">
 import { computed, useId } from 'vue'
+import { layoutDefinition } from '@luxalgo/vela/workspace'
 import { cw } from '@/modules/chartWorkspace/locale'
 import WorkspacePopover from './WorkspacePopover.vue'
 
@@ -33,8 +34,17 @@ const choices = computed(() => grids.map(([rows,cols]) => {
   const value = builtins[`${rows}x${cols}`] ?? `g${rows}x${cols}`
   return {value,rows,cols,cells:rows*cols,label:names[value]?cw(names[value]!):`${cols} × ${rows}`}
 }))
-const selected = computed(() => choices.value.find(choice => choice.value === props.layout))
+const selected = computed<{rows:number;cols:number;cells:number;label:string;areas?:string[];cellAreas?: (string|undefined)[]} | undefined>(() => {
+  const choice = choices.value.find(choice => choice.value === props.layout)
+  if (choice) return choice
+  const definition = layoutDefinition(props.layout)
+  return definition ? { rows:definition.rows.length,cols:definition.cols.length,cells:definition.cells.length,label:cw('chartCount',{count:definition.cells.length}),areas:definition.areas,cellAreas:definition.cells.map(cell=>cell.area) } : undefined
+})
 const selectedLabel = computed(() => selected.value?.label ?? cw('layout'))
+const selectedStyle = computed(() => selected.value ? {
+  gridTemplateColumns:`repeat(${selected.value.cols},1fr)`,gridTemplateRows:`repeat(${selected.value.rows},1fr)`,
+  gridTemplateAreas:selected.value.areas?.map(row=>`"${row}"`).join(' '),
+} : {})
 const links = computed(() => [
   { key: 'crosshair', label: cw('crosshair') }, { key: 'viewport', label: cw('timeRange') },
   { key: 'symbol', label: cw('symbol') }, { key: 'timeframe', label: cw('timeframe') },

@@ -23,6 +23,10 @@ PUBLIC_READS = {
     "chart_capabilities",
     "chart_stream",
     "get_asset_research",
+    "get_strategy_comparison",
+    "get_strategy_comparison_curve",
+    "get_strategy_comparison_fills",
+    "get_strategy_comparison_history",
 }
 PUBLIC_PATTERN_SEARCH_ROUTES = {"chart_pattern_search", "chart_pattern_search_status", "chart_pattern_search_cancel"}
 PUBLIC_PUSH_ROUTES = {

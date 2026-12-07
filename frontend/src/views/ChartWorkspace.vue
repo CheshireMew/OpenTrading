@@ -39,11 +39,12 @@
         <WorkspaceReplay :controller="chart.replay" :paper="chart.paper" :workspace="workspace" :trading-host="tradingHost" :trading-open="tradingVisible" @close-trading="tradingOpen=false" />
         <WorkspaceIndicatorPicker v-model="indicatorsOpen" :workspace="workspace" :scripts="scripts" :favorites="favoriteIndicators" :busy="executing" :request-name="requestName" :confirm-template="confirmTemplate" @error="fail" @changed="layoutsController.dirty()" @native="addNative" @script="execution.addSavedScript" @edit="editIndicatorScript" @favorite="toggleFavorite" @editor="bottomTab='editor'" />
         <WorkspaceIndicatorShortcuts :workspace="workspace" @error="fail" />
+        <WorkspaceChartCloseButtons :workspace="workspace" :busy="chart.closingChart.value" :close-chart="chart.closeChart" @error="fail" />
         <div class="cw-bottom" :style="{height:bottomTab?bottomHeight+'px':'34px'}">
           <div v-if="bottomTab" class="cw-horizontal-resizer" role="separator" aria-orientation="horizontal" tabindex="0" :aria-valuenow="bottomHeight" :aria-valuemin="180" :aria-valuemax="maxBottomHeight" :aria-label="cw('resizeBottom')" @keydown.up.prevent="bottomHeight=Math.min(maxBottomHeight,bottomHeight+20)" @keydown.down.prevent="bottomHeight=Math.max(180,bottomHeight-20)" @pointerdown="resizeBottom" />
           <nav class="cw-bottom-tabs"><button :aria-expanded="bottomTab==='editor'" :class="{active:bottomTab==='editor'}" @click="toggleBottom('editor')">{{ cw('pineEditor') }}</button><button :aria-expanded="bottomTab==='tester'" :class="{active:bottomTab==='tester'}" @click="toggleBottom('tester')">{{ cw('strategyTester') }}</button><button :aria-expanded="bottomTab==='paper'" :class="{active:bottomTab==='paper'}" @click="toggleBottom('paper')">{{ cw('paperJournal') }} <small>{{ chart.journal.records.value.length||'' }}</small></button><button :aria-expanded="bottomTab==='logs'" :class="{active:bottomTab==='logs'}" @click="toggleBottom('logs')">{{ cw('runLogs') }} <small>{{ logs.length||'' }}</small></button><span class="cw-spacer" /><span class="cw-feed" :title="messageText(feedError)">● {{ feedText }}</span><small>{{ cw('activeChart',{cell:activeCell}) }} · {{ symbolUnit(activeSymbol) }} · {{ historyText }}</small><button v-if="bottomTab" :aria-label="cw('close')" @click="bottomTab=''"><XMarkIcon class="cw-icon" aria-hidden="true" /></button></nav>
           <div v-show="bottomTab==='editor'" class="cw-editor-panel">
-            <div class="cw-editor-tools"><select v-model="scriptId" :aria-label="cw('myScript')" @change="openScript"><option v-for="item in scripts" :key="item.id" :value="item.id">{{ item.name }}{{ item.readonly?' · '+cw('original'):'' }}</option></select><button @click="newScript('indicator')">{{ cw('newIndicator') }}</button><button @click="newScript('strategy')">{{ cw('newStrategy') }}</button><button v-if="scriptConflict" @click="useSavedScript">{{ cw('useSavedScript') }}</button><button @click="saveScript(false)">{{ cw('save') }}</button><button @click="saveScript(true)">{{ cw('saveAs') }}</button><button @click="importFile?.click()">{{ cw('import') }}</button><button @click="exportScript">{{ cw('export') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="documents.renameScript()">{{ cw('renameScript') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="removeScript">{{ cw('deleteScript') }}</button><button @click="showCapabilities">{{ cw('compatibility') }}</button><input ref="importFile" type="file" accept=".pine,text/plain" hidden @change="importScript" /><span class="cw-spacer" /><span class="cw-version">{{ scriptDirty?cw('draft'):selectedScript?selectedScript.data.library_id??cw('version',{version:selectedScript.version}):'' }} {{ scriptRunning?'· '+messageText(scriptRunning):'' }}</span><button class="cw-primary" :disabled="executing" @click="addPine">{{ cw(executing?'calculating':'addToActive') }}</button><button v-if="executing" @click="cancelPine">{{ cw('stop') }}</button></div>
+            <div class="cw-editor-tools"><select v-model="scriptId" :aria-label="cw('myScript')" @change="openScript"><option v-for="item in scripts" :key="item.id" :value="item.id">{{ item.name }}{{ item.readonly?' · '+cw('original'):'' }}</option></select><button @click="newScript()">{{ cw('newScript') }}</button><button v-if="scriptConflict" @click="useSavedScript">{{ cw('useSavedScript') }}</button><button @click="saveScript(false)">{{ cw('save') }}</button><button @click="saveScript(true)">{{ cw('saveAs') }}</button><button @click="importFile?.click()">{{ cw('import') }}</button><button @click="exportScript">{{ cw('export') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="documents.renameScript()">{{ cw('renameScript') }}</button><button type="button" :disabled="!selectedScript || selectedScript.readonly || documents.managing.value" @click="removeScript">{{ cw('deleteScript') }}</button><button @click="showCapabilities">{{ cw('compatibility') }}</button><input ref="importFile" type="file" accept=".pine,text/plain" hidden @change="importScript" /><span class="cw-spacer" /><span class="cw-version">{{ scriptDirty?cw('draft'):selectedScript?selectedScript.data.library_id??cw('version',{version:selectedScript.version}):'' }} {{ scriptRunning?'· '+messageText(scriptRunning):'' }}</span><button class="cw-primary" :disabled="executing" @click="addPine">{{ cw(executing?'calculating':'addToActive') }}</button><button v-if="executing" @click="cancelPine">{{ cw('stop') }}</button></div>
             <PineEditor v-if="editorMounted" v-model="source" :dark="theme==='dark'" :read-only="scriptLoading" :scripts="scripts" :profile-context="pineProfileContext" :error="pineError" @run="addPine" @save="saveScript(false)" />
           </div>
           <StrategyTester v-if="testerMounted" v-show="bottomTab==='tester'" :symbol="activeSymbol" :timeframe="backendPeriod" :script="selectedScript" :scripts="scripts" :dark="theme==='dark'" @locate="locateTrade" @log="addLog" />
@@ -114,6 +115,7 @@ import { createPineExecution } from '@/modules/chartWorkspace/pineExecution'
 import { useWorkspacePanels } from '@/modules/chartWorkspace/workspacePanels'
 import WorkspaceIndicatorPicker from '@/components/chartWorkspace/WorkspaceIndicatorPicker.vue'
 import WorkspaceIndicatorShortcuts from '@/components/chartWorkspace/WorkspaceIndicatorShortcuts.vue'
+import WorkspaceChartCloseButtons from '@/components/chartWorkspace/WorkspaceChartCloseButtons.vue'
 import { createWorkspaceAlerts } from '@/modules/chartWorkspace/workspaceAlerts'
 import WorkspacePriceAlerts from '@/components/chartWorkspace/WorkspacePriceAlerts.vue'
 import WorkspacePeriods from '@/components/chartWorkspace/WorkspacePeriods.vue'
@@ -228,7 +230,7 @@ function syncActivity() {
   if (floating.active.value || routeActive && document.visibilityState !== 'hidden') {
     chart.resume(); listsController.resume(); alertsController.resume(); patternsController.setPaused(false)
   } else {
-    void layoutsController.saveNow()
+    flushWorkspace()
     chart.pause(true); chart.replay.pause(); listsController.pause(); alertsController.pause(); patternsController.setPaused(true)
   }
 }
@@ -270,8 +272,8 @@ function receivedSync(event:Event){
   if(!(event as CustomEvent).detail?.keys?.some((key:string)=>key.startsWith('doc/')))return
   syncReloadPending=true;refreshSyncedDocuments()
 }
-const flushLayout = () => { void layoutsController.saveNow() }
-onMounted(() => { window.addEventListener('pagehide',flushLayout);window.addEventListener('opentrading:sync-flush',flushForSync);window.addEventListener('opentrading:personal-sync',receivedSync);document.addEventListener('visibilitychange', syncActivity); syncActivity(); void initialize().then(()=>{if(syncReloadPending)refreshSyncedDocuments()}) })
+function flushWorkspace() { void layoutsController.saveNow(); void documents.flushDraft().catch(fail) }
+onMounted(() => { window.addEventListener('pagehide',flushWorkspace);window.addEventListener('opentrading:sync-flush',flushForSync);window.addEventListener('opentrading:personal-sync',receivedSync);document.addEventListener('visibilitychange', syncActivity); syncActivity(); void initialize().then(()=>{if(syncReloadPending)refreshSyncedDocuments()}) })
 onActivated(async () => {
   await nextTick()
   if (disposed) return
@@ -289,7 +291,7 @@ onBeforeUnmount(() => {
   disposed = true
   floating.dispose()
   window.removeEventListener('opentrading:sync-flush',flushForSync);window.removeEventListener('opentrading:personal-sync',receivedSync)
-  window.removeEventListener('pagehide',flushLayout)
+  window.removeEventListener('pagehide',flushWorkspace)
   document.removeEventListener('visibilitychange', syncActivity)
   patternsController.dispose(); alertsController.dispose(); execution.dispose(); documents.dispose(); listsController.dispose()
   layoutsController.dispose(); chart.dispose()

@@ -633,7 +633,7 @@ async def test_frozen_node_engine_repeats_a_minute_strategy_using_ordered_tick_r
         )
         result = json.loads((folder / "result.json").read_text())
         assert (
-            result["provenance"]["adapter"] == "opentrading-25" and result["provenance"]["engine_snapshot"] == identity
+            result["provenance"]["adapter"] == "opentrading-27" and result["provenance"]["engine_snapshot"] == identity
         )
         assert len(result["open_trades"]) == 1 and result["open_trades"][0]["entry_price"] == 110
         if previous is not None:
@@ -724,7 +724,7 @@ def test_frozen_node_footprint_engine_uses_saved_finer_rows_without_network(tmp_
             (folder / "error.json").read_text() if (folder / "error.json").exists() else "",
         )
         result = json.loads((folder / "result.json").read_text())
-        assert result["provenance"]["adapter"] == "opentrading-25" and len(result["open_trades"]) == 1
+        assert result["provenance"]["adapter"] == "opentrading-27" and len(result["open_trades"]) == 1
         assert result["open_trades"][0]["entry_price"] == 12
         if previous is not None:
             assert result == previous

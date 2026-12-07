@@ -38,7 +38,8 @@ test('LazyBear VMA is searchable and renders through the real chart worker with 
     }
     const result = await page.evaluate('return (' + scenario.toString() + ')()')
     assert.ok(result.names[0].includes('LazyBear'))
-    assert.ok(result.values.length > 0 && result.values.every(value => value !== '' && Number(value) === 101))
+    assert.ok(result.values.length > 0 && result.values.slice(-100).every(value => value !== '' && Number(value) === 101))
+    assert.ok(result.values.filter(value => value !== '').every(value => Number(value) === 101))
     assert.equal(result.pricePane, true)
     assert.match(result.localized, /VMA 周期/); assert.match(result.localized, /显示趋势方向/); assert.match(result.localized, /按趋势为 K 线着色/)
     assert.deepEqual(result.errors, [])

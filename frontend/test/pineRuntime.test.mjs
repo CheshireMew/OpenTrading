@@ -287,3 +287,82 @@ test('security requests inherit tester inputs in sliced and full-script computat
   const lower=await new PineTS(provider,'TEST','D',4).run(new Indicator('//@version=6\nindicator("Lower inputs")\nlength=input.int(2,"Length")\nvalues=request.security_lower_tf("OTHER","60",ta.sma(close,length))\nplot(array.last(values),"value")',{length:3}))
   assert.equal(lower.plots.value.data.at(-1).value,95)
 })
+
+test('minute requests keep complete aligned intrabars across tail refreshes and catch-up bars',async()=>{
+  const start=Date.UTC(2026,0,1),minute=60000
+  const bar=(index,duration)=>({openTime:start+index*duration,closeTime:start+(index+1)*duration,
+    open:100+index,high:102+index,low:99+index,close:101+index,volume:1})
+  let primary=Array.from({length:2},(_,index)=>bar(index,5*minute))
+  let minutes=Array.from({length:11},(_,index)=>bar(index,minute))
+  const provider={getMarketData:async(symbol,timeframe,limit,from,to)=>(timeframe==='1'?minutes:primary)
+    .filter(row=>(from==null||row.openTime>=from)&&(to==null||row.openTime<=to)),getSymbolInfo:async()=>symbolInfo}
+  const source=`//@version=6
+indicator("Minute coverage")
+[times,values]=request.security_lower_tf(syminfo.tickerid,"1",[time+0,close+0.0])
+[sampleTime,sampleClose]=request.security(syminfo.tickerid,"1",[time+0,close+0.0],lookahead=barmerge.lookahead_off)
+var float total=0
+total+=close
+plot(array.size(times),"Count")
+plot(array.size(times)>0?array.first(times):na,"First")
+plot(array.size(times)>0?array.last(times):na,"Last")
+plot(array.size(values)>0?array.last(values):na,"Last close")
+plot(sampleTime,"Sample time")
+plot(sampleClose,"Sample close")
+plot(total,"Total")`
+  const pine=new PineTS(provider,'TEST','5',2,start,start+10*minute),context=await pine.run(source)
+  const values=ctx=>Object.fromEntries(Object.entries(ctx.plots).map(([title,plot])=>[title,plot.data.at(-1).value]))
+  const initial=values(context)
+  assert.equal(initial.Count,5);assert.equal(initial.Last,start+9*minute)
+  minutes=Array.from({length:15},(_,index)=>bar(index,minute))
+  for(let update=0;update<3;update++){
+    await pine.updateTail(context)
+    assert.deepEqual(values(context),initial)
+    for(const cached of Object.values(context.cache).filter(value=>value?.pineTS)){
+      const data=cached.context.data.openTime.data
+      assert.deepEqual(data,minutes.map(row=>row.openTime))
+      for(const parameter of Object.values(cached.context.params))if(Array.isArray(parameter))assert.equal(parameter.length,data.length+1)
+    }
+  }
+  primary=Array.from({length:5},(_,index)=>bar(index,5*minute))
+  minutes=Array.from({length:25},(_,index)=>bar(index,minute))
+  await pine.updateTail(context)
+  const fresh=await new PineTS(provider,'TEST','5',5,start,start+25*minute).run(source)
+  assert.deepEqual(values(context),values(fresh))
+  assert.equal(values(context).Count,5)
+  assert.deepEqual(context.data.openTime.data,primary.map(row=>row.openTime))
+})
+
+test('indexed minute selection preserves gaps, boundary exclusion and lookahead modes',async()=>{
+  const start=Date.UTC(2026,0,1),minute=60000
+  const bar=(index,duration)=>({openTime:start+index*duration,closeTime:start+(index+1)*duration,
+    open:100+index,high:102+index,low:99+index,close:101+index,volume:1})
+  const primary=Array.from({length:5},(_,index)=>bar(index,5*minute))
+  const minutes=Array.from({length:20},(_,index)=>bar(index,minute)).filter((_,index)=>index!==9)
+  const provider={getMarketData:async(symbol,timeframe)=>timeframe==='1'?minutes:primary,getSymbolInfo:async()=>symbolInfo}
+  const context=await new PineTS(provider,'TEST','5',5,start,start+25*minute).run(`//@version=6
+indicator("Minute boundaries")
+values=request.security_lower_tf(syminfo.tickerid,"1",time+0)
+plot(array.size(values),"Count")
+plot(request.security(syminfo.tickerid,"1",time+0),"Last")
+plot(request.security(syminfo.tickerid,"1",time+0,lookahead=barmerge.lookahead_on),"Ahead")
+plot(request.security(syminfo.tickerid,"1",time+0,gaps=barmerge.gaps_on,lookahead=barmerge.lookahead_on),"First")`)
+  const values=title=>context.plots[title].data.map(point=>Number.isFinite(point.value)?(title==='Count'?point.value:(point.value-start)/minute):null)
+  assert.deepEqual(values('Count'),[5,4,5,5,0])
+  assert.deepEqual(values('Last'),[4,8,14,19,null]);assert.deepEqual(values('Ahead'),[4,8,14,19,null])
+  assert.deepEqual(values('First'),[0,5,10,15,null])
+})
+
+test('direct time and price tuples keep a distinct timestamp for every requested minute',async()=>{
+  const start=Date.UTC(2026,0,1)
+  const bars=(count,step)=>Array.from({length:count},(_,index)=>({time:start+index*step,openTime:start+index*step,closeTime:start+(index+1)*step,open:100+index,high:102+index,low:99+index,close:101+index,volume:1}))
+  const context=await new PineTS({getMarketData:async(symbol,timeframe)=>timeframe==='1'?bars(10,60000):bars(2,300000),getSymbolInfo:async()=>symbolInfo},'TEST','5',2).run(`//@version=6
+indicator("Minute timestamps")
+[times,opens,closes]=request.security_lower_tf(syminfo.tickerid,"1",[time,open,close])
+plot(array.first(times),"First")
+plot(array.last(times),"Last")
+plot(array.first(opens),"Open")
+plot(array.last(closes),"Close")`)
+  const values=title=>context.plots[title].data.map(point=>point.value)
+  assert.deepEqual(values('First'),[start,start+300000]);assert.deepEqual(values('Last'),[start+240000,start+540000])
+  assert.deepEqual(values('Open'),[100,105]);assert.deepEqual(values('Close'),[105,110])
+})

@@ -1,0 +1,304 @@
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.contracts.chart_workspace import ChartBars, ChartSymbol
+from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, STEP, SYMBOL
+from app.infra.persistence.strategy_comparison_repository import StrategyComparisonRepository, ComparisonConflict
+from app.public_site import public_route
+from app.routers.strategy_comparison import router, service
+from app.services.strategy_comparison_runtime import StrategyComparisonRuntime
+
+
+BASE = 1_670_000_000_000 // STEP * STEP
+
+
+def bar(index, close, *, open=None, low=None, high=None, closed=True):
+    op = close if open is None else open
+    return dict(time=BASE + index * STEP, closeTime=BASE + (index + 1) * STEP,
+                open=op, close=close, high=max(op, close) + .4 if high is None else high,
+                low=min(op, close) - .4 if low is None else low, closed=closed, volume=100)
+
+
+def history():
+    return [bar(n, 100 + n * .1) for n in range(600)]
+
+
+def engine():
+    return ForwardComparison.create(started_at=BASE + 600 * STEP + STEP // 2,
+                                    price=160, warmup=history())
+
+
+def enter(e):
+    signal = bar(600, 165, open=160)
+    e.process(signal, observed_at=signal['closeTime'])
+    opening = bar(601, 174, open=170, low=169)
+    e.process(opening, observed_at=opening['closeTime'])
+    return opening
+
+
+def test_preparation_only_buys_benchmark_and_does_not_trade_warmup():
+    e = engine()
+    assert [(f['sleeve'], f['kind']) for f in e.fills] == [('buy_hold', 'entry')]
+    assert all(e.state['accounts'][key]['quantity'] == 0 for key in ('donchian', 'momentum'))
+    assert next(a for a in e.snapshot() if a['id'] == 'buy_hold')['equity'] == pytest.approx(INITIAL * (1 - FEE))
+    with pytest.raises(ValueError, match='未收盘'):
+        ForwardComparison.create(started_at=BASE + 600 * STEP, price=160, warmup=[bar(600, 160, closed=False)])
+
+
+def test_close_confirmation_next_open_full_equity_and_both_fees():
+    e = engine()
+    forming = bar(600, 165, open=160, closed=False)
+    e.process(forming, observed_at=e.state['started_at'] + 10)
+    assert e.state['accounts']['momentum']['pending'] is None
+    closed = dict(forming, closed=True)
+    e.process(closed, observed_at=closed['closeTime'])
+    assert e.state['accounts']['momentum']['quantity'] == 0
+    assert e.state['accounts']['momentum']['pending']['kind'] == 'entry'
+    next_bar = bar(601, 174, open=170, low=169)
+    e.process(next_bar, observed_at=next_bar['closeTime'])
+    account = e.state['accounts']['momentum']
+    assert account['quantity'] == pytest.approx(INITIAL / 170)
+    assert account['entry_price'] == 170
+    assert account['fees'] == pytest.approx(45)
+    e.stop(at=next_bar['closeTime'] + 1)
+    exits = [f for f in e.fills if f['sleeve'] == 'momentum' and f['kind'] == 'exit']
+    assert len(exits) == 1
+    assert exits[0]['fee'] == pytest.approx(INITIAL / 170 * 174 * FEE)
+    assert account['cash'] == pytest.approx(INITIAL + INITIAL / 170 * 4 - 45 - exits[0]['fee'])
+
+
+def test_gap_stop_fills_at_available_open_and_trail_never_loosens():
+    e = engine()
+    enter(e)
+    old_stop = e.state['accounts']['momentum']['stop']
+    e.state['indicator']['atr'] = 100
+    steady = bar(602, 175, open=174, low=174)
+    e.process(steady, observed_at=steady['closeTime'])
+    assert e.state['accounts']['momentum']['stop'] >= old_stop
+    stop = e.order_stop(e.state['accounts']['momentum'])
+    gap = bar(603, stop - 4, open=stop - 5)
+    e.process(gap, observed_at=gap['closeTime'])
+    stopped = [f for f in e.fills if f['sleeve'] == 'momentum' and f['reason'] == 'stop']
+    assert stopped[-1]['price'] == stop - 5
+    assert stopped[-1]['time'] == gap['time']
+
+
+def test_stop_cap_and_donchian_wide_stop_filter_are_preserved():
+    e = engine()
+    e.state['indicator']['atr'] = 100
+    b = bar(600, 165, open=160)
+    e.process(b, observed_at=b['closeTime'])
+    pending = e.state['accounts']['momentum']['pending']
+    assert pending['distance'] <= 165 * .06
+    assert e.state['accounts']['donchian']['pending'] is None
+
+
+def test_serialized_restart_and_duplicate_candles_do_not_duplicate_trades():
+    e = engine()
+    enter(e)
+    replay = bar(601, 174, open=170, low=169)
+    checkpoint = deepcopy(e.state)
+    e.process(replay, observed_at=replay['closeTime'])
+    assert e.state == checkpoint
+    resumed = ForwardComparison(json.loads(json.dumps(e.state)))
+    nxt = bar(602, 178, open=175, low=174)
+    e.process(nxt, observed_at=nxt['closeTime'])
+    resumed.process(nxt, observed_at=nxt['closeTime'])
+    assert resumed.state == e.state
+    assert resumed.fills == []
+
+
+def test_future_candle_cannot_generate_a_trade():
+    e = engine()
+    b = bar(600, 165)
+    with pytest.raises(ValueError, match='未来'):
+        e.process(b, observed_at=b['closeTime'] - 1)
+
+
+def test_aroon_volume_gate_and_single_entry_per_continuous_signal():
+    e = engine()
+    weak = dict(bar(600, 165, open=160), volume=0)
+    e.process(weak, observed_at=weak['closeTime'])
+    assert e.state['accounts']['aroon_v2']['pending'] is None
+    assert e.state['accounts']['supertrend']['pending']['kind'] == 'entry'
+    confirmed = bar(601, 170, open=165, low=164.9)
+    e.process(confirmed, observed_at=confirmed['closeTime'])
+    assert e.state['accounts']['aroon_v2']['pending']['kind'] == 'entry'
+    entered = bar(602, 174, open=171, low=170.9)
+    e.process(entered, observed_at=entered['closeTime'])
+    assert e.state['accounts']['aroon_v2']['quantity'] > 0
+    stop = e.order_stop(e.state['accounts']['aroon_v2'])
+    stopped = bar(603, 174, open=174, low=stop-.1, high=175)
+    e.process(stopped, observed_at=stopped['closeTime'])
+    assert e.state['accounts']['aroon_v2']['quantity'] == 0
+    assert e.state['accounts']['aroon_v2']['pending'] is None
+    assert len([f for f in e.fills if f['sleeve'] == 'aroon_v2' and f['kind'] == 'entry']) == 1
+
+
+def test_aroon_uses_the_most_recent_equal_high():
+    warmup = [bar(n, 100) for n in range(97)]
+    warmup[0]['low'] = 80
+    warmup[-2]['high'] = warmup[-1]['high'] = 110
+    e = ForwardComparison.create(started_at=BASE + 97 * STEP, price=100, warmup=warmup)
+    assert e.state['indicator']['trends']['oscillator'] == 100
+
+
+def test_checkpoint_and_executions_commit_together(installed_database_runtime):
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    e = engine()
+    row = repo.create(e)
+    e = ForwardComparison(row['state'])
+    enter(e)
+    repo.commit(row['version'], e, [repo.sample(e)])
+    saved = repo.read()
+    assert saved['version'] == 2
+    assert len(repo.fills()) == 5
+    with pytest.raises(ComparisonConflict):
+        repo.commit(row['version'], e, [repo.sample(e)])
+    assert len(repo.fills()) == 5
+    assert repo.read()['state'] == saved['state']
+    assert repo.curve()[0]['momentum'] == 0
+    with pytest.raises(ComparisonConflict):
+        repo.create(engine())
+
+
+class FakeMarket:
+    def __init__(self):
+        self.now = BASE + 600 * STEP + STEP // 2
+        self.rows = history() + [bar(600, 160, closed=False)]
+        self.calls = 0
+        self.info = ChartSymbol(id=SYMBOL, symbol='BTCUSDT', name='Bitcoin', exchange='binance',
+            market='spot', currency='USDT', timeframes=['4h'])
+
+    async def bars(self, symbol, timeframe, *, limit, start=None, end=None):
+        self.calls += 1
+        assert symbol == SYMBOL and timeframe == '4h'
+        rows = self.rows[-limit:] if start is None else [b for b in self.rows if b['time'] >= start][:limit]
+        return ChartBars(symbol=self.info, timeframe='4h', bars=rows, source='test', observed_at=self.now)
+
+
+@pytest.mark.asyncio
+async def test_dormant_runtime_and_reads_do_not_start_or_request_market(installed_database_runtime):
+    market = FakeMarket()
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    await runtime.tick()
+    status = await runtime.status()
+    assert status['status'] == 'not_started'
+    assert all(a['fees'] == 0 for a in status['accounts'])
+    assert repo.read() is None and market.calls == 0
+    assert await runtime.curve() == {'points': []}
+
+
+@pytest.mark.asyncio
+async def test_runtime_recovers_positions_without_redeposit_after_restart(installed_database_runtime):
+    market = FakeMarket()
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    await runtime.begin()
+    await runtime.tick()
+    assert len(repo.fills()) == 1
+    market.rows = history() + [bar(600, 165, open=160), bar(601, 174, open=170, low=169, closed=False)]
+    market.now = BASE + 601 * STEP + 5000
+    await runtime.tick()
+    assert len(repo.fills()) == 5
+    before = repo.read()['state']['accounts']
+    restarted = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    await restarted.tick()
+    assert len(repo.fills()) == 5
+    assert before == repo.read()['state']['accounts']
+    with pytest.raises(ComparisonConflict):
+        await restarted.begin()
+    await restarted.stop_tracking()
+    assert repo.read()['status'] == 'stopped'
+    assert all(a['quantity'] == 0 for a in repo.read()['state']['accounts'].values())
+
+
+@pytest.mark.asyncio
+async def test_market_failure_keeps_last_committed_account(installed_database_runtime):
+    market = FakeMarket()
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    await runtime.begin()
+    before = repo.read()['state']
+    market.rows = []
+    with pytest.raises(ValueError, match='行情'):
+        await runtime.tick()
+    assert repo.read()['state'] == before
+    assert repo.read()['last_error']
+
+
+def test_public_page_only_exposes_comparison_reads_and_status_is_read_only(installed_database_runtime, monkeypatch):
+    from config import settings
+    market = FakeMarket()
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[service] = lambda: runtime
+    monkeypatch.setattr(settings, 'PUBLIC_SITE', True)
+    with TestClient(app) as client:
+        status = client.get('/strategy-comparison').json()
+        assert status['status'] == 'not_started' and not status['can_start']
+        assert client.post('/strategy-comparison/start', json={'initial_equity': 100000}).status_code == 403
+    reads = [r for r in router.routes if 'GET' in r.methods]
+    writes = [r for r in router.routes if 'POST' in r.methods]
+    assert all(public_route(r) for r in reads)
+    assert all(not public_route(r) for r in writes)
+    assert market.calls == 0 and repo.read() is None
+
+
+def test_private_commands_validate_budget_and_never_restart_existing_run(installed_database_runtime, monkeypatch):
+    from config import settings
+    market = FakeMarket()
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[service] = lambda: runtime
+    monkeypatch.setattr(settings, 'PUBLIC_SITE', False)
+    with TestClient(app) as client:
+        assert client.get('/strategy-comparison').json()['status'] == 'not_started'
+        assert client.post('/strategy-comparison/start', json={'initial_equity': 1}).status_code == 422
+        assert repo.read() is None and market.calls == 0
+        started = client.post('/strategy-comparison/start', json={'initial_equity': 100000})
+        assert started.status_code == 200
+        assert started.json()['status'] == 'running'
+        assert len(repo.fills()) == 1
+        assert client.post('/strategy-comparison/start', json={}).status_code == 409
+        assert len(repo.fills()) == 1
+        assert client.post('/strategy-comparison/stop', json={'close_positions': False}).status_code == 422
+        stopped = client.post('/strategy-comparison/stop', json={'close_positions': True})
+        assert stopped.status_code == 200
+        assert stopped.json()['status'] == 'stopped'
+        assert next(a for a in stopped.json()['accounts'] if a['id'] == 'buy_hold')['return_pct'] == pytest.approx(-.09)
+
+
+def test_history_reads_are_five_way_bounded_and_never_activate_tracking(installed_database_runtime):
+    market = FakeMarket()
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[service] = lambda: runtime
+    with TestClient(app) as client:
+        response = client.get('/strategy-comparison/history')
+        assert response.status_code == 200
+        result = response.json()
+        assert len(result['accounts']) == 5
+        assert [a['id'] for a in result['accounts']] == ['donchian', 'momentum', 'aroon_v2', 'supertrend', 'buy_hold']
+        assert result['bars'] == 20363
+        assert len(result['points']) <= 1802
+        assert all(result['points'][0][key] == 0 for key in ('donchian', 'momentum', 'aroon_v2', 'supertrend', 'buy_hold'))
+        since = result['end'] - 7 * 86400000
+        recent = client.get('/strategy-comparison/history', params={'since': since}).json()
+        assert 40 <= len(recent['points']) <= 44
+        assert all(p['time'] >= since for p in recent['points'])
+        assert recent['accounts'] == result['accounts']
+        assert repo.read() is None and market.calls == 0

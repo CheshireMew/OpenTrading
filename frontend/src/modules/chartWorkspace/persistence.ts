@@ -8,6 +8,7 @@ import { fromVela, velaSymbol } from './provider'
 import { createDrawingSync } from './drawingSync'
 import {isPriceChart,type PriceTimeline} from './priceChartTypes'
 import {isTickTimeframe} from './intervals.mjs'
+import { bindIndicatorPreferences, preferredPineSettings } from './indicatorPreferences'
 
 const sources = new WeakMap<Vela,Map<string,{scriptId?:string;version?:number;libraries?:PineLibrarySources}>>()
 const VIEWPORT_VERSION = 5
@@ -95,6 +96,11 @@ export function markScript(chart:Vela,id:string,scriptId:string,version:number,l
   if(!map){map=new Map();sources.set(chart,map)}
   const source=chart.indicators().find(item=>item.id===id)?.source
   map.set(id,{scriptId,version,libraries:libraries??(source?rememberedPineLibraries(id,source):undefined)})
+  bindIndicatorPreferences(chart,id,scriptId)
+}
+export function findScriptIndicators(chart: Vela, scriptId: string) {
+  const bindings = sources.get(chart)
+  return chart.indicators().filter(handle => handle.source !== undefined && bindings?.get(handle.id)?.scriptId === scriptId)
 }
 registerStatePersistence({key:'opentrading.pine',scope:'cell',serialize:ctx=>ctx.chart.indicators().filter(h=>h.source).map(h=>({
   id:h.id,name:h.title,script:h.source,language:'pine',inputs:h.inputValues(),props:h.propValues(),hidden:!h.visible,libraries:rememberedPineLibraries(h.id,h.source!),...sources.get(ctx.chart)?.get(h.id),
@@ -102,7 +108,12 @@ registerStatePersistence({key:'opentrading.pine',scope:'cell',serialize:ctx=>ctx
   if(!Array.isArray(payload))return
   for(const item of payload){
     if(!item||typeof item.script!=='string'||typeof item.id!=='string')continue
-    try{checkPine(item.script,item.libraries??{});rememberPineLibraries(item.id,item.script,item.libraries??{});ctx.addIndicator(item as ExternalIndicatorEntry);markScript(ctx.chart,item.id,item.scriptId,item.version,item.libraries)}
+    try{
+      checkPine(item.script,item.libraries??{});rememberPineLibraries(item.id,item.script,item.libraries??{})
+      const preferred=item.scriptId?preferredPineSettings(item.scriptId,findScriptIndicators(ctx.chart,item.scriptId).length):undefined
+      ctx.addIndicator({...item,inputs:{...item.inputs,...preferred?.inputs},props:{...item.props,...preferred?.props}} as ExternalIndicatorEntry)
+      markScript(ctx.chart,item.id,item.scriptId,item.version,item.libraries)
+    }
     catch(error){console.error('Pine 恢复失败',error)}
   }
 }})

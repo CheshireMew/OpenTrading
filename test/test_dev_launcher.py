@@ -105,15 +105,25 @@ async def test_runtime_starts_market_tasks_with_memory_cache(monkeypatch):
     async def push_start():
         events.append("push")
 
+    async def comparison_start():
+        events.append("comparison")
+
     shared_store = object()
+    workspace_market = object()
 
     def workspace_start(*args, kline_store, market_data):
         assert kline_store is shared_store
         assert market_data is services.infra.market_data
         events.append("workspace")
-        return SimpleNamespace(push=SimpleNamespace(start=push_start))
+        return SimpleNamespace(market=workspace_market, push=SimpleNamespace(start=push_start))
+
+    def comparison_runtime(repository, market, *, autostart):
+        assert repository.database is services.infra.database_runtime
+        assert market is workspace_market
+        return SimpleNamespace(start=comparison_start)
 
     monkeypatch.setattr("app.services.chart_workspace_runtime.ChartWorkspaceRuntime", workspace_start)
+    monkeypatch.setattr("app.services.strategy_comparison_runtime.StrategyComparisonRuntime", comparison_runtime)
     services = AppRuntimeServices(
         infra=InfraRuntimeServices(object(), build_cache_service()),
         indicators=IndicatorRuntimeServices(object(), object()),
@@ -124,7 +134,7 @@ async def test_runtime_starts_market_tasks_with_memory_cache(monkeypatch):
         trade_signal_evaluations=None,
     )
     await services.start()
-    assert events == ["workspace", "market", "push"]
+    assert events == ["workspace", "market", "comparison", "push"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process lifetime")

@@ -1,0 +1,111 @@
+//@version=6
+strategy("BTC独立策略 · Aroon趋势 · v2", overlay=true, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.045, slippage=0, margin_long=0, margin_short=0, process_orders_on_close=false, calc_on_order_fills=false, calc_on_every_tick=false)
+// Standalone aroon system. Phase: optimized-v2-4h.
+// Current chart bars; no multi-symbol feeds and no Donchian/TSMOM dependencies.
+// Close-confirmed decisions, next-open market fills, attached initial protection.
+// No same-decision market reversal: exit first, enter on a later flat-bar decision.
+// Fixed bar lengths across timeframes; saved study identifies the recommended period.
+// Nominal order budget is 100% decision equity; gaps can change the actual fill notional.
+// Fees 0.045% each fill. Funding/borrow costs and slippage are excluded in the base run.
+// Historical studies are research candidates, not live-performance claims.
+
+length = input.int(96, "观察长度", minval=1)
+threshold = input.float(70.0, "信号门槛", minval=0.0)
+initial_atr = input.float(1.75, "初始止损ATR倍数", minval=0.0)
+trail_atr = input.float(3.0, "额外跟踪ATR倍数（0关闭）", minval=0.0)
+confirm = input.int(2, "入场确认根数", minval=1)
+exit_confirm = input.int(1, "退出确认根数", minval=1)
+showModel = input.bool(false, "显示策略参考线", group="图表显示")
+showStop = input.bool(true, "显示止损线", group="图表显示")
+entry_mode = input.int(1, "入场触发（0持续条件，1仅新信号）", minval=0, maxval=1)
+initial_cap_pct = input.float(6.0, "初始止损距离上限%（0关闭）", minval=0)
+var bool longConsumed = false
+var bool shortConsumed = false
+volume_gate = input.float(1.0, "最低相对成交量（20根均量，0关闭）", minval=0.0)
+riskAtr = ta.atr(14)
+
+highAge = math.abs(ta.highestbars(high, length + 1))
+lowAge = math.abs(ta.lowestbars(low, length + 1))
+oscillator = 100.0 * (lowAge - highAge) / length
+longCondition = oscillator > threshold
+shortCondition = oscillator < -threshold
+longLeave = oscillator <= 0
+shortLeave = oscillator >= 0
+float modelLine = na
+float systemLine = na
+warmup = math.max(15, length + 1)
+
+// Gate only new entries; original signal epochs and exits remain unchanged.
+volumeRatio = math.round(volume / ta.sma(volume, 20), 8)
+volumeOk = volume_gate == 0 or volumeRatio >= volume_gate
+
+stepMs = timeframe.in_seconds() * 1000
+var int consecutiveBars = 0
+consecutiveBars := na(time[1]) or time - time[1] != stepMs ? 1 : consecutiveBars + 1
+ready = barstate.isconfirmed and consecutiveBars >= warmup and not na(riskAtr) and riskAtr > 0
+var int longCount = 0
+var int shortCount = 0
+var int longExitCount = 0
+var int shortExitCount = 0
+longCount := longCondition ? longCount + 1 : 0
+shortCount := shortCondition ? shortCount + 1 : 0
+longExitCount := longLeave ? longExitCount + 1 : 0
+shortExitCount := shortLeave ? shortExitCount + 1 : 0
+
+
+if not longCondition
+    longConsumed := false
+if not shortCondition
+    shortConsumed := false
+pos = strategy.position_size
+previousPos = nz(pos[1])
+var float entryDistance = na
+var float rawStop = na
+var float extremeClose = na
+float activeStop = previousPos > 0 ? math.floor(rawStop[1] / syminfo.mintick) * syminfo.mintick : previousPos < 0 ? math.ceil(rawStop[1] / syminfo.mintick) * syminfo.mintick : na
+if pos == 0
+    rawStop := na
+    extremeClose := na
+if pos > 0
+    if previousPos <= 0
+        rawStop := strategy.position_avg_price - entryDistance
+        extremeClose := close
+        activeStop := rawStop
+    extremeClose := math.max(extremeClose, close)
+    if longCondition and not na(systemLine)
+        rawStop := math.max(rawStop, systemLine)
+    if trail_atr > 0
+        rawStop := math.max(rawStop, extremeClose - trail_atr * riskAtr)
+if pos < 0
+    if previousPos >= 0
+        rawStop := strategy.position_avg_price + entryDistance
+        extremeClose := close
+        activeStop := rawStop
+    extremeClose := math.min(extremeClose, close)
+    if shortCondition and not na(systemLine)
+        rawStop := math.min(rawStop, systemLine)
+    if trail_atr > 0
+        rawStop := math.min(rawStop, extremeClose + trail_atr * riskAtr)
+
+if barstate.isconfirmed and pos > 0 and longExitCount >= exit_confirm
+    strategy.close("L", comment="平多")
+if barstate.isconfirmed and pos < 0 and shortExitCount >= exit_confirm
+    strategy.close("S", comment="平空")
+strategy.exit("L-Stop", "L", stop=pos > 0 ? math.floor(rawStop / syminfo.mintick) * syminfo.mintick : 0.0, comment="止损")
+strategy.exit("S-Stop", "S", stop=pos < 0 ? math.ceil(rawStop / syminfo.mintick) * syminfo.mintick : 0.0, comment="止损")
+if pos == 0 and ready and strategy.equity > 0
+    stopTicks = math.max(1, math.ceil(initial_atr * riskAtr / syminfo.mintick))
+
+    if initial_cap_pct > 0
+        stopTicks := math.min(stopTicks, math.max(1, math.floor(close * initial_cap_pct / 100.0 / syminfo.mintick)))
+    entryDistance := stopTicks * syminfo.mintick
+    if longCount >= confirm and (entry_mode == 0 or not longConsumed) and volumeOk
+        longConsumed := true
+        strategy.entry("L", strategy.long, comment="开多")
+        strategy.exit("L-Stop", "L", loss=stopTicks, comment="止损")
+    else if shortCount >= confirm and (entry_mode == 0 or not shortConsumed) and volumeOk
+        shortConsumed := true
+        strategy.entry("S", strategy.short, comment="开空")
+        strategy.exit("S-Stop", "S", loss=stopTicks, comment="止损")
+plot(showModel ? modelLine : na, "策略参考线", color=color.new(color.blue, 35), display=display.pane + display.data_window)
+plot(showStop ? activeStop : na, "止损", color=color.new(color.red, 20), linewidth=1, style=plot.style_linebr, display=display.pane + display.data_window)

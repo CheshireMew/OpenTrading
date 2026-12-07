@@ -16,7 +16,7 @@ import {installPineTickRequests} from './pineTickRequests.mjs'
 import {installPineFootprintCompat,installPineFootprintCompiler} from './pineFootprintCompat.mjs'
 import {installPineTaCompat,capturePineTaState,restorePineTaState} from './pineTaCompat.mjs'
 import {installPineRiskCompiler} from './pineRiskAst.mjs'
-export const PINE_ADAPTER_VERSION='opentrading-25'
+export const PINE_ADAPTER_VERSION='opentrading-27'
 let primaryIdentity='',primaryBars=new Map(),primarySequence=[],primaryStyle='standard'
 let symbolCatalog=[]
 let replayTime

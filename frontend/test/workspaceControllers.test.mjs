@@ -16,6 +16,7 @@ function load(name, modules) {
     id === './quoteFreshness' ? load('quoteFreshness', {}) :
     id === './watchlistModel' ? load('watchlistModel', {}) :
     id === './pineLibrarySyntax.mjs' ? librarySyntax : id === './pineLibraryCatalog' ? load('pineLibraryCatalog',{'./pineLibraries.mjs':libraryLinker}) :
+    id === './indicatorPreferences' ? { preferredPineSettings: () => undefined, bindIndicatorPreferences() {}, rememberChartIndicatorPreferences() {} } :
     id in modules ? modules[id] : (() => { throw Error('Missing test boundary: ' + id) })(), exports)
   return exports
 }
@@ -77,17 +78,57 @@ test('all registered pages retain independent state across navigation and dispos
   } finally { render(null, host) }
   assert.equal(unmounts, pages.length)
 })
-function documents({ api = {}, drafts = {} } = {}) {
+function documents({ api = {}, drafts = {}, requestName = async () => 'copy' } = {}) {
   const errors = [], writes = []
   const { createPineDocuments } = load('pineDocuments', {
     './api': { chartApi: api },
     './drafts': { deleteDraft:async()=>{}, readDraft: async () => undefined, writeDraft: async (key, value) => writes.push({ key, ...value }), ...drafts },
   })
-  const controller = createPineDocuments({ requestName: async () => 'copy', openEditor() {}, onError: error => errors.push(error) })
+  const controller = createPineDocuments({ requestName, openEditor() {}, onError: error => errors.push(error) })
   return { controller, errors, writes }
 }
 const A = () => ({ id: 'A', name: 'A', version: 1, data: { source: 'A' } })
 const B = () => ({ id: 'B', name: 'B', version: 1, data: { source: 'B' } })
+
+test('new Pine scripts save the actual declaration kind and reclassify when code changes',async()=>{
+  const {controller:docs,errors}=documents({api:{save:async(_kind,id,body)=>({id,name:body.name,version:body.expected_version+1,data:body.data})}})
+  try{
+    docs.newScript();assert.equal(docs.scriptId.value,'');assert.equal(docs.scriptDirty.value,true)
+    assert.equal(librarySyntax.pineDeclarationKind(docs.source.value),'indicator')
+    const indicator=await docs.saveScript(false);assert.equal(indicator.data.kind,'indicator')
+    docs.source.value='//@version=6\n// indicator("Previous")\nstrategy("Changed")\nstrategy.entry("L",strategy.long)'
+    const strategy=await docs.saveScript(false);assert.equal(strategy.id,indicator.id);assert.equal(strategy.data.kind,'strategy')
+    docs.source.value='//@version=6\nindicator("Changed again")\nplot(close)'
+    const changedBack=await docs.saveScript(false);assert.equal(changedBack.id,indicator.id);assert.equal(changedBack.data.kind,'indicator')
+    docs.source.value='//@version=6\nplot(close)'
+    assert.equal((await docs.saveScript(false)).data.kind,undefined,'an unfinished edit must not retain an outdated strategy/indicator classification')
+    assert.deepEqual(errors,[])
+  }finally{docs.dispose()}
+})
+
+test('Pine save prompts suggest code titles, accept custom names and retain them on ordinary saves',async()=>{
+  const prompts=[],saved=[]
+  const {controller:docs,errors}=documents({
+    requestName:async(_title,value)=>{prompts.push(value);return 'My custom name '+prompts.length},
+    api:{save:async(_kind,id,body)=>{const document={id,name:body.name,version:body.expected_version+1,data:body.data};saved.push(document);return document}},
+  })
+  try{
+    docs.newScript();docs.source.value='//@version=6\nindicator("BTC EMA20",shorttitle="EMA",overlay=true)\nplot(close)'
+    await docs.saveScript(false)
+    assert.deepEqual(prompts,['BTC EMA20']);assert.equal(saved.at(-1).name,'My custom name 1')
+    docs.source.value='//@version=6\nstrategy(title="New strategy title")\nplot(close)'
+    await docs.saveScript(false)
+    assert.equal(prompts.length,1);assert.equal(saved.at(-1).name,'My custom name 1')
+    await docs.saveScript(true)
+    assert.deepEqual(prompts,['BTC EMA20','New strategy title']);assert.equal(saved.at(-1).name,'My custom name 2')
+    docs.source.value='//@version=6\nplot(close)';await docs.saveScript(true)
+    assert.equal(prompts.at(-1),'copyName')
+    const original={id:'original',name:'Original document name',version:1,readonly:true,data:{source:'indicator(title="Code title")'}}
+    docs.scripts.value.push(original);docs.scriptId.value=original.id;await docs.openScript();await docs.saveScript(false)
+    assert.equal(prompts.at(-1),'Code title');assert.equal(saved.at(-1).name,'My custom name 4')
+    assert.deepEqual(errors,[])
+  }finally{docs.dispose()}
+})
 
 function indicatorWorkspace() {
   const emitter = () => {
@@ -693,15 +734,15 @@ test('a connection failure retains the draft and does not masquerade as a succes
 test('Pine execution cancellation removes pending handles and prevents a late ready result', async () => {
   const events = {}, removed = [], logs = []
   const handle = { id: '', on: (kind, callback) => { events[kind] = callback; return () => {} }, remove: () => removed.push('removed') }
-  const cell = { id: 'c1', chart: { indicators: () => [handle] } }
+  const cell = { id: 'c1', chart: { indicators: () => [handle], on: () => () => {} } }
   const workspace = { active: cell, context: () => ({ addIndicator: options => { handle.id = options.id } }) }
   const { createPineExecution } = load('pineExecution', {
-    './persistence': { markScript: () => assert.fail('cancelled indicators cannot be saved') },
+    './persistence': { findScriptIndicators: () => [], markScript: () => assert.fail('cancelled indicators cannot be saved') },
     './pineCompatibility.mjs': { checkPine: () => {} },
   })
   const execution = createPineExecution({
     workspace: () => workspace,
-    documents: { selectedScript: vue.ref(A()), source: vue.ref('A'), scriptDirty: vue.ref(false),
+    documents: { scripts: vue.ref([A()]), selectedScript: vue.ref(A()), source: vue.ref('A'), scriptDirty: vue.ref(false),
       scriptLoading: vue.ref(false), selectionEpoch: () => 1 },
     onError: error => assert.fail(String(error)), log: text => logs.push(text), dirty: () => assert.fail('cancelled'),
   })
@@ -712,6 +753,97 @@ test('Pine execution cancellation removes pending handles and prevents a late re
   assert.equal(execution.executing.value, false)
   assert.equal(removed.length, 1)
   assert.deepEqual(logs, [])
+})
+
+function pineExecutionFixture() {
+  const bus = () => {
+    const listeners = new Map()
+    return { on(kind, callback) { const group=listeners.get(kind)??new Set();listeners.set(kind,group);group.add(callback);return()=>group.delete(callback) },
+      emit(kind, value) { for(const callback of [...listeners.get(kind)??[]])callback(value) } }
+  }
+  const events=bus(),handles=[],bindings=new Map(),updates=[],errors=[]
+  const chart={indicators:()=>handles,on:events.on},cell={id:'c1',chart}
+  let sequence=0, held
+  const seed=(document,id='instance-'+ ++sequence)=>{
+    const lifecycle=bus(),inputs={length:7},props={initial_capital:1234}
+    const handle={id,source:document.data.source,visible:true,on:lifecycle.on,
+      inputValues:()=>({...inputs}),propValues:()=>({...props}),setInputs:values=>Object.assign(inputs,values),setProps:values=>Object.assign(props,values),
+      remove(){const index=handles.indexOf(handle);if(index>=0)handles.splice(index,1);events.emit('indicator:removed',{id})},
+      updateCode(source){
+        updates.push({id,source})
+        if(source==='compile failure'){queueMicrotask(()=>lifecycle.emit('error',{error:Error(source)}));return}
+        handle.source=source
+        if(source==='pending update'){held=()=>events.emit('script:run',{id,cause:'code'});return}
+        queueMicrotask(()=>source==='runtime failure'?lifecycle.emit('error',{error:Error(source)}):events.emit('script:run',{id,cause:'code'}))
+      }}
+    handles.push(handle);bindings.set(id,{scriptId:document.id,version:document.version})
+    queueMicrotask(()=>lifecycle.emit('ready'))
+    return handle
+  }
+  const workspace={active:cell,context:()=>({addIndicator:entry=>seed({id:'pending',version:0,data:{source:entry.script}},entry.id)})}
+  const docs={scripts:vue.ref([A()]),selectedScript:vue.ref(A()),source:vue.ref('A'),scriptDirty:vue.ref(false),scriptLoading:vue.ref(false),selectionEpoch:()=>1}
+  const {createPineExecution}=load('pineExecution',{
+    './persistence':{findScriptIndicators:(_chart,id)=>handles.filter(handle=>bindings.get(handle.id)?.scriptId===id),
+      markScript:(_chart,id,scriptId,version)=>bindings.set(id,{scriptId,version})},
+    './pineCompatibility.mjs':{checkPine(){}},
+  })
+  const execution=createPineExecution({workspace:()=>workspace,documents:docs,onError:error=>errors.push(error.message),log(){},dirty(){}})
+  const edit=source=>{docs.selectedScript.value={...A(),version:2,data:{source}};docs.source.value=source}
+  return {execution,docs,handles,bindings,updates,errors,seed,edit,release:()=>held?.()}
+}
+
+test('Pine edits update the existing instance and repeated application does not duplicate it',async()=>{
+  const f=pineExecutionFixture()
+  try{
+    assert.equal(await f.execution.addPine(),true)
+    const original=f.handles[0];f.edit('updated source')
+    assert.equal(await f.execution.addPine(),true)
+    assert.equal(f.handles.length,1);assert.equal(f.handles[0],original);assert.equal(original.source,'updated source')
+    assert.deepEqual(original.inputValues(),{length:7});assert.deepEqual(original.propValues(),{initial_capital:1234})
+    assert.deepEqual(f.bindings.get(original.id),{scriptId:'A',version:2});assert.equal(f.execution.scriptRunning.value,'scriptUpdated')
+    assert.equal(await f.execution.addPine(),true);assert.equal(f.handles.length,1);assert.equal(f.updates.length,1)
+    assert.deepEqual(f.errors,[])
+  }finally{f.execution.dispose()}
+})
+
+test('Pine application collapses old copies of that document and preserves other documents',async()=>{
+  const f=pineExecutionFixture()
+  try{
+    f.seed(A());const original=f.seed(A()),other=f.seed({...A(),id:'other'})
+    f.edit('updated source');assert.equal(await f.execution.addPine(),true)
+    assert.deepEqual(f.handles,[original,other]);assert.equal(original.source,'updated source');assert.equal(other.source,'A')
+  }finally{f.execution.dispose()}
+})
+
+test('Pine compile and runtime failures retain the existing instance, source and version',async()=>{
+  const f=pineExecutionFixture(),original=f.seed(A())
+  try{
+    for(const source of ['compile failure','runtime failure']){
+      f.edit(source);assert.equal(await f.execution.addPine(),false)
+      assert.deepEqual(f.handles,[original]);assert.equal(original.source,'A')
+      assert.deepEqual(f.bindings.get(original.id),{scriptId:'A',version:1});assert.equal(f.execution.scriptRunning.value,'keptPrevious')
+    }
+    assert.deepEqual(f.errors,['compile failure','runtime failure'])
+  }finally{f.execution.dispose()}
+})
+
+test('cancelling a Pine update restores the running instance and ignores its late result',async()=>{
+  const f=pineExecutionFixture(),original=f.seed(A())
+  try{
+    f.edit('pending update');const applying=f.execution.addPine();f.execution.cancelPine();await applying;f.release();await tick()
+    assert.deepEqual(f.handles,[original]);assert.equal(original.source,'A');assert.equal(f.execution.executing.value,false)
+    assert.deepEqual(f.bindings.get(original.id),{scriptId:'A',version:1});assert.deepEqual(f.errors,[])
+  }finally{f.execution.dispose()}
+})
+
+test('Pine application locks before saving and cancellation cannot add the late save',async()=>{
+  const f=pineExecutionFixture(),saving=deferred();let saves=0
+  try{
+    f.docs.scriptDirty.value=true;f.docs.saveScript=()=>{saves++;return saving.promise}
+    const applying=f.execution.addPine();await f.execution.addPine();assert.equal(saves,1)
+    f.execution.cancelPine();saving.resolve(A());await applying
+    assert.equal(f.handles.length,0);assert.equal(f.execution.executing.value,false);assert.deepEqual(f.errors,[])
+  }finally{f.execution.dispose()}
 })
 
 

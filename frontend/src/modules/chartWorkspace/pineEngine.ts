@@ -14,6 +14,7 @@ import {loadPineTickBars,type PineTickRange} from './tickData.mjs'
 import {sharedMarketStream} from './marketStream'
 
 type Prepared = PreparedScript & { token:{source:string;instanceId:string;libraries:PineLibrarySources} }
+type SourceBar=ExecutionRequest['bars'][number]&{closeTime?:number;closed?:boolean}
 export function readPineMetadata(source:string,libraries:PineLibrarySources={}):{result:Promise<{kind:string;inputs:any[];props:Record<string,any>}>;cancel:()=>void} {
   const worker=new PineWorker()
   let stop:()=>void=()=>{}
@@ -37,7 +38,41 @@ class WorkerSession {
   private tickBusy=false
   private fetching=0
   private sources=new Map<string,()=>void>()
-  followSource(symbol:string,timeframe:string){const key=JSON.stringify([symbol,timeframe]);if(!this.sources.has(key))this.sources.set(key,sharedMarketStream.subscribe(symbol,timeframe,{bar(){},status(){},reset(){}}))}
+  private liveBars=new Map<string,Map<number,{bar:SourceBar;at:number}>>()
+  onSource?:(update?:{time:number;closeTime?:number;closed?:boolean;changed:boolean})=>void
+  followSource(symbol:string,timeframe:string){
+    const key=JSON.stringify([symbol,timeframe])
+    if(this.sources.has(key))return
+    this.sources.set(key,sharedMarketStream.subscribe(symbol,timeframe,{
+      bar:message=>{
+        const bar=message.bar as SourceBar
+        let rows=this.liveBars.get(key)
+        if(!rows){rows=new Map();this.liveBars.set(key,rows)}
+        const previous=rows.get(bar.time)?.bar
+        const changed=!previous||['open','high','low','close','volume','closed','closeTime'].some(field=>previous[field as keyof SourceBar]!==bar[field as keyof SourceBar])
+        rows.set(bar.time,{bar:{...bar},at:Date.now()})
+        while(rows.size>256)rows.delete(rows.keys().next().value!)
+        this.onSource?.({time:bar.time,closeTime:bar.closeTime,closed:bar.closed,changed})
+      },status(){},reset:()=>{this.liveBars.delete(key);this.onSource?.()},
+    }))
+  }
+  mergeSource(symbol:string,timeframe:string,bars:ExecutionRequest['bars'],range:{from?:number;to?:number;limit?:number},started:number){
+    const live=this.liveBars.get(JSON.stringify([symbol,timeframe]))
+    if(!live?.size)return bars
+    const rows=new Map<number,SourceBar>(bars.map(bar=>[bar.time,bar]))
+    for(const {bar,at} of live.values()){
+      if(range.from!=null&&bar.time<range.from||range.to!=null&&bar.time>range.to)continue
+      const fetched=rows.get(bar.time),volume=Number(bar.volume),fetchedVolume=Number(fetched?.volume)
+      const comparable=Number.isFinite(volume)&&Number.isFinite(fetchedVolume)
+      // Candle volume accumulates. A cached REST response with less volume
+      // cannot replace a newer stream observation, even after a slow refresh.
+      const newerVolume=comparable&&volume>fetchedVolume,olderVolume=comparable&&volume<fetchedVolume
+      const finalized=fetched?.closed===true&&bar.closed!==true
+      if(!fetched||!finalized&&(bar.closed===true&&fetched.closed!==true||newerVolume||!olderVolume&&(at>=started||Date.now()-at<2000)))rows.set(bar.time,bar)
+    }
+    const result=[...rows.values()].sort((a,b)=>a.time-b.time)
+    return range.from==null&&range.limit?result.slice(-range.limit):result
+  }
   private tickQueue=new Map<string,unknown>()
   replayPending=0
   private idleWaiters=new Set<()=>void>()
@@ -85,7 +120,7 @@ class WorkerSession {
     const listener=({data}:MessageEvent)=>{if(data.type!=='prepared')return;this.worker.removeEventListener('message',listener);this.done();this.rejectPrepare=undefined;if(data.version!==PINE_ENGINE_VERSION){reject(new Error(cw('versionMismatch')));this.stop();return}resolve(data.prepared)}
     this.worker.addEventListener('message',listener);this.post({type:'prepare',source,instanceId,libraries})
   })}
-  stop(){if(this.stopped)return;this.stopped=true;this.abort.abort();for(const release of this.sources.values())release();this.sources.clear();this.done();this.tickQueue.clear();this.worker.terminate();for(const done of this.contexts.values())done(null);this.contexts.clear();this.replayPending=0;this.releaseReplay()}
+  stop(){if(this.stopped)return;this.stopped=true;this.abort.abort();for(const release of this.sources.values())release();this.sources.clear();this.liveBars.clear();this.onSource=undefined;this.done();this.tickQueue.clear();this.worker.terminate();for(const done of this.contexts.values())done(null);this.contexts.clear();this.replayPending=0;this.releaseReplay()}
   context(select:unknown){return new Promise<any>(resolve=>{if(this.stopped){resolve(null);return}const id=++this.contextId;this.contexts.set(id,resolve);this.post({type:'context',id,select})})}
 }
 
@@ -99,7 +134,7 @@ export class OpenTradingPineEngine implements ScriptingEngine {
     const libraries=known??capturePineLibraries(source,pineLibraryCatalog(await chartApi.documents('scripts')))
     checkPine(source,libraries);rememberPineLibraries(instanceId,source,libraries)
     const worker=new WorkerSession();this.sessions.add(worker)
-    try{const prepared=await worker.prepare(source,instanceId,libraries);return {...prepared,token:{source,instanceId,libraries}}}
+    try{const prepared=await worker.prepare(source,instanceId,libraries);return {...prepared,reactsToViewport:true,token:{source,instanceId,libraries}}}
     finally{worker.stop();this.sessions.delete(worker)}
   }
   execute(request:ExecutionRequest,handlers:ExecutionHandlers):ExecutionSession{
@@ -134,7 +169,10 @@ export class OpenTradingPineEngine implements ScriptingEngine {
         const rows=await loadPineTickBars(chartApi.tickBars,info.id,backendTimeframe(timeframe),range as PineTickRange,worker.abort.signal)
         return chartSeriesBars(rows,chartSeriesForStyle(modifier,modifier===sourceStyle?priceSettings:undefined),info,backendTimeframe(timeframe))
       }
-      const rows=cutoff===undefined?await originalFetch(velaSymbol(info.id)+(!priceChart&&modifier?';'+modifier:''),timeframe,range):await loadReplaySeries(info,timeframe,range,cutoff)
+      const tf=backendTimeframe(timeframe),streaming=cutoff===undefined&&(!modifier||modifier==='standard')
+      if(streaming&&(info.id!==primary.id||tf!==backendTimeframe(request.market.timeframe)))worker.followSource(info.id,tf)
+      const started=Date.now(),loaded=cutoff===undefined?await originalFetch(velaSymbol(info.id)+(!priceChart&&modifier?';'+modifier:''),timeframe,range):await loadReplaySeries(info,timeframe,range,cutoff)
+      const rows=streaming?worker.mergeSource(info.id,tf,loaded,range,started):loaded
       if(!priceChart)return rows
       return chartSeriesBars(rows as Parameters<typeof chartSeriesBars>[0],chartSeriesForStyle(modifier,modifier===sourceStyle?priceSettings:undefined),info,backendTimeframe(timeframe))
     } : undefined }
@@ -142,6 +180,8 @@ export class OpenTradingPineEngine implements ScriptingEngine {
     if(replaying)worker.expectReplay()
     const prepared=request.prepared as Prepared
     let ready=false
+    let rangeTimer:ReturnType<typeof setTimeout>|undefined
+    let sentTail=request.bars[request.bars.length-1]?.time
     const waiting:unknown[]=[]
     const tick=isTickTimeframe(request.market.timeframe)
     const post=(value:unknown)=>{
@@ -152,6 +192,7 @@ export class OpenTradingPineEngine implements ScriptingEngine {
         waiting.push(value)
       }
     }
+    if(!replaying)worker.onSource=source=>{worker.arm();post({type:'bars',bars:[],full:false,source})}
     void worker.prepare(prepared.token.source,prepared.token.instanceId,prepared.token.libraries??{}).then(p=>{
       if(worker.stopped)return
       const {getBars,fetchSeries,...plain}=request
@@ -167,14 +208,25 @@ export class OpenTradingPineEngine implements ScriptingEngine {
       // full ordered input, retaining real bar times and stable bar_index.
       if(isPriceChart(plain.market.chartStyle))plain.mode='static'
       if(tick){plain.mode='static';plain.historyState='complete'}
-      worker.arm();worker.post({type:'execute',clock:clock(),catalog:JSON.parse(JSON.stringify(this.catalog())),request:{...plain,prepared:p}});ready=true
+      worker.arm();worker.post({type:'execute',clock:clock(),catalog:JSON.parse(JSON.stringify(this.catalog())),fetchSeriesAvailable:!!fetchSeries,request:{...plain,prepared:p}});ready=true
       for(const item of waiting)worker.post(item)
     }).catch(error=>{handlers.onError?.(error);worker.stop();this.sessions.delete(worker)})
     return {
-      stop:()=>{worker.stop();this.sessions.delete(worker)},
+      stop:()=>{clearTimeout(rangeTimer);worker.stop();this.sessions.delete(worker)},
       update:(inputs,props)=>{worker.arm();post({type:'update',inputs,props})},
-      setVisibleRange:range=>post({type:'range',range}),
-      notifyBars:reason=>{if(reason==='backfill'&&!tick)return;const bars=request.getBars?.()??request.bars;if(!bars.length)return;worker.arm();const full=tick||reason==='complete';post({type:'bars',clock:clock(),bars:full?bars:bars.slice(-2),reason:tick?'complete':reason,full})},
+      setVisibleRange:range=>{clearTimeout(rangeTimer);rangeTimer=setTimeout(()=>post({type:'range',range}),120)},
+      notifyBars:reason=>{
+        if(reason==='backfill'&&!tick)return
+        const bars=request.getBars?.()??request.bars
+        if(!bars.length)return
+        // Window resume can deliver several closed candles together. Include
+        // every unseen bar, rather than dropping the gap to the last two.
+        const previous=bars.findIndex(bar=>bar.time===sentTail)
+        const full=tick||reason==='complete'||previous<0
+        const update=full?bars:bars.slice(Math.max(0,previous-1))
+        sentTail=bars[bars.length-1]!.time
+        worker.arm();post({type:'bars',clock:clock(),bars:update,reason:full?'complete':reason,full})
+      },
       getContext:select=>worker.context(select),
     }
   }

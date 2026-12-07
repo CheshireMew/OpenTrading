@@ -21,6 +21,13 @@ export const APP_ROUTE_DEFINITIONS = [
     nav: { section: 'primary', labelKey: 'observation.title', icon: 'PresentationChartLineIcon' },
   },
   {
+    path: '/strategy-comparison',
+    name: 'StrategyComparison',
+    component: () => import('@/views/tools/StrategyComparison.vue'),
+    meta: { titleKey: 'strategyComparison.title' },
+    nav: { section: 'primary', labelKey: 'strategyComparison.title', icon: 'PresentationChartLineIcon' },
+  },
+  {
     path: '/indicators/macro-signals',
     name: 'MacroSignals',
     component: () => import('@/views/indicators/MacroSignals.vue'),

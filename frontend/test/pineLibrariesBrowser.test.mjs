@@ -18,10 +18,10 @@ test('saved libraries run in the real tester and remain versioned in its stored 
       const {browserPineRuns:pine}=await import('/src/modules/chartWorkspace/browserPineRuns.ts');
       const errors=[],names=['Numbers','Demo/Numbers/1','Strategy'];
       const docs=createPineDocuments({requestName:async()=>names.shift(),openEditor(){},onError:error=>errors.push(String(error))});
-      await docs.initialize([]);docs.newScript('indicator');
+      await docs.initialize([]);docs.newScript();
       const library='//@version=6\\nlibrary("Numbers")\\nexport scale(float value)=>value*2.0\\nplot(close,"Do not import demonstration plots")';
       docs.source.value=library;const savedLibrary=await docs.saveScript(false);
-      docs.newScript('strategy');
+      docs.newScript();
       docs.source.value='//@version=6\\nstrategy("Library tester",initial_capital=1000)\\nimport Demo/Numbers/1 as n\\nif bar_index==0 and n.scale(close)==200\\n    strategy.entry("L",strategy.long,qty=1)\\nif bar_index==2\\n    strategy.close("L")';
       const savedScript=await docs.saveScript(false);
       const start=Date.UTC(2026,0,5),day=86400000;

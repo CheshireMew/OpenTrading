@@ -1,0 +1,115 @@
+//@version=6
+strategy("BTC 4H · 多期限时间序列动量组合 · 全仓", overlay=true, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.045, slippage=0, margin_long=0, margin_short=0, process_orders_on_close=false, calc_on_order_fills=false, calc_on_every_tick=false)
+
+// Multi-horizon Time-Series Momentum (TSMOM), accepted combined version.
+// Use ordinary BTC/USDT 4-hour candles. Both directions, 100% equity per entry.
+// No volatility-target sizing or daily rebalancing. ATR stops are retained.
+// 10/30/90-day votes, 30-day direction filter, two confirmed bars to enter.
+// Initial stop: min(3 ATR, 6% of signal close); trailing stop: 4 ATR.
+// Close-confirmed market orders fill at the next open; stops can fill intrabar.
+
+fastLength = input.int(60, "短期动量长度（10日）", minval=1)
+midLength = input.int(180, "中期动量及方向基准长度（30日）", minval=1)
+slowLength = input.int(540, "长期动量长度（90日）", minval=1)
+confirmationBars = input.int(2, "连续确认根数", minval=1)
+atrLength = input.int(20, "ATR 长度", minval=2)
+initialAtrMultiple = input.float(3.0, "初始止损 ATR 倍数", minval=0.1, step=0.1)
+initialCapPct = input.float(6.0, "初始止损距离上限 %（信号价）", minval=0.1, step=0.5)
+trailingAtrMultiple = input.float(4.0, "跟踪止损 ATR 倍数", minval=0.1, step=0.1)
+showStop = input.bool(true, "止损线", group="图表显示")
+showSignals = input.bool(false, "额外显示信号标记", group="图表显示")
+showAnchor = input.bool(false, "中期动量基准价", group="图表显示")
+showEntryPrice = input.bool(false, "入场均价", group="图表显示")
+showPosition = input.bool(false, "持仓背景", group="图表显示")
+showNextStop = input.bool(false, "下一根止损参考线", group="图表显示")
+
+if barstate.isfirst and timeframe.in_seconds() != 14400
+    runtime.error("请切换到4小时（240分钟）图表。本策略参数固定为4小时。")
+
+atr = ta.atr(atrLength)
+var int consecutiveBars = 0
+consecutiveBars := na(time[1]) or time - time[1] != 14400000 ? 1 : consecutiveBars + 1
+warmup = math.max(math.max(fastLength, midLength), math.max(slowLength, atrLength)) + 1
+ready = barstate.isconfirmed and consecutiveBars >= warmup and not na(atr) and atr > 0
+longVotes = (close > close[fastLength] ? 1 : 0) + (close > close[midLength] ? 1 : 0) + (close > close[slowLength] ? 1 : 0)
+shortVotes = (close < close[fastLength] ? 1 : 0) + (close < close[midLength] ? 1 : 0) + (close < close[slowLength] ? 1 : 0)
+longBase = longVotes >= 2 and close > close[midLength]
+shortBase = shortVotes >= 2 and close < close[midLength]
+longRun = ta.barssince(not longBase)
+shortRun = ta.barssince(not shortBase)
+longSignal = longBase and not na(longRun) and longRun >= confirmationBars
+shortSignal = shortBase and not na(shortRun) and shortRun >= confirmationBars
+
+position = strategy.position_size
+previousPosition = nz(position[1])
+var float entryDistance = na
+var int entryDirection = 0
+var float protectiveStop = na
+var float extremeClose = na
+
+// Show the stop already active during this bar. The optional next-bar update is separate.
+float activeStop = previousPosition > 0 ? math.floor(protectiveStop[1] / syminfo.mintick) * syminfo.mintick : previousPosition < 0 ? math.ceil(protectiveStop[1] / syminfo.mintick) * syminfo.mintick : na
+if position > 0 and previousPosition <= 0
+    activeStop := strategy.position_avg_price - entryDistance
+if position < 0 and previousPosition >= 0
+    activeStop := strategy.position_avg_price + entryDistance
+if position == 0 and previousPosition == 0 and strategy.closedtrades > nz(strategy.closedtrades[1])
+    activeStop := open - entryDirection * entryDistance
+
+if position == 0
+    protectiveStop := na
+    extremeClose := na
+if position > 0
+    if previousPosition <= 0
+        protectiveStop := strategy.position_avg_price - entryDistance
+        extremeClose := close
+    extremeClose := math.max(extremeClose, close)
+    protectiveStop := math.max(protectiveStop, extremeClose - trailingAtrMultiple * atr)
+if position < 0
+    if previousPosition >= 0
+        protectiveStop := strategy.position_avg_price + entryDistance
+        extremeClose := close
+    extremeClose := math.min(extremeClose, close)
+    protectiveStop := math.min(protectiveStop, extremeClose + trailingAtrMultiple * atr)
+
+longExit = barstate.isconfirmed and position > 0 and longVotes < 2
+shortExit = barstate.isconfirmed and position < 0 and shortVotes < 2
+if longExit
+    strategy.close("L", comment="平多")
+if shortExit
+    strategy.close("S", comment="平空")
+
+// Keep each exit ID updated on every bar; a new entry attaches its initial stop.
+strategy.exit("L-Stop", "L", stop=position > 0 ? math.floor(protectiveStop / syminfo.mintick) * syminfo.mintick : 0.0, comment="止损")
+strategy.exit("S-Stop", "S", stop=position < 0 ? math.ceil(protectiveStop / syminfo.mintick) * syminfo.mintick : 0.0, comment="止损")
+
+canEnter = position == 0 and ready and strategy.equity > 0
+longOrder = canEnter and longSignal
+shortOrder = canEnter and shortSignal
+if longOrder or shortOrder
+    stopTicks = math.ceil(initialAtrMultiple * atr / syminfo.mintick)
+    stopTicks := math.min(stopTicks, math.max(1, math.floor(close * initialCapPct / 100.0 / syminfo.mintick)))
+    entryDistance := stopTicks * syminfo.mintick
+    entryDirection := longOrder ? 1 : -1
+    if longOrder
+        strategy.entry("L", strategy.long, comment="开多")
+        strategy.exit("L-Stop", "L", loss=stopTicks, comment="止损")
+    else
+        strategy.entry("S", strategy.short, comment="开空")
+        strategy.exit("S-Stop", "S", loss=stopTicks, comment="止损")
+
+nextStop = position > 0 ? math.floor(protectiveStop / syminfo.mintick) * syminfo.mintick : position < 0 ? math.ceil(protectiveStop / syminfo.mintick) * syminfo.mintick : na
+plot(showAnchor ? close[midLength] : na, "中期动量基准价", color=color.new(color.orange, 45), display=display.pane + display.data_window)
+plot(showEntryPrice and position != 0 ? strategy.position_avg_price : na, "入场均价", color=color.new(color.gray, 45), style=plot.style_linebr, display=display.pane + display.data_window)
+plot(showStop ? activeStop : na, "止损", color=color.new(color.red, 15), linewidth=1, style=plot.style_linebr, display=display.pane + display.data_window)
+plot(showNextStop ? nextStop : na, "下一根止损", color=color.new(color.blue, 45), linewidth=1, style=plot.style_linebr, display=display.pane + display.data_window)
+plotshape(showSignals and longOrder, title="开多信号", style=shape.triangleup, location=location.belowbar, color=color.green, size=size.tiny)
+plotshape(showSignals and shortOrder, title="开空信号", style=shape.triangledown, location=location.abovebar, color=color.red, size=size.tiny)
+plotshape(showSignals and longExit, title="平多信号", style=shape.xcross, location=location.abovebar, color=color.orange, size=size.tiny)
+plotshape(showSignals and shortExit, title="平空信号", style=shape.xcross, location=location.belowbar, color=color.orange, size=size.tiny)
+bgcolor(showPosition ? (position > 0 ? color.new(color.green, 94) : position < 0 ? color.new(color.red, 94) : na) : na)
+plot(longVotes, "多头动量票数", display=display.data_window)
+plot(shortVotes, "空头动量票数", display=display.data_window)
+plot((close / close[fastLength] - 1) * 100.0, "短期动量收益率 %", display=display.data_window)
+plot((close / close[midLength] - 1) * 100.0, "中期动量收益率 %", display=display.data_window)
+plot((close / close[slowLength] - 1) * 100.0, "长期动量收益率 %", display=display.data_window)

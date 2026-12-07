@@ -1,0 +1,111 @@
+"""Atomically commit broker checkpoint, executions and minute equity samples."""
+from __future__ import annotations
+
+import math
+from copy import deepcopy
+
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
+
+from app.domain.strategy_comparison import ForwardComparison, INITIAL, SLEEVES
+from app.infra.db.schema import StrategyComparisonRun, StrategyComparisonPoint, StrategyComparisonFill
+
+RUN_ID = "btc-4h-comparison"
+
+
+class ComparisonConflict(ValueError):
+    pass
+
+
+class StrategyComparisonRepository:
+    def __init__(self, database):
+        self.database = database
+
+    @staticmethod
+    def _run(row):
+        return None if row is None else dict(id=row.id, status=row.status, version=row.version,
+            started_at=row.started_at, updated_at=row.updated_at, stopped_at=row.stopped_at,
+            state=deepcopy(row.state), last_error=row.last_error)
+
+    def read(self):
+        with self.database.session_scope() as session:
+            return self._run(session.get(StrategyComparisonRun, RUN_ID))
+
+    def create(self, engine: ForwardComparison):
+        s = engine.state
+        try:
+            with self.database.session_scope() as session:
+                if session.get(StrategyComparisonRun, RUN_ID) is not None:
+                    raise ComparisonConflict("跟踪已经创建，不会重复投入初始资金")
+                row = StrategyComparisonRun(id=RUN_ID, status="running", version=1,
+                    started_at=s["started_at"], updated_at=s["observed_at"], state=deepcopy(s))
+                session.add(row)
+                session.flush()
+                self._samples(session, engine, [self.sample(engine)])
+                return self._run(row)
+        except IntegrityError as exc:
+            raise ComparisonConflict("跟踪已经由另一个请求启动") from exc
+
+    @staticmethod
+    def sample(engine: ForwardComparison):
+        return dict(time=engine.state["observed_at"], **{a["id"]: a["equity"] for a in engine.snapshot()})
+
+    @staticmethod
+    def _samples(session, engine, points):
+        for fill in engine.fills:
+            session.add(StrategyComparisonFill(run_id=RUN_ID, **fill))
+        # A recovery batch can contain multiple samples in the same minute.
+        unique = {p["time"] // 60_000: p for p in points}
+        for bucket, point in unique.items():
+            row = session.get(StrategyComparisonPoint, (RUN_ID, bucket))
+            if row is None:
+                row = StrategyComparisonPoint(run_id=RUN_ID, bucket=bucket)
+                session.add(row)
+            for key in ("time", *SLEEVES):
+                setattr(row, key, point[key])
+
+    def commit(self, expected_version: int, engine: ForwardComparison, points: list[dict]):
+        s = engine.state
+        with self.database.session_scope() as session:
+            saved = session.execute(update(StrategyComparisonRun).where(
+                StrategyComparisonRun.id == RUN_ID, StrategyComparisonRun.version == expected_version,
+                StrategyComparisonRun.status == "running").values(
+                    state=deepcopy(s), version=expected_version + 1, updated_at=s["observed_at"],
+                    status="stopped" if s["stopped_at"] else "running", stopped_at=s["stopped_at"], last_error=None))
+            if saved.rowcount != 1:
+                raise ComparisonConflict("跟踪状态已更新，请重新读取")
+            self._samples(session, engine, points)
+
+    def record_error(self, message: str):
+        with self.database.session_scope() as session:
+            session.execute(update(StrategyComparisonRun).where(
+                StrategyComparisonRun.id == RUN_ID, StrategyComparisonRun.status == "running"
+            ).values(last_error=message[:1000]))
+
+    def curve(self, since: int | None = None, limit: int = 1800):
+        with self.database.session_scope() as session:
+            run = session.get(StrategyComparisonRun, RUN_ID)
+            if run is None:
+                return []
+            first = max(run.started_at, since or 0)
+            step = max(1, math.ceil((run.updated_at - first) / 60_000 / limit))
+            query = select(StrategyComparisonPoint).where(
+                StrategyComparisonPoint.run_id == RUN_ID, StrategyComparisonPoint.time >= first)
+            rows = list(session.scalars(query.where(StrategyComparisonPoint.bucket % step == 0)
+                                       .order_by(StrategyComparisonPoint.bucket).limit(limit)))
+            latest = session.scalar(query.order_by(StrategyComparisonPoint.bucket.desc()).limit(1))
+            if latest is not None and (not rows or latest.bucket != rows[-1].bucket):
+                rows.append(latest)
+            points = [dict(time=r.time, **{key: (getattr(r, key) / INITIAL - 1) * 100
+                       if getattr(r, key) is not None else None for key in SLEEVES}) for r in rows]
+            if since is None or since <= run.started_at:
+                points.insert(0, dict(time=run.started_at, **{key: 0.0 for key in SLEEVES}))
+            return points
+
+    def fills(self, *, offset: int = 0, limit: int = 30):
+        with self.database.session_scope() as session:
+            rows = session.scalars(select(StrategyComparisonFill).where(StrategyComparisonFill.run_id == RUN_ID)
+                .order_by(StrategyComparisonFill.sequence.desc()).offset(offset).limit(limit))
+            return [dict(sequence=r.sequence, sleeve=r.sleeve, time=r.time, side=r.side, kind=r.kind,
+                price=r.price, quantity=r.quantity, fee=r.fee, reason=r.reason,
+                realized_pnl=r.realized_pnl, equity=r.equity) for r in rows]

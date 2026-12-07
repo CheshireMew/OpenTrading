@@ -11,6 +11,33 @@ new Function('require','exports',code)(name=>name.endsWith('.json')?{default:cat
 const {pineCompletions,pineCall,pineDiagnostics,pineDefinitions,pineSourceCatalog,pineSignatures,pineActiveSignature,pineSignature}=exports
 const libraries={'Demo/Stats/1':'//@version=6\nlibrary("Stats")\nprivate(float n)=>n\nexport double(float n)=>private(n)*2'}
 
+test('Pine script kind follows its declaration and ignores comments, strings and strategy orders',()=>{
+  assert.equal(syntax.pineDeclarationKind('//@version=6\n// strategy("Example")\nindicator("strategy(ignored)")\nplot(close)'),'indicator')
+  assert.equal(syntax.pineDeclarationKind('//@version=6\nstrategy(\n title="indicator(ignored)",overlay=true)\nstrategy.entry("L",strategy.long)'),'strategy')
+  assert.equal(syntax.pineDeclarationKind('//@version=6\nlibrary("Numbers")\nexport value()=>2'),'library')
+  assert.equal(syntax.pineDeclarationKind('//@version=6\n// strategy("Example")\ntext="indicator(ignored)"\nstrategy.entry("L",strategy.long)'),undefined)
+  assert.equal(syntax.pineDeclarationKind('indicator("A")\nstrategy("B")'),undefined)
+})
+
+test('Pine document names use the declaration title and ignore comments, short titles and incomplete expressions',()=>{
+  for(const [source,title] of [
+    ['//@version=6\nindicator("BTC EMA20", shorttitle="EMA", overlay=true)','BTC EMA20'],
+    ["strategy(title='趋势跟随策略', overlay=true)",'趋势跟随策略'],
+    ['// indicator("Wrong")\ntext="strategy(ignored)"\nindicator(\n // before title\n "正确名称", overlay=true)','正确名称'],
+    ['indicator(shorttitle="Short", max_labels_count=math.max(2,3), title="Full, title (EMA)", overlay=true)','Full, title (EMA)'],
+    [String.raw`indicator("EMA \"quoted\"", overlay=true)`,'EMA "quoted"'],
+    ["indicator('Trader\\'s EMA')","Trader's EMA"],
+    ['library("Numbers", overlay=true)','Numbers'],
+    ['indicator("A")\nstrategy("B")',undefined],
+    ['indicator(shorttitle="Only a short title")',undefined],
+    ['indicator(title=" ")',undefined],
+    ['indicator("Unfinished"',undefined],
+    ['indicator("EMA " + syminfo.ticker)',undefined],
+    ['indicator(title=TITLE)',undefined],
+    ['// indicator("Comment only")\nplot(close)',undefined],
+  ])assert.equal(syntax.pineDeclarationTitle(source),title,source)
+})
+
 test('editor suggestions come from real runtime signatures and respect namespaces, comments and libraries',()=>{
   const names=text=>pineCompletions(text,text.length,libraries).map(entry=>entry.name)
   assert.ok(names('ta.').includes('ta.ema'));assert.equal(names('ta.').some(name=>name.startsWith('strategy.')),false)

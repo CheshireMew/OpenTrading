@@ -354,7 +354,7 @@ async def test_custom_strategy_freezes_the_real_engine_and_technical_alerts_use_
         saved = runs.get(first.id)
         assert saved.status == "completed", saved.error
         assert saved.summary["netprofit"] == 14
-        assert saved.provenance["adapter"] == "opentrading-25"
+        assert saved.provenance["adapter"] == "opentrading-27"
         repeated = await runs.create(request, "http://127.0.0.1:1", frozen_from=first.id)
         await runs.tasks[repeated.id]
         assert runs.get(repeated.id).summary == saved.summary

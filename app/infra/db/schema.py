@@ -390,3 +390,48 @@ class MarketScreenerRun(Base):
         Index("ix_screener_runs_history", "screener_id", "snapshot_as_of"),
         Index("ix_screener_runs_evaluated", "evaluated_at"),
     )
+
+
+class StrategyComparisonRun(Base):
+    __tablename__ = "strategy_comparison_runs"
+
+    id = Column(String(40), primary_key=True)
+    status = Column(String(20), nullable=False)
+    started_at = Column(BigInteger, nullable=False)
+    updated_at = Column(BigInteger, nullable=False)
+    stopped_at = Column(BigInteger, nullable=True)
+    version = Column(Integer, nullable=False, default=1)
+    state = Column(JSON, nullable=False)
+    last_error = Column(Text, nullable=True)
+
+
+class StrategyComparisonPoint(Base):
+    __tablename__ = "strategy_comparison_points"
+
+    run_id = Column(String(40), ForeignKey("strategy_comparison_runs.id"), primary_key=True)
+    bucket = Column(BigInteger, primary_key=True)
+    time = Column(BigInteger, nullable=False)
+    donchian = Column(Float, nullable=False)
+    momentum = Column(Float, nullable=False)
+    buy_hold = Column(Float, nullable=False)
+    aroon_v2 = Column(Float, nullable=True)
+    supertrend = Column(Float, nullable=True)
+
+
+class StrategyComparisonFill(Base):
+    __tablename__ = "strategy_comparison_fills"
+
+    run_id = Column(String(40), ForeignKey("strategy_comparison_runs.id"), primary_key=True)
+    sequence = Column(Integer, primary_key=True)
+    sleeve = Column(String(20), nullable=False)
+    time = Column(BigInteger, nullable=False)
+    side = Column(String(8), nullable=False)
+    kind = Column(String(8), nullable=False)
+    price = Column(Float, nullable=False)
+    quantity = Column(Float, nullable=False)
+    fee = Column(Float, nullable=False)
+    reason = Column(String(32), nullable=False)
+    realized_pnl = Column(Float, nullable=True)
+    equity = Column(Float, nullable=False)
+
+    __table_args__ = (Index("ix_strategy_comparison_fills_time", "run_id", "time"),)

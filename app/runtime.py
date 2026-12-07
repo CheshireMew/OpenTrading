@@ -129,6 +129,7 @@ class ApiRuntimeServices:
     market_screeners: "MarketScreenerService | None" = None
     data_health: "DataHealthService | None" = None
     chart_workspace: object | None = None
+    strategy_comparison: object | None = None
 
 
 @dataclass(slots=True)
@@ -167,6 +168,14 @@ class AppRuntimeServices:
                 )
             )
             await self.api.market.binance_intel.start()
+            from app.infra.persistence.strategy_comparison_repository import StrategyComparisonRepository
+            from app.services.strategy_comparison_runtime import StrategyComparisonRuntime
+
+            self.api.strategy_comparison = StrategyComparisonRuntime(
+                StrategyComparisonRepository(self.infra.database_runtime), self.api.chart_workspace.market,
+                autostart=settings.STRATEGY_COMPARISON_AUTOSTART,
+            )
+            await self.api.strategy_comparison.start()
             if not settings.PUBLIC_SITE and self.api.research_alerts is not None:
                 self.api.chart_workspace.push.local_source=getattr(self.api.research_alerts,'notification_source',None)
             await self.api.chart_workspace.push.start()
@@ -178,6 +187,8 @@ class AppRuntimeServices:
     async def shutdown(self) -> None:
         close_actions = []
         if self.api is not None:
+            if self.api.strategy_comparison is not None:
+                await self.api.strategy_comparison.shutdown()
             if self.api.research_alerts is not None:
                 await self.api.research_alerts.shutdown()
             if self.api.chart_workspace is not None:

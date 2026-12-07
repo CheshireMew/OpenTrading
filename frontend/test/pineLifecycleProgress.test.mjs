@@ -57,8 +57,8 @@ test('the browser Pine worker honors the close execution property with actual pr
       }
       return results;
     `,request)
-    assert.deepEqual(result,[{entry:120,exit:140,entryBar:1,exitBar:2,entryTime:request.start+60000,exitTime:request.start+120000,adapter:'opentrading-25'},
-      {entry:110,exit:130,entryBar:0,exitBar:1,entryTime:request.start+60000,exitTime:request.start+120000,adapter:'opentrading-25'}])
+    assert.deepEqual(result,[{entry:120,exit:140,entryBar:1,exitBar:2,entryTime:request.start+60000,exitTime:request.start+120000,adapter:'opentrading-27'},
+      {entry:110,exit:130,entryBar:0,exitBar:1,entryTime:request.start+60000,exitTime:request.start+120000,adapter:'opentrading-27'}])
   }finally{await page.close()}
 })
 
@@ -75,7 +75,7 @@ test('the browser Pine worker applies OCA cancellation and records the extended 
       do{current=await pine.getRun(run.id);if(Date.now()>deadline)throw Error('OCA worker timed out');if(['queued','loading','running'].includes(current.status))await new Promise(resolve=>setTimeout(resolve,10))}while(['queued','loading','running'].includes(current.status));
       return {status:current.status,error:current.error,size:current.summary.position_size,adapter:current.provenance.adapter};
     `,request)
-    assert.equal(result.status,'completed',result.error);assert.equal(result.size,1);assert.equal(result.adapter,'opentrading-25')
+    assert.equal(result.status,'completed',result.error);assert.equal(result.size,1);assert.equal(result.adapter,'opentrading-27')
   }finally{await page.close()}
 })
 

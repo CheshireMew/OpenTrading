@@ -1,13 +1,14 @@
 import { ref } from 'vue'
-import type { IndicatorHandle } from '@luxalgo/vela'
+import type { IndicatorHandle, Vela } from '@luxalgo/vela'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import type { PineDocuments } from './pineDocuments'
-import { markScript } from './persistence'
+import { findScriptIndicators, markScript } from './persistence'
 import { checkPine } from './pineCompatibility.mjs'
 import { cw } from './locale'
 import type { WorkspaceDocument } from './api'
-import {capturePineLibraries,pineLibraryCatalog,rememberPineLibraries} from './pineLibraryCatalog'
+import {capturePineLibraries,pineLibraryCatalog,rememberPineLibraries,rememberedPineLibraries} from './pineLibraryCatalog'
 import {pineLibraryTitle} from './pineLibrarySyntax.mjs'
+import {preferredPineSettings} from './indicatorPreferences'
 
 export function createPineExecution(deps: {
   workspace: () => VelaWorkspace | undefined
@@ -21,39 +22,29 @@ export function createPineExecution(deps: {
   const pending = new Set<() => void>()
   let disposed = false, runEpoch = 0
   async function addPine() {
-    const workspace = deps.workspace(), cell = workspace?.active, docs = deps.documents
-    if (!cell || docs.scriptLoading.value || disposed) return
-    const documentEpoch = docs.selectionEpoch()
-    let script = docs.selectedScript.value
-    if (docs.scriptDirty.value || !script) { script = await docs.saveScript(false); if (!script) return }
-    if (disposed || documentEpoch !== docs.selectionEpoch() || deps.workspace()?.active !== cell || docs.source.value !== script.data.source) return
-    return runScript(workspace!, cell, script)
+    return execute(async epoch => {
+      const workspace = deps.workspace(), cell = workspace?.active, docs = deps.documents
+      if (!cell || docs.scriptLoading.value) return
+      const documentEpoch = docs.selectionEpoch()
+      let script = docs.selectedScript.value
+      if (docs.scriptDirty.value || !script) { script = await docs.saveScript(false); if (!script) return }
+      if (disposed || epoch !== runEpoch || documentEpoch !== docs.selectionEpoch() || deps.workspace()?.active !== cell || docs.source.value !== script.data.source) return
+      return runScript(workspace!, cell, script, epoch)
+    })
   }
   async function addSavedScript(script: WorkspaceDocument) {
-    const workspace = deps.workspace(), cell = workspace?.active
-    if (!workspace || !cell || disposed || executing.value) return
-    return runScript(workspace, cell, script)
+    return execute(async epoch => {
+      const workspace = deps.workspace(), cell = workspace?.active
+      if (workspace && cell) return runScript(workspace, cell, script, epoch)
+    })
   }
-  async function runScript(workspace: VelaWorkspace, cell: NonNullable<VelaWorkspace['active']>, script: WorkspaceDocument) {
-    const code = String(script.data.source), epoch = ++runEpoch
+  async function execute(action: (epoch: number) => Promise<boolean | undefined>) {
+    if (disposed || executing.value) return
+    const epoch = ++runEpoch
     executing.value = true
     pineError.value = null
     try {
-      if(pineLibraryTitle(code))throw new Error(cw('libraryCannotAdd'))
-      const libraries=capturePineLibraries(code,pineLibraryCatalog(deps.documents.scripts?.value??[]))
-      checkPine(code,libraries)
-      const id = crypto.randomUUID()
-      rememberPineLibraries(id,code,libraries)
-      workspace!.context().addIndicator({ script: code, name: script.name, id, language: 'pine' })
-      const handle = cell.chart.indicators().find(handle => handle.id === id)
-      if (!handle) throw new Error(cw('cannotCreateIndicator'))
-      const result = await waitForIndicator(handle)
-      if (disposed || epoch !== runEpoch) { result?.remove(); return }
-      markScript(cell.chart, id, script.id, script.version)
-      scriptRunning.value = cw('scriptAdded', { version: script.version, cell: cell.id })
-      deps.log(cw('scriptRunLog', { name: script.name, version: script.version, cell: cell.id }))
-      deps.dirty()
-      return true
+      return await action(epoch)
     } catch (error) {
       if (disposed || epoch !== runEpoch) return
       const value = error as Error & { line?: number; column?: number }
@@ -61,28 +52,91 @@ export function createPineExecution(deps: {
       scriptRunning.value = cw('keptPrevious')
       deps.onError(error)
       return false
-    } finally { if (epoch === runEpoch) executing.value = false }
+    } finally { executing.value = false }
   }
-  function waitForIndicator(handle: IndicatorHandle) {
+  async function runScript(workspace: VelaWorkspace, cell: NonNullable<VelaWorkspace['active']>, script: WorkspaceDocument, epoch: number) {
+    const code = String(script.data.source), chart = cell.chart
+    if(pineLibraryTitle(code))throw new Error(cw('libraryCannotAdd'))
+    const libraries=capturePineLibraries(code,pineLibraryCatalog(deps.documents.scripts.value))
+    checkPine(code,libraries)
+    const matches = findScriptIndicators(chart, script.id)
+    let handle: IndicatorHandle | undefined = matches[matches.length - 1]
+    const updating = !!handle
+    if (handle) {
+      if (handle.source !== code) {
+        const previous = { source: handle.source!, libraries: rememberedPineLibraries(handle.id, handle.source!) ?? {},
+          inputs: { ...handle.inputValues() }, props: { ...handle.propValues() } }
+        rememberPineLibraries(handle.id,code,libraries)
+        try {
+          await waitForIndicator(chart, handle, code)
+          if (disposed || epoch !== runEpoch) throw new Error(cw('runCancelled'))
+        } catch (error) {
+          // A runtime failure happens after preparation. Restore the last working
+          // source and settings on the same handle; a failed edit must not remove it.
+          if (chart.indicators().includes(handle)) {
+            rememberPineLibraries(handle.id,previous.source,previous.libraries)
+            if (handle.source !== previous.source) {
+              handle.setInputs(previous.inputs); handle.setProps(previous.props)
+              await waitForIndicator(chart, handle, previous.source, false)
+            } else handle.updateCode(previous.source) // Supersede an unfinished prepare after cancellation.
+            deps.dirty()
+          }
+          throw error
+        }
+      }
+    } else {
+      const id = crypto.randomUUID()
+      rememberPineLibraries(id,code,libraries)
+      const preferred=preferredPineSettings(script.id)
+      workspace.context().addIndicator({ script: code, name: script.name, id, language: 'pine',inputs:preferred?.inputs,props:preferred?.props })
+      handle = chart.indicators().find(item => item.id === id)
+      if (!handle) throw new Error(cw('cannotCreateIndicator'))
+      await waitForIndicator(chart, handle)
+      if (disposed || epoch !== runEpoch) { handle.remove(); return }
+    }
+    markScript(chart, handle.id, script.id, script.version)
+    // Clean up copies produced by the previous always-add behavior, only after
+    // the selected script has applied successfully. Other scripts stay separate.
+    for (const copy of findScriptIndicators(chart, script.id)) if (copy !== handle) copy.remove()
+    scriptRunning.value = cw(updating ? 'scriptUpdated' : 'scriptAdded', { version: script.version, cell: cell.id })
+    deps.log(cw('scriptRunLog', { name: script.name, version: script.version, cell: cell.id }))
+    deps.dirty()
+    return true
+  }
+  function waitForIndicator(chart: Vela, handle: IndicatorHandle, source?: string, cancellable = true) {
     return new Promise<IndicatorHandle>((resolve, reject) => {
       let settled = false
-      let ready = () => {}, failed = () => {}
+      const offs: (() => void)[] = []
+      let poll: ReturnType<typeof setTimeout> | undefined
       const finish = (error: Error | null) => {
         if (settled) return
         settled = true
-        clearTimeout(timer); ready(); failed(); pending.delete(cancel)
-        if (error) { handle.remove(); reject(error) } else resolve(handle)
+        clearTimeout(timer); clearTimeout(poll); offs.forEach(off => off()); pending.delete(cancel)
+        if (error) { if (source === undefined) handle.remove(); reject(error) } else resolve(handle)
       }
       const cancel = () => finish(new Error(cw('runCancelled')))
       const timer = setTimeout(() => finish(new Error(cw('scriptTimeout'))), 65000)
-      ready = handle.on('ready', () => finish(null))
-      failed = handle.on('error', ({ error }) => finish(error))
-      pending.add(cancel)
+      offs.push(handle.on('error', ({ error }) => finish(error)),
+        chart.on('indicator:removed', ({ id }) => { if (id === handle.id) cancel() }))
+      if (cancellable) pending.add(cancel)
+      if (source === undefined) offs.push(handle.on('ready', () => finish(null)))
+      else {
+        // A reused handle emits ready only once; code updates finish with a run.
+        offs.push(chart.on('script:run', event => {
+          if (event.id === handle.id && event.cause === 'code' && handle.source === source) finish(null)
+        }))
+        const checkHidden = () => {
+          if (settled) return
+          if (!handle.visible && handle.source === source) finish(null)
+          else poll = setTimeout(checkHidden, 20)
+        }
+        try { handle.updateCode(source); checkHidden() }
+        catch (error) { finish(error as Error) }
+      }
     })
   }
   function cancelPine() {
     runEpoch++
-    executing.value = false
     for (const cancel of pending) cancel()
     pending.clear()
     if (!disposed) deps.log(cw('stoppedAdding'))

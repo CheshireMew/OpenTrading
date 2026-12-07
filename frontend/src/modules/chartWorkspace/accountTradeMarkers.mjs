@@ -42,7 +42,9 @@ export function layoutAccountTradeBadges(points) {
     let top = point.side === 1 ? Math.max(point.candleBottom, point.priceY)+gap
       : Math.min(point.candleTop, point.priceY)-gap-height
     let overlap
-    while ((overlap = result.find(box => left < box.right+separation && right+separation > box.left && top < box.bottom+separation && top+height+separation > box.top))) {
+    // Compare the same top boundary used below. Adding height/gap back to a
+    // fractional top can round past box.top and repeatedly select the same box.
+    while ((overlap = result.find(box => left < box.right+separation && right+separation > box.left && top < box.bottom+separation && top > box.top-height-separation))) {
       top = point.side === 1 ? overlap.bottom+separation : overlap.top-height-separation
     }
     result.push({ ...point, left, right, top, bottom: top+height, height })

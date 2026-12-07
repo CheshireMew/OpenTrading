@@ -1,6 +1,55 @@
 // This file is generated from backend FastAPI route contracts.
 // Do not edit manually.
 
+export interface ComparisonStatus {
+  status: "not_started" | "running" | "stopped"
+  symbol: string
+  timeframe: "4h"
+  initial_equity: number
+  commission_pct: number
+  recipe_version: string
+  started_at: number | null
+  updated_at: number | null
+  stopped_at: number | null
+  price: number | null
+  last_error: string | null
+  can_start: boolean
+  can_stop: boolean
+  accounts: Array<ComparisonAccount>
+}
+
+export interface ComparisonCurve {
+  points: Array<ComparisonCurvePoint>
+}
+
+export interface ComparisonHistory {
+  symbol: string
+  timeframe: "4h"
+  initial_equity: number
+  commission_pct: number
+  recipe_version: string
+  start: number
+  end: number
+  bars: number
+  data_hash: string
+  accounts: Array<ComparisonAccount>
+  points: Array<ComparisonCurvePoint>
+  fills: Array<ComparisonFill>
+}
+
+export interface ComparisonFills {
+  items: Array<ComparisonFill>
+  next_offset: number | null
+}
+
+export interface ComparisonStartCommand {
+  initial_equity: 100000
+}
+
+export interface ComparisonStopCommand {
+  close_positions: true
+}
+
 export interface ToolsPageContractResponse {
   dca_defaults: SimulateDcaCommand
   dca_strategies: Array<"standard" | "ema_deviation" | "rsi_dynamic" | "ahr999" | "fear_greed" | "value_averaging">
@@ -67,6 +116,46 @@ export interface ComparePairsCommand {
   timeframe?: string
 }
 
+export interface ComparisonAccount {
+  id: "donchian" | "momentum" | "aroon_v2" | "supertrend" | "buy_hold"
+  name: string
+  equity: number
+  return_pct: number
+  max_drawdown_pct: number
+  fees: number
+  realized_pnl: number
+  closed_trades: number
+  quantity: number
+  position: "long" | "short" | "flat"
+  entry_price: number | null
+  stop: number | null
+  pending: "entry" | "exit" | null
+  annualized_return_pct?: number | null
+}
+
+export interface ComparisonCurvePoint {
+  time: number
+  donchian: number
+  momentum: number
+  buy_hold: number
+  aroon_v2: number | null
+  supertrend: number | null
+}
+
+export interface ComparisonFill {
+  sequence: number
+  sleeve: "donchian" | "momentum" | "aroon_v2" | "supertrend" | "buy_hold"
+  time: number
+  side: "buy" | "sell"
+  kind: "entry" | "exit"
+  price: number
+  quantity: number
+  fee: number
+  reason: "entry" | "signal" | "stop" | "tracking_stopped"
+  realized_pnl: number | null
+  equity: number
+}
+
 export interface DCAHistoryPointResponse {
   date: string
   price: number
@@ -92,4 +181,17 @@ export interface ToolCandlestickPointResponse {
   high: number
   low: number
   close: number
+}
+
+export interface GetStrategyComparisonCurveQueryParams {
+  since?: number | null
+}
+
+export interface GetStrategyComparisonFillsQueryParams {
+  offset?: number
+  limit?: number
+}
+
+export interface GetStrategyComparisonHistoryQueryParams {
+  since?: number | null
 }

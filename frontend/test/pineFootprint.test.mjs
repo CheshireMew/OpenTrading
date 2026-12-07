@@ -92,7 +92,7 @@ test('node footprint source snapshots reproduce offline, including finer data an
     const data=saved['series.json'];assert.ok(data['@footprint:'+id+'|5m'].sources.some(s=>s.timeframe==='1m'&&s.bars.length===10));assert.equal(calls.length,1)
     globalThis.fetch=async()=>{throw Error('offline')}
     const second=await runPineComputation({...input,series:data,frozen:true},{})
-    assert.deepEqual(second.alerts,first.alerts);assert.equal(second.adapter,'opentrading-25')
+    assert.deepEqual(second.alerts,first.alerts);assert.equal(second.adapter,'opentrading-27')
     await assert.rejects(runPineComputation({...input,series:{},frozen:true},{}),/原快照没有.*足迹/)
   }finally{globalThis.fetch=fetchOriginal;setPineFootprintLoader(undefined)}
 })

@@ -23,6 +23,7 @@ export type IndicatorSettingsDetail = {
   inputBody?: HTMLElement
   onCancel?: () => void
   onReset?: () => void
+  onClose?: (outcome: 'accept' | 'cancel' | 'rebuild') => void
   commit: (key: string, value: InputValue) => void
 }
 

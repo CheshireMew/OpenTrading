@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { runInNewContext } from 'node:vm'
 import { accountTradeSymbol, layoutAccountTradeBadges, projectAccountTrades, tradeAction } from '../src/modules/chartWorkspace/accountTradeMarkers.mjs'
 
 test('account executions match corresponding Binance pairs and preserve market identity', () => {
@@ -25,6 +26,24 @@ test('execution labels clear candle wicks and separate crowded trades without ch
     assert.equal(box.priceY, points[i].priceY)
     assert.ok(box.side === 1 ? box.top >= box.candleBottom + 18 : box.bottom <= box.candleTop - 18)
     for (const previous of boxes.slice(0, i)) {
+      assert.ok(box.right <= previous.left || box.left >= previous.right || box.bottom <= previous.top || box.top >= previous.bottom)
+    }
+  }
+})
+
+test('crowded sell labels with fractional chart coordinates finish without freezing the chart', () => {
+  const y = 555 / 137
+  const points = Array.from({ length: 12 }, (_, index) => ({
+    x: 100 + index % 3, width: 44, side: index % 4 === 3 ? 1 : -1,
+    priceY: y, candleTop: y, candleBottom: y + 40,
+  }))
+  // Bound the real layout call so a recurrence fails instead of hanging the runner.
+  const boxes = runInNewContext('layout(points)', { layout: layoutAccountTradeBadges, points }, { timeout: 1000 })
+  assert.equal(boxes.length, points.length)
+  for (const [index, box] of boxes.entries()) {
+    assert.equal(box.priceY, points[index].priceY)
+    assert.ok(box.side === 1 ? box.top >= box.candleBottom + 18 : box.bottom <= box.candleTop - 18)
+    for (const previous of boxes.slice(0, index)) {
       assert.ok(box.right <= previous.left || box.left >= previous.right || box.bottom <= previous.top || box.top >= previous.bottom)
     }
   }

@@ -3,6 +3,7 @@ import './nativeChart.css'
 import { cw } from './locale'
 import { configureMovingAverageSettings, type IndicatorSettingsDetail } from './movingAverageSettings'
 import { configureIndicatorVisibility } from './indicatorVisibility'
+import { beginIndicatorPreferencesEdit } from './indicatorPreferences'
 
 const guides: Record<string, string> = {
   sma: 'Ma', ema: 'Ema', rsi: 'Rsi', volume: 'Volume', 'bollinger-bands': 'Boll',
@@ -25,6 +26,7 @@ export function installIndicatorHelp(host: HTMLElement, workspace: () => VelaWor
     }
     configureMovingAverageSettings(handle?.nativeType, detail)
     configureIndicatorVisibility(handle, detail,owner?.chart.market.timeframe)
+    if (owner && handle) detail.onClose = beginIndicatorPreferencesEdit(owner.chart, handle)
     const guide = guides[handle?.nativeType ?? '']
     if (!guide) return
     const body = document.createElement('div')

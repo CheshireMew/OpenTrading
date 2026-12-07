@@ -21,7 +21,10 @@ const identityMarker = '/* OpenTrading runtime compatibility v11: full request s
 const riskMarker = '/* OpenTrading runtime compatibility v12: strategy entry risk hook. */\n'
 const eventMarker = '/* OpenTrading runtime compatibility v13: event-driven strategy risk. */\n'
 const compilerMarker = '/* OpenTrading runtime compatibility v14: conditional strategy risk compilation. */\n'
-const marker = '/* OpenTrading runtime compatibility v15: native close execution binding. */\n'
+const closeMarker = '/* OpenTrading runtime compatibility v15: native close execution binding. */\n'
+const indexedMarker = '/* OpenTrading runtime compatibility v16: aligned request rollback and indexed intrabars. */\n'
+const arrayMarker = '/* OpenTrading runtime compatibility v17: aligned requests and shared array helpers. */\n'
+const marker = '/* OpenTrading runtime compatibility v18: stable timestamp request tuples. */\n'
 const builds = [
   ['pinets.min.es.js', 'Br', '02532565f418fd617d93314e3921872a528de28c6bf0105b2abb3a5b386e16c9', 'xf', 'Cf', 'Nr', 'kf', 'Cn', 'fg', 'Cg', 'Ag', 'wn'],
   ['pinets.min.browser.es.js', 'jr', '861ea8a6e1ecc10406d82e392d2799a9b86c9f968194a9972ec3ba7bd85a4cbf', 'mf', 'wf', 'vr', 'Nf', 'Sn', 'cg', 'wg', 'Cg', 'gn'],
@@ -85,6 +88,45 @@ for (const [name, fn, expected, orders, exits, margin, adverse, securitySlice, l
     '_exit_fallback_last_bar:-1}}',
     `_exit_fallback_last_bar:-1};t.__opentradingBroker?.bindNative(()=>${orders}(t),p=>${exits}(t,p),p=>${margin}(t,p),(qty,price,time,info)=>${closeTrade}(t,qty,price,time,info),(side,price)=>${fn}(t,side,price),price=>${accountStats}(t,price,price))}`,
   ]]
+  const arrayMethods='_abs _avg _binary_search _binary_search_leftmost _binary_search_rightmost _clear _concat _copy _covariance _every _fill _first _get _includes _indexof _insert _join _last _lastindexof _max _median _min _mode _percentile_linear_interpolation _percentile_nearest_rank _percentrank _pop _push _range _remove _reverse _set _shift _size _slice _some _sort _sort_indices _standardize _stdev _sum _unshift _variance'.split(' ')
+  const arrayFactories=(name==='pinets.min.es.js'
+    ?'go xo bo vo wo So No Eo Co Io To Ao Ro $o Oo jo Vo Lo Fo Bo Wo Uo qo zo Ko Ho Go Yo Xo Zo Qo Jo el tl il rl cl ul hl pl fl dl ml'
+    :'fo mo yo _o go xo bo vo wo So Eo Co Ao Po Mo Do Ro Oo $o jo Vo Lo Bo Fo Wo Uo qo zo Ko Ho Go Yo Xo Zo Qo Jo sl al ol ll cl ul hl').split(' ')
+  const arrayFields=arrayMethods.map(method=>`z(this,"${method}")`).join(',')
+  const arrayBindings=arrayMethods.map((method,index)=>`this.${method}=${arrayFactories[index]}(this.context)`).join(',')
+  // Sliced request contexts skipped the pre-tail snapshot. Their first refresh
+  // consequently removed two candles, and raw request-param arrays never rolled
+  // back at all. Both paths must use the same committed state as a regular run.
+  const arrayReplacements=[
+    // These helpers close over the execution context, not an array instance.
+    // A tuple request used to allocate 43 closures per returned Pine array on
+    // every minute. Share helpers within a context and keep array data separate.
+    [`this.context=r,${arrayFields},${arrayBindings}}toString`,
+      `this.context=r}${arrayMethods.map((method,index)=>`get ${method}(){return(this.context.__opentradingArrayMethods??={}).${method}??=( ${arrayFactories[index]}(this.context))}`).join('')}toString`,
+      `this.context=r;let __otMethods=r.__opentradingArrayMethods;if(!__otMethods){__otMethods=r.__opentradingArrayMethods={};${arrayMethods.map((method,index)=>`__otMethods.${method}=${arrayFactories[index]}(r)`).join(';')}}Object.assign(this,__otMethods)}toString`],
+  ]
+  const requestReplacements=[
+    ['return a&&(n._ltfTruncatedBodies=a),await this._executeIterations(n,e,this.data.length-r,this.data.length),n',
+      'a&&(n._ltfTruncatedBodies=a);const s=this.data.length,o=s-r;return o<s-1&&await this._executeIterations(n,e,o,s-1),n._varSnapshot=this._snapshotVarState(n),o<s&&await this._executeIterations(n,e,s-1,s),n'],
+    ['return s-a>1?(await this._executeIterations(n,r.fn,a,s-1),n._varSnapshot=this._snapshotVarState(n),await this._executeIterations(n,r.fn,s-1,s)):await this._executeIterations(n,r.fn,a,s),n',
+      'return a<s-1&&await this._executeIterations(n,r.fn,a,s-1),n._varSnapshot=this._snapshotVarState(n),a<s&&await this._executeIterations(n,r.fn,s-1,s),n'],
+    ['n&&b>=c&&m===1?await this._executeIterations(s,this._transpiledCode,o,b)',
+      'n&&b>=c&&m===1?(l=this._snapshotVarState(s),await this._executeIterations(s,this._transpiledCode,o,b))'],
+    ['const c=a[o][l];if(c instanceof y){const u=c.data.length,p=u>0?c.data[u-1]:void 0;s[o][l]={len:u,lastVal:p}}',
+      'const c=a[o][l],d=c instanceof y?c.data:Array.isArray(c)?c:null;if(d){const u=d.length,p=u>0?d[u-1]:void 0;s[o][l]={len:u,lastVal:p}}'],
+    ['const c=a[o][l],u=s[o][l];c instanceof y&&u&&typeof u.len=="number"&&(c.data.length>u.len&&(c.data.length=u.len),u.len>0&&u.lastVal!==void 0&&(c.data[u.len-1]=u.lastVal))',
+      'const c=a[o][l],u=s[o][l],d=c instanceof y?c.data:Array.isArray(c)?c:null;d&&u&&typeof u.len=="number"&&(d.length>u.len&&(d.length=u.len),u.len>0&&(d[u.len-1]=u.lastVal))'],
+    // Timestamp arrays are ordered. Locate the relevant minute range instead
+    // of scanning the entire secondary history for every primary candle.
+    ['(t,e,i,r,n=!1,a,s=!1){for(let o=i.length-1;o>=0;o--){if(r[o]<=e&&i[o]>=t){const l=a&&e>a;if(s&&n)for(let c=0;c<i.length;c++){if(i[c]>=t&&i[c]<e)return c;if(i[c]>=e)break}if(l&&n&&!s)for(let c=0;c<i.length;c++){if(i[c]>=t&&i[c]<e)return c;if(i[c]>=e)break}return o}if(r[o]<t)break}return-1}',
+      '(t,e,i,r,n=!1,a,s=!1){let l=0,h=r.length;for(;l<h;){const m=l+Math.floor((h-l)/2);r[m]<=e?l=m+1:h=m}const o=l-1;if(o<0||i[o]<t)return-1;if(n&&(s||a&&e>a)){l=0,h=i.length;for(;l<h;){const m=l+Math.floor((h-l)/2);i[m]<t?l=m+1:h=m}if(l<i.length&&i[l]<e)return l}return o}'],
+    ['const R=[];for(let M=0;M<j.length;M++){',
+      'const R=[];let __otFirst=0,__otEnd=j.length;for(;__otFirst<__otEnd;){const __otMid=__otFirst+Math.floor((__otEnd-__otFirst)/2);j[__otMid]<V?__otFirst=__otMid+1:__otEnd=__otMid}for(let M=__otFirst;M<j.length;M++){'],
+  ]
+  const timeReplacements=[[
+    'if(!(t instanceof y))return null;const i=e?.data;',
+    'if(t!==void 0&&t===e?.pine?.time)return"time";if(t!==void 0&&t===e?.pine?.time_close)return"closeTime";if(!(t instanceof y))return null;const i=e?.data;',
+  ]]
   const oldMarker = [previousMarker, previousMarker.replace('OpenTrading', 'Heimdall')].find(value => original.startsWith(value))
   let pristine = original
   const oldBroker = original.startsWith(brokerMarker)
@@ -99,10 +141,23 @@ for (const [name, fn, expected, orders, exits, margin, adverse, securitySlice, l
   const oldIdentity=original.startsWith(identityMarker)
   const oldRisk=original.startsWith(riskMarker)
   const oldEvent=original.startsWith(eventMarker)
-  const current=original.startsWith(marker),oldCompiler=original.startsWith(compilerMarker),compiled=current||oldCompiler
+  const current=original.startsWith(marker),oldArray=original.startsWith(arrayMarker),oldIndexed=original.startsWith(indexedMarker),oldClose=original.startsWith(closeMarker),oldCompiler=original.startsWith(compilerMarker),compiled=current||oldArray||oldIndexed||oldClose||oldCompiler
   if (compiled || oldEvent || oldRisk || oldIdentity || oldFootprint || oldMarker || oldBroker || oldFx || oldVarip || oldSeed || oldRequest || oldLibrary || oldPrice || oldInterval) {
-    pristine = original.slice(current ? marker.length : oldCompiler ? compilerMarker.length : oldEvent ? eventMarker.length : oldRisk ? riskMarker.length : oldIdentity ? identityMarker.length : oldFootprint ? footprintMarker.length : oldInterval ? intervalMarker.length : oldPrice ? priceMarker.length : oldLibrary ? libraryMarker.length : oldRequest ? requestMarker.length : oldSeed ? seedMarker.length : oldVarip ? varipMarker.length : oldFx ? fxMarker.length : oldBroker ? brokerMarker.length : oldMarker.length)
-    if(current)for(const [from,to] of [...closeReplacements].reverse()){
+    pristine = original.slice(current ? marker.length : oldArray ? arrayMarker.length : oldIndexed ? indexedMarker.length : oldClose ? closeMarker.length : oldCompiler ? compilerMarker.length : oldEvent ? eventMarker.length : oldRisk ? riskMarker.length : oldIdentity ? identityMarker.length : oldFootprint ? footprintMarker.length : oldInterval ? intervalMarker.length : oldPrice ? priceMarker.length : oldLibrary ? libraryMarker.length : oldRequest ? requestMarker.length : oldSeed ? seedMarker.length : oldVarip ? varipMarker.length : oldFx ? fxMarker.length : oldBroker ? brokerMarker.length : oldMarker.length)
+    if(current)for(const [from,to] of [...timeReplacements].reverse()){
+      if(pristine.split(to).length!==2)throw new Error(`Cannot verify request timestamp patch: ${name}`)
+      pristine=pristine.replace(to,from)
+    }
+    if(current||oldArray)for(const [from,to,previous] of [...arrayReplacements].reverse()){
+      const applied=pristine.includes(to)?to:previous
+      if(pristine.split(applied).length!==2)throw new Error(`Cannot verify shared array helper patch: ${name}`)
+      pristine=pristine.replace(applied,from)
+    }
+    if(current||oldArray||oldIndexed)for(const [from,to] of [...requestReplacements].reverse()){
+      if(pristine.split(to).length!==2)throw new Error(`Cannot verify request rollback/index patch: ${name}`)
+      pristine=pristine.replace(to,from)
+    }
+    if(current||oldArray||oldIndexed||oldClose)for(const [from,to] of [...closeReplacements].reverse()){
       if(pristine.split(to).length!==2)throw new Error(`Cannot verify strategy close binding patch: ${name}`)
       pristine=pristine.replace(to,from)
     }
@@ -159,6 +214,18 @@ for (const [name, fn, expected, orders, exits, margin, adverse, securitySlice, l
   }
   for(const [from,to] of closeReplacements){
     if(patched.split(from).length!==2)throw new Error(`Strategy close binding patch must match once: ${name}`)
+    patched=patched.replace(from,to)
+  }
+  for(const [from,to] of requestReplacements){
+    if(patched.split(from).length!==2)throw new Error(`Request rollback/index patch must match once: ${name}: ${from}`)
+    patched=patched.replace(from,to)
+  }
+  for(const [from,to] of arrayReplacements){
+    if(patched.split(from).length!==2)throw new Error(`Shared array helper patch must match once: ${name}`)
+    patched=patched.replace(from,to)
+  }
+  for(const [from,to] of timeReplacements){
+    if(patched.split(from).length!==2)throw new Error(`Request timestamp patch must match once: ${name}`)
     patched=patched.replace(from,to)
   }
   if (original !== marker + patched) {

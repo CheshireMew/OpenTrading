@@ -1,0 +1,226 @@
+//@version=6
+strategy("BTC Aroon v2 · 4小时实时", overlay=true, initial_capital=100000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.045, slippage=0, margin_long=0, margin_short=0, process_orders_on_close=false, calc_on_order_fills=false, calc_on_every_tick=true, behind_chart=false, max_labels_count=500)
+
+// BTCUSDT永续，4小时图。沿用已选定的信号、仓位和退出参数。
+// 收盘确认、下一根开盘成交；既有保护单可以盘中成交。
+// 成交标签参考 btc_ema20_5m_live.pine；价格和毛浮盈亏逐笔更新。
+// 手续费单边0.045%；Pine账户统计未计资金费。
+
+length = input.int(96, "观察长度", minval=1)
+threshold = input.float(70.0, "信号门槛", minval=0.0)
+initial_atr = input.float(1.75, "初始止损ATR倍数", minval=0.0)
+trail_atr = input.float(3.0, "额外跟踪ATR倍数（0关闭）", minval=0.0)
+confirm = input.int(2, "入场确认根数", minval=1)
+exit_confirm = input.int(1, "退出确认根数", minval=1)
+showStop = input.bool(true, "显示止损线", group="图表显示")
+entry_mode = input.int(1, "入场触发（0持续条件，1仅新信号）", minval=0, maxval=1)
+initial_cap_pct = input.float(6.0, "初始止损距离上限%（0关闭）", minval=0)
+var bool longConsumed = false
+var bool shortConsumed = false
+volume_gate = input.float(1.0, "最低相对成交量（20根均量，0关闭）", minval=0.0)
+markerATR = input.float(0.8, "成交标记间距 ATR", minval=0.3, step=0.2, group="图表显示")
+showQuote = input.bool(true, "实时价格", group="图表显示")
+showInfo = input.bool(true, "持仓信息", group="图表显示")
+riskAtr = ta.atr(14)
+
+highAge = math.abs(ta.highestbars(high, length + 1))
+lowAge = math.abs(ta.lowestbars(low, length + 1))
+oscillator = 100.0 * (lowAge - highAge) / length
+longCondition = oscillator > threshold
+shortCondition = oscillator < -threshold
+longLeave = oscillator <= 0
+shortLeave = oscillator >= 0
+float modelLine = na
+float systemLine = na
+warmup = math.max(15, length + 1)
+
+// Gate only new entries; original signal epochs and exits remain unchanged.
+volumeRatio = math.round(volume / ta.sma(volume, 20), 8)
+volumeOk = volume_gate == 0 or volumeRatio >= volume_gate
+
+stepMs = timeframe.in_seconds() * 1000
+var int consecutiveBars = 0
+var int longCount = 0
+var int shortCount = 0
+var int longExitCount = 0
+var int shortExitCount = 0
+pos = strategy.position_size
+previousPos = nz(pos[1])
+var float entryDistance = na
+var float rawStop = na
+var float extremeClose = na
+float activeStop = previousPos > 0 ? math.floor(rawStop[1] / syminfo.mintick) * syminfo.mintick : previousPos < 0 ? math.ceil(rawStop[1] / syminfo.mintick) * syminfo.mintick : na
+if pos > 0 and previousPos <= 0
+    activeStop := strategy.position_avg_price - entryDistance
+if pos < 0 and previousPos >= 0
+    activeStop := strategy.position_avg_price + entryDistance
+
+// 仅在4小时收盘时提交信号、更新跟踪保护；盘中保留已提交的保护单。
+if barstate.isconfirmed
+    consecutiveBars := na(time[1]) or time - time[1] != stepMs ? 1 : consecutiveBars + 1
+    ready = barstate.isconfirmed and consecutiveBars >= warmup and not na(riskAtr) and riskAtr > 0
+    longCount := longCondition ? longCount + 1 : 0
+    shortCount := shortCondition ? shortCount + 1 : 0
+    longExitCount := longLeave ? longExitCount + 1 : 0
+    shortExitCount := shortLeave ? shortExitCount + 1 : 0
+
+
+    if not longCondition
+        longConsumed := false
+    if not shortCondition
+        shortConsumed := false
+    if pos == 0
+        rawStop := na
+        extremeClose := na
+    if pos > 0
+        if previousPos <= 0
+            rawStop := strategy.position_avg_price - entryDistance
+            extremeClose := close
+            activeStop := rawStop
+        extremeClose := math.max(extremeClose, close)
+        if longCondition and not na(systemLine)
+            rawStop := math.max(rawStop, systemLine)
+        if trail_atr > 0
+            rawStop := math.max(rawStop, extremeClose - trail_atr * riskAtr)
+    if pos < 0
+        if previousPos >= 0
+            rawStop := strategy.position_avg_price + entryDistance
+            extremeClose := close
+            activeStop := rawStop
+        extremeClose := math.min(extremeClose, close)
+        if shortCondition and not na(systemLine)
+            rawStop := math.min(rawStop, systemLine)
+        if trail_atr > 0
+            rawStop := math.min(rawStop, extremeClose + trail_atr * riskAtr)
+
+    if barstate.isconfirmed and pos > 0 and longExitCount >= exit_confirm
+        strategy.close("L", comment="平多")
+    if barstate.isconfirmed and pos < 0 and shortExitCount >= exit_confirm
+        strategy.close("S", comment="平空")
+    strategy.exit("L-Stop", "L", stop=pos > 0 ? math.floor(rawStop / syminfo.mintick) * syminfo.mintick : 0.0, comment="止损")
+    strategy.exit("S-Stop", "S", stop=pos < 0 ? math.ceil(rawStop / syminfo.mintick) * syminfo.mintick : 0.0, comment="止损")
+    if pos == 0 and ready and strategy.equity > 0
+        stopTicks = math.max(1, math.ceil(initial_atr * riskAtr / syminfo.mintick))
+
+        if initial_cap_pct > 0
+            stopTicks := math.min(stopTicks, math.max(1, math.floor(close * initial_cap_pct / 100.0 / syminfo.mintick)))
+        entryDistance := stopTicks * syminfo.mintick
+        if longCount >= confirm and (entry_mode == 0 or not longConsumed) and volumeOk
+            longConsumed := true
+            strategy.entry("L", strategy.long, comment="开多")
+            strategy.exit("L-Stop", "L", loss=stopTicks, comment="止损")
+        else if shortCount >= confirm and (entry_mode == 0 or not shortConsumed) and volumeOk
+            shortConsumed := true
+            strategy.entry("S", strategy.short, comment="开空")
+            strategy.exit("S-Stop", "S", loss=stopTicks, comment="止损")
+
+closedEntryBar(int trade) =>
+    strategy.closedtrades.entry_bar_index(trade)
+closedEntryPrice(int trade) =>
+    strategy.closedtrades.entry_price(trade)
+closedExitPrice(int trade) =>
+    strategy.closedtrades.exit_price(trade)
+closedEntryId(int trade) =>
+    strategy.closedtrades.entry_id(trade)
+openEntryBar(int trade) =>
+    strategy.opentrades.entry_bar_index(trade)
+
+// 从实际成交记录生成标签，包含同根开仓后触发止损的情况。
+string eventText = ""
+string eventDetails = ""
+int eventDirection = 0
+int entryCount = 0
+int exitCount = 0
+int e1 = 0
+int e2 = 0
+float ep1 = na
+float ep2 = na
+int x1 = 0
+int x2 = 0
+float xp1 = na
+float xp2 = na
+
+int previousClosed = nz(strategy.closedtrades[1])
+if strategy.closedtrades > previousClosed
+    for trade = previousClosed to strategy.closedtrades - 1
+        int tradeSide = closedEntryId(trade) == "L" ? 1 : -1
+        if closedEntryBar(trade) == bar_index
+            float fill = closedEntryPrice(trade)
+            entryCount += 1
+            if entryCount == 1
+                e1 := tradeSide
+                ep1 := fill
+            else
+                e2 := tradeSide
+                ep2 := fill
+            eventText += (eventText == "" ? "" : "→") + (tradeSide == 1 ? "开多" : "开空")
+            eventDetails += (eventDetails == "" ? "" : "\n") + (tradeSide == 1 ? "开多 " : "开空 ") + str.tostring(fill, format.mintick)
+            eventDirection := tradeSide
+        float fill = closedExitPrice(trade)
+        exitCount += 1
+        if exitCount == 1
+            x1 := tradeSide
+            xp1 := fill
+        else
+            x2 := tradeSide
+            xp2 := fill
+        eventText += (eventText == "" ? "" : "→") + (tradeSide == 1 ? "平多" : "平空")
+        eventDetails += (eventDetails == "" ? "" : "\n") + (tradeSide == 1 ? "平多 " : "平空 ") + str.tostring(fill, format.mintick)
+        eventDirection := -tradeSide
+
+if strategy.opentrades > 0
+    int trade = strategy.opentrades - 1
+    if openEntryBar(trade) == bar_index
+        int tradeSide = pos > 0 ? 1 : -1
+        float fill = strategy.position_avg_price
+        entryCount += 1
+        if entryCount == 1
+            e1 := tradeSide
+            ep1 := fill
+        else
+            e2 := tradeSide
+            ep2 := fill
+        eventText += (eventText == "" ? "" : "→") + (tradeSide == 1 ? "开多" : "开空")
+        eventDetails += (eventDetails == "" ? "" : "\n") + (tradeSide == 1 ? "开多 " : "开空 ") + str.tostring(fill, format.mintick)
+        eventDirection := tradeSide
+
+float markerGap = math.max(nz(riskAtr, high - low) * markerATR, (high - low) * 0.35)
+if eventText != ""
+    label.new(bar_index, eventDirection == 1 ? low - markerGap : high + markerGap, eventText, xloc=xloc.bar_index, yloc=yloc.price, style=eventDirection == 1 ? label.style_label_up : label.style_label_down, color=entryCount == 0 ? #565B66 : eventDirection == 1 ? #087F69 : #AE3544, textcolor=color.white, size=size.small, tooltip=eventDetails)
+
+float nextStop = pos > 0 ? math.floor(rawStop / syminfo.mintick) * syminfo.mintick : pos < 0 ? math.ceil(rawStop / syminfo.mintick) * syminfo.mintick : na
+float liveProtection = pos == 0 ? na : barstate.isconfirmed ? nextStop : activeStop
+float floatingGross = pos != 0 ? pos * (close - strategy.position_avg_price) : 0.0
+
+// 报价与浮盈逐笔刷新；上面的下单、计数和止损更新仅在收盘确认时执行。
+plot(showQuote ? close : na, "最新价", color=color.new(#5B8DEF, 25), show_last=1, trackprice=true, display=display.price_scale + display.data_window)
+plot(showStop ? activeStop : na, "止损", color=color.new(color.red, 20), linewidth=1, style=plot.style_linebr, display=display.pane + display.data_window)
+
+plot(e1, "入场1方向", display=display.data_window)
+plot(ep1, "入场1价格", display=display.data_window)
+plot(e2, "入场2方向", display=display.data_window)
+plot(ep2, "入场2价格", display=display.data_window)
+plot(x1, "退出1方向", display=display.data_window)
+plot(xp1, "退出1价格", display=display.data_window)
+plot(x2, "退出2方向", display=display.data_window)
+plot(xp2, "退出2价格", display=display.data_window)
+plot(pos > 0 ? 1 : pos < 0 ? -1 : 0, "持仓方向", display=display.data_window)
+plot(pos != 0 ? strategy.position_avg_price : na, "入场均价", display=display.data_window)
+plot(liveProtection, "生效保护价", display=display.data_window)
+plot(nextStop, "下一根保护价", display=display.data_window)
+plot(floatingGross, "持仓毛浮盈亏 USDT", display=display.data_window)
+plot(strategy.closedtrades, "已平仓笔数", display=display.data_window)
+plot(strategy.equity, "账户权益 USDT", display=display.data_window)
+
+var table liveInfo = table.new(position.top_right, 2, 5, bgcolor=color.new(#131722, 12))
+if barstate.islast and showInfo
+    table.cell(liveInfo, 0, 0, "最新价", text_color=#A6AAB4, text_size=size.small)
+    table.cell(liveInfo, 1, 0, str.tostring(close, format.mintick), text_color=color.white, text_size=size.small)
+    table.cell(liveInfo, 0, 1, "持仓", text_color=#A6AAB4, text_size=size.small)
+    table.cell(liveInfo, 1, 1, pos > 0 ? "多" : pos < 0 ? "空" : "空仓", text_color=pos > 0 ? #26A69A : pos < 0 ? #EF5350 : #A6AAB4, text_size=size.small)
+    table.cell(liveInfo, 0, 2, "入场", text_color=#A6AAB4, text_size=size.small)
+    table.cell(liveInfo, 1, 2, pos != 0 ? str.tostring(strategy.position_avg_price, format.mintick) : "—", text_color=color.white, text_size=size.small)
+    table.cell(liveInfo, 0, 3, "保护价", text_color=#A6AAB4, text_size=size.small)
+    table.cell(liveInfo, 1, 3, not na(liveProtection) ? str.tostring(liveProtection, format.mintick) : "—", text_color=color.white, text_size=size.small)
+    table.cell(liveInfo, 0, 4, "浮盈 USDT", text_color=#A6AAB4, text_size=size.small)
+    table.cell(liveInfo, 1, 4, pos != 0 ? str.tostring(floatingGross, "#.##") : "—", text_color=floatingGross > 0 ? #26A69A : floatingGross < 0 ? #EF5350 : #A6AAB4, text_size=size.small)

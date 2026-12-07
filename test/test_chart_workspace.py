@@ -413,7 +413,7 @@ async def test_runs_complete_and_snapshot_rerun(tmp_path, monkeypatch):
     await runs.tasks[first.id]
     assert runs.get(first.id).status == "completed", runs.get(first.id).error
     assert len(runs.get(first.id).provenance["engine_snapshot"]) == 64
-    assert runs.get(first.id).provenance["adapter"] == "opentrading-25"
+    assert runs.get(first.id).provenance["adapter"] == "opentrading-27"
     first_result = json.loads((runs.folder(first.id) / "result.json").read_text(encoding="utf-8"))
     assert (
         len(first_result["trades"]) == 1 and first_result["trades"][0]["exit_id"] == "Risk: max_intraday_filled_orders"

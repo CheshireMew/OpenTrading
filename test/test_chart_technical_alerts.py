@@ -276,7 +276,7 @@ def saved_rule(runtime, *, once=False, cooldown=0, expiry=None, timeframe="1m"):
                 market.info.id: {"start": market.history[0].time, "through": market.history[2].closeTime},
                 "binance:spot:OTHERUSDT": {"start": market.history[0].time, "through": market.history[2].closeTime},
             },
-            "engine": "0.9.34/opentrading-25",
+            "engine": "0.9.34/opentrading-27",
         }
     )
     configuration = {"chartSymbolId": market.info.id, "technical": spec.model_dump_json(), "once": once}

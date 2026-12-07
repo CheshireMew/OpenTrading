@@ -163,6 +163,10 @@ export function createWorkspaceLayouts(deps: {
     }
     if (data) restore(data)
     else observed.set(id, copy(deps.snapshot() ?? {}))
+    // A first launch/import can select a fallback without switchLayout(). That
+    // selection must survive other layouts being updated before the next launch.
+    await writeDraft('last-layout', id)
+    if (disposed) return
     ready = true
     if (local?.pending && data) {
       pending.set(id, copy(data))

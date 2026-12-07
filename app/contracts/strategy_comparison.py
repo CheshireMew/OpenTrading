@@ -1,0 +1,94 @@
+"""Public read models for the shared forward paper comparison."""
+from typing import Literal
+from pydantic import BaseModel
+
+Sleeve = Literal["donchian", "momentum", "aroon_v2", "supertrend", "buy_hold"]
+
+
+class ComparisonAccount(BaseModel):
+    id: Sleeve
+    name: str
+    equity: float
+    return_pct: float
+    max_drawdown_pct: float
+    fees: float
+    realized_pnl: float
+    closed_trades: int
+    quantity: float
+    position: Literal["long", "short", "flat"]
+    entry_price: float | None
+    stop: float | None
+    pending: Literal["entry", "exit"] | None
+    annualized_return_pct: float | None = None
+
+
+class ComparisonStatus(BaseModel):
+    status: Literal["not_started", "running", "stopped"]
+    symbol: str
+    timeframe: Literal["4h"] = "4h"
+    initial_equity: float
+    commission_pct: float
+    recipe_version: str
+    started_at: int | None
+    updated_at: int | None
+    stopped_at: int | None
+    price: float | None
+    last_error: str | None
+    can_start: bool
+    can_stop: bool
+    accounts: list[ComparisonAccount]
+
+
+class ComparisonCurvePoint(BaseModel):
+    time: int
+    donchian: float
+    momentum: float
+    buy_hold: float
+    aroon_v2: float | None
+    supertrend: float | None
+
+
+class ComparisonCurve(BaseModel):
+    points: list[ComparisonCurvePoint]
+
+
+class ComparisonFill(BaseModel):
+    sequence: int
+    sleeve: Sleeve
+    time: int
+    side: Literal["buy", "sell"]
+    kind: Literal["entry", "exit"]
+    price: float
+    quantity: float
+    fee: float
+    reason: Literal["entry", "signal", "stop", "tracking_stopped"]
+    realized_pnl: float | None
+    equity: float
+
+
+class ComparisonFills(BaseModel):
+    items: list[ComparisonFill]
+    next_offset: int | None
+
+
+class ComparisonStartCommand(BaseModel):
+    initial_equity: Literal[100000] = 100000
+
+
+class ComparisonStopCommand(BaseModel):
+    close_positions: Literal[True] = True
+
+
+class ComparisonHistory(BaseModel):
+    symbol: str
+    timeframe: Literal["4h"]
+    initial_equity: float
+    commission_pct: float
+    recipe_version: str
+    start: int
+    end: int
+    bars: int
+    data_hash: str
+    accounts: list[ComparisonAccount]
+    points: list[ComparisonCurvePoint]
+    fills: list[ComparisonFill]

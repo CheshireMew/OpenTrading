@@ -85,7 +85,11 @@ export async function importBrowserData(text: string) {
     const preferences = Object.fromEntries(Object.entries(backup.preferences ?? {}).filter(([key, value]) => preferenceKey(key) && typeof value === 'string'))
     tx.objectStore('metadata').put({ id: crypto.randomUUID(), preferences }, IMPORTED_PREFERENCES_KEY)
     if (typeof backup.selection?.layout === 'string') tx.objectStore('drafts').put(ids['layouts:' + backup.selection.layout] ?? backup.selection.layout, draftStorageKey('last-layout'))
-    if (typeof backup.selection?.script === 'string') tx.objectStore('drafts').put(ids['scripts:' + backup.selection.script] ?? backup.selection.script, draftStorageKey('last-script', 'window'))
+    if (typeof backup.selection?.script === 'string') {
+      const selected = ids['scripts:' + backup.selection.script] ?? backup.selection.script
+      tx.objectStore('drafts').put(selected, draftStorageKey('last-script', 'window'))
+      tx.objectStore('drafts').put(selected, draftStorageKey('last-script'))
+    }
   })
   // Preferences cannot turn a committed data import into a reported failure.
   await applyImportedPreferences().catch(() => {})

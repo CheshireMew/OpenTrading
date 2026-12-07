@@ -55,7 +55,7 @@ test('corn paper contracts preserve cent quotes, dollar P&L and contract units t
     const pine=await runPineComputation({symbol:saved.symbol,bars,frozen:true,source:'//@version=6\\nstrategy("Corn",initial_capital=100000)\\nif bar_index==0 and syminfo.type=="futures"\\n    strategy.entry("L",strategy.long,qty=1)\\nif bar_index==2\\n    strategy.close("L")',request:{symbol:saved.symbol.id,timeframe:'15m',start:time,end:time+3600000,props:{},inputs:{}}},{hash:()=>''});
     return {restored,state:closed.state,profit:closed.fills[0].profit,point:closed.pointValue,pineProfit:pine.trades[0]?.profit,adapter:pine.provenance.adapter};
   `)
-  assert.deepEqual(result,{restored:{quantity:2,point:50,pnl:25},state:'closed',profit:25,point:50,pineProfit:12.5,adapter:'opentrading-25'})
+  assert.deepEqual(result,{restored:{quantity:2,point:50,pnl:25},state:'closed',profit:25,point:50,pineProfit:12.5,adapter:'opentrading-27'})
   await page.close()
 })
 

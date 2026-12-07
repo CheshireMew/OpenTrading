@@ -2,7 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { chartApi, type WorkspaceDocument } from './api'
 import { deleteDraft, readDraft, writeDraft } from './drafts'
 import { cw } from './locale'
-import {pineLibraryTitle,libraryIdPattern} from './pineLibrarySyntax.mjs'
+import {pineDeclarationKind,pineDeclarationTitle,pineLibraryTitle,libraryIdPattern} from './pineLibrarySyntax.mjs'
 
 type Dependencies = {
   requestName: (title: string, value: string) => Promise<string | null>
@@ -13,7 +13,7 @@ type ScriptDraft = { source: string; version?: number; base?: string; pending?: 
 
 export function createPineDocuments(deps: Dependencies) {
   const scripts = ref<WorkspaceDocument[]>([])
-  const scriptId = ref('opentrading-v7-2'), source = ref(''), scriptDirty = ref(false), scriptLoading = ref(false)
+  const scriptId = ref(''), source = ref(''), scriptDirty = ref(false), scriptLoading = ref(false)
   const selectedScript = computed(() => scripts.value.find(script => script.id === scriptId.value))
   const scriptConflict = ref(false)
   const managing = ref(false)
@@ -25,16 +25,17 @@ export function createPineDocuments(deps: Dependencies) {
   let draftWrites = Promise.resolve()
 
   const captureDraft = (): ScriptDraft => ({ source: source.value, version: baseVersion, base: baseSource, pending: source.value !== baseSource })
-  const storeDraft = (id: string, draft: ScriptDraft) => {
-    const result = draftWrites.then(() => writeDraft('script:' + id, draft, 'window'))
-    draftWrites = result.catch(deps.onError)
+  const trackDraft = (result:Promise<void>) => {
+    draftWrites = Promise.all([draftWrites,result]).then(() => {}).catch(deps.onError)
     return result
   }
+  const storeDraft = (id:string,draft:ScriptDraft) => trackDraft(writeDraft('script:' + id,draft,'window'))
   async function flushDraft() {
     clearTimeout(timer)
     const draft = pendingDraft
     pendingDraft = undefined
     if (draft) await storeDraft(draft.id, draft.draft)
+    await draftWrites
   }
   async function openScript() {
     const request = ++epoch, script = selectedScript.value
@@ -60,7 +61,9 @@ export function createPineDocuments(deps: Dependencies) {
     if (scriptLoading.value || managing.value || disposed) return
     const old = selectedScript.value, originId = scriptId.value, request = epoch, code = source.value
     const needsName = asNew || !old || old.readonly || scriptConflict.value
-    const name = needsName ? await deps.requestName(cw('scriptName'), old ? cw('copyName', { name: old.name }) : cw('myScript')) : old.name
+    const proposedName = pineDeclarationTitle(code)?.replace(/[\r\n\t]+/g,' ').slice(0,160)
+      ?? (old ? cw('copyName', { name: old.name }) : cw('myScript'))
+    const name = needsName ? await deps.requestName(cw('scriptName'), proposedName) : old.name
     if (!name || disposed) return
     const id = needsName ? crypto.randomUUID() : old!.id
     const libraryTitle=pineLibraryTitle(code)
@@ -82,7 +85,7 @@ export function createPineDocuments(deps: Dependencies) {
     const operation = writes.then(async () => {
       try {
         const previous = scripts.value.find(item => item.id === id)
-        const saved = await chartApi.save('scripts', id, { name, data: { ...old?.data,source: code, language: 'pine',library_id:libraryTitle?libraryId:undefined }, expected_version: needsName ? 0 : previous?.version ?? old!.version })
+        const saved = await chartApi.save('scripts', id, { name, data: { ...old?.data,source: code, language: 'pine',kind:pineDeclarationKind(code),library_id:libraryTitle?libraryId:undefined }, expected_version: needsName ? 0 : previous?.version ?? old!.version })
         if (disposed) return saved
         scripts.value = [saved, ...scripts.value.filter(item => item.id !== id)]
         const active = request === epoch && scriptId.value === originId
@@ -157,13 +160,11 @@ export function createPineDocuments(deps: Dependencies) {
     } catch (error) { if (!disposed && request === epoch) deps.onError(error) }
     finally { if (request === epoch) scriptLoading.value = false }
   }
-  function newScript(kind: string) {
+  function newScript() {
     epoch++
     scriptLoading.value = false
     void flushDraft().catch(deps.onError)
-    setNewSource(kind === 'indicator'
-      ? '//@version=6\nindicator("' + cw('myIndicator') + '", overlay=true)\nlength = input.int(20, "' + cw('timeframe') + '")\nplot(ta.ema(close, length), color=color.orange)\n'
-      : '//@version=6\nstrategy("' + cw('crossStrategy') + '", overlay=true, initial_capital=10000)\nfast = ta.ema(close, input.int(10, "' + cw('fast') + '"))\nslow = ta.ema(close, input.int(30, "' + cw('slow') + '"))\nplot(fast, color=color.orange)\nplot(slow, color=color.blue)\nif ta.crossover(fast, slow)\n    strategy.entry("Long", strategy.long)\nif ta.crossunder(fast, slow)\n    strategy.close("Long")\n')
+    setNewSource('//@version=6\nindicator("' + cw('myScript') + '", overlay=true)\nlength = input.int(20, "' + cw('timeframe') + '")\nplot(ta.ema(close, length), color=color.orange)\n')
   }
   async function importScript(event: Event) {
     const input = event.target as HTMLInputElement, file = input.files?.[0]
@@ -203,7 +204,10 @@ export function createPineDocuments(deps: Dependencies) {
     clearTimeout(timer)
     timer = setTimeout(() => void flushDraft().catch(deps.onError), 400)
   }, { flush: 'sync' })
-  const stopSelection = watch(scriptId, value => { if (!disposed) void writeDraft('last-script', value, 'window').catch(deps.onError) })
+  const stopSelection = watch(scriptId, value => {
+    if (disposed) return
+    trackDraft(writeDraft('last-script', value, 'window'))
+  }, { flush: 'sync' })
   function dispose() {
     disposed = true
     epoch++

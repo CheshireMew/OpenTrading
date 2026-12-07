@@ -172,7 +172,16 @@ export function patchChartFeedback(source, name) {
   replace('    row.propValues = { ...help.propValues };', '    row.propValues = { ...help.propValues };\n    this.customCancel = help.onCancel;\n    this.customReset = help.onReset;')
   replace('    const propSnap = this.propSnapshot;\n    if (row && propSnap)', '    this.customCancel?.();\n    const propSnap = this.propSnapshot;\n    if (row && propSnap)')
   replace('    const propSnap = this.propSnapshot;\n    for (const inp of row.inputs)', '    const propSnap = this.propSnapshot;\n    const customCancel = this.customCancel;\n    this.customReset?.();\n    for (const inp of row.inputs)')
-  replace('    this.open(row);\n    if (snap) this.snapshot = snap;', '    this.open(row);\n    this.customCancel = customCancel;\n    if (snap) this.snapshot = snap;')
+  if (!source.includes('    this.open(row, true);\n    this.customCancel = customCancel;'))
+    replace('    this.open(row);\n    if (snap) this.snapshot = snap;', '    this.open(row);\n    this.customCancel = customCancel;\n    if (snap) this.snapshot = snap;')
+  // Tell the app whether live settings were accepted, cancelled or rebuilt by
+  // Reset. Personal indicator preferences must never record a cancelled preview.
+  replace('  open(row) {\n    this.close();\n    this.row = row;', '  open(row, rebuild = false) {\n    this.close(rebuild ? "rebuild" : "accept");\n    this.row = row;')
+  replace('    this.customReset = help.onReset;', '    this.customReset = help.onReset;\n    this.customClose = help.onClose;')
+  replace('  close() {\n    document.removeEventListener("keydown", this.onDialogKey);', '  close(outcome = "accept") {\n    const customClose = this.customClose;\n    this.customClose = null;\n    document.removeEventListener("keydown", this.onDialogKey);')
+  replace('    ui?.destroy();\n  }\n  /** Restore every input and prop', '    ui?.destroy();\n    customClose?.(outcome);\n  }\n  /** Restore every input and prop')
+  replace('    this.close();\n  }\n  /** The footer\'s reset button', '    this.close("cancel");\n  }\n  /** The footer\'s reset button')
+  replace('    this.open(row);\n    this.customCancel = customCancel;', '    this.open(row, true);\n    this.customCancel = customCancel;')
   replace('    if (!record || !record.session && !record.native) return;\n    record.inputValues =', '    if (!record) return;\n    record.inputValues =')
   replace('if (declared.has(k)) out[k] = v;', 'if (declared.has(k) || k === "__opentrading_visibility") out[k] = v;')
   const previousMidlineControls = `    if (paths.has("midline.enabled")) {

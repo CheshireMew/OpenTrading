@@ -2,6 +2,55 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { browserSession } from './helpers/browserSession.mjs'
 
+test('four-hour switches stay responsive with crowded account sell labels and EMA', {
+  timeout: 30_000, skip: !process.env.OPENTRADING_TEST_BROWSER,
+}, async t => {
+  const browser = await browserSession(), page = await browser.page(await browser.context())
+  t.after(async () => { await page.close(); await browser.close() })
+  const result = await page.evaluate(`
+    const { ref } = await import('/test/helpers/vuePage.ts');
+    const { chartApi } = await import('/src/modules/chartWorkspace/api.ts');
+    const { OpenTradingProvider } = await import('/src/modules/chartWorkspace/provider.ts');
+    const { createWorkspaceChart } = await import('/src/modules/chartWorkspace/workspaceChart.ts');
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    await import('/src/style.css');
+    const info = {id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',name:'BTC/USDT',exchange:'binance',market:'spot',
+      currency:'USDT',timezone:'Etc/UTC',session:'24x7',timeframes:['5m','4h'],metadata:{mintick:.01}};
+    chartApi.symbols = async () => [info];
+    chartApi.bars = async query => {
+      const step = query.timeframe === '4h' ? 14400000 : 300000;
+      const last = Math.floor(query.end / step) * step, first = query.start ?? last - (query.limit - 1) * step;
+      return {symbol:info,timeframe:query.timeframe,bars:Array.from({length:Math.min(query.limit,Math.floor((last-first)/step)+1)},(_,i)=>({
+        time:first+i*step,closeTime:first+(i+1)*step,open:100,high:112,low:98,close:101,volume:20,closed:first+(i+1)*step<=Date.now()}))};
+    };
+    chartApi.cachedBars = () => undefined;
+    OpenTradingProvider.prototype.subscribe = () => () => {};
+    const host = document.createElement('div');host.style.cssText='width:1200px;height:700px';document.body.append(host);
+    const errors = [], control = createWorkspaceChart({host:ref(host),theme:ref('dark'),dirty(){},log(){},refreshQuotes(){},onError:e=>errors.push(String(e))});
+    try {
+      control.initialize([info]);const cell=control.workspace.value.active,chart=cell.chart;
+      await chart.ready();await chart.historyComplete();
+      control.workspace.value.context().addNativeIndicator('ema');
+      const renderer=WorkspaceRenderer.forHost(cell.host),time=Math.floor(Date.now()/14400000)*14400000-14400000;
+      renderer.setAccountTrades([60000,7260000].map((offset,index)=>({id:String(index),tradeId:String(index),orderId:String(index),
+        market:'spot',symbol:'BTCUSDT',time:time+offset,price:111,quantity:.01,side:'SELL',positionSide:'BOTH',settlementAsset:'USDT'})));
+      renderer.restorePriceScale({min:98,max:112.1});
+      const began=performance.now();await control.setPeriod('240');await chart.historyComplete();renderer.frameRecentCandles();
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      await new Promise(resolve=>setTimeout(resolve,25));
+      return {period:cell.timeframe,bars:renderer.priceBars.length,markers:Number(cell.host.querySelector('canvas[data-account-trades]').dataset.markerCount),
+        loading:!!cell.host.querySelector('.vela-loading'),ema:chart.indicators().some(i=>i.nativeType==='ema'),ms:Math.round(performance.now()-began),errors};
+    } finally {control.dispose();host.remove()}
+  `)
+  assert.equal(result.period, '240')
+  assert.ok(result.bars >= 1000)
+  assert.equal(result.markers, 2)
+  assert.equal(result.loading, false)
+  assert.equal(result.ema, true)
+  assert.deepEqual(result.errors, [])
+  console.log('Four-hour switch with account sell labels and EMA:', JSON.stringify(result))
+})
+
 test('live candles retain right padding through saved layouts and multi-chart changes', {
   timeout: 45_000, skip: !process.env.OPENTRADING_TEST_BROWSER,
 }, async t => {

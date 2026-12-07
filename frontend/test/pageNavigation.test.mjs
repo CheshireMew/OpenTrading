@@ -528,7 +528,7 @@ test('workspace retains EMA 60 through page navigation, autosave and a fresh app
       await state.layoutsController.saveNow();
       return {lengths:[emaInputs.length,...JSON.parse(emaInputs.additionalLines).map(line=>line.length)],saved:savedLayouts.size,errors};
     `)
-    assert.deepEqual(edited.lengths,[20,60]);assert.equal(edited.saved,1);assert.deepEqual(edited.errors,[])
+    assert.deepEqual(edited.lengths,[10,60]);assert.equal(edited.saved,1);assert.deepEqual(edited.errors,[])
     const returned=await page.evaluate(`
       const original=chartState().workspace;
       await visit('/referrals');await visit('/');await settle();await openEma();
@@ -537,7 +537,7 @@ test('workspace retains EMA 60 through page navigation, autosave and a fresh app
       await chartState().layoutsController.saveNow();
       return {same:chartState().workspace===original,lengths,retained:JSON.stringify(chartState().workspace.active.chart.indicators().find(h=>h.nativeType==='ema').inputValues())===JSON.stringify(emaInputs),errors};
     `)
-    assert.equal(returned.same,true);assert.deepEqual(returned.lengths,[20,60]);assert.equal(returned.retained,true);assert.deepEqual(returned.errors,[])
+    assert.equal(returned.same,true);assert.deepEqual(returned.lengths,[10,60]);assert.equal(returned.retained,true);assert.deepEqual(returned.errors,[])
     const reloaded=await page.evaluate(`
       app.unmount();
       const {createApp,createPinia}=await import('/test/helpers/vuePage.ts'),i18n=(await import('/src/i18n/index.ts')).default;
@@ -550,7 +550,7 @@ test('workspace retains EMA 60 through page navigation, autosave and a fresh app
       const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
       return {lengths,retained:JSON.stringify(h.inputValues())===JSON.stringify(emaInputs),painted:WorkspaceRenderer.forHost(cell.host).readFeature('opentrading.indicatorPicking').geometry(h.id).length,errors};
     `)
-    assert.deepEqual(reloaded.lengths,[20,60]);assert.equal(reloaded.retained,true);assert.equal(reloaded.painted,2);assert.deepEqual(reloaded.errors,[])
+    assert.deepEqual(reloaded.lengths,[10,60]);assert.equal(reloaded.retained,true);assert.equal(reloaded.painted,2);assert.deepEqual(reloaded.errors,[])
   } finally {await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
 })
 

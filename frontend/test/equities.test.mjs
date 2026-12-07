@@ -25,7 +25,7 @@ test('Pine stock metadata and frozen ETF aliases preserve their real market type
     request:{symbol:info.id,timeframe:'1d',start,end:start+5*DAY,inputs:{},props:{}}}
   const result=await runPineComputation(input,{hash,reportOnly:false})
   assert.equal(result.trades.length,1);assert.equal(result.summary.account_currency,'USD')
-  assert.equal(result.provenance.adapter,'opentrading-25')
+  assert.equal(result.provenance.adapter,'opentrading-27')
   const again=await runPineComputation(structuredClone(input),{hash,reportOnly:false})
   assert.deepEqual(again.trades,result.trades)
 })

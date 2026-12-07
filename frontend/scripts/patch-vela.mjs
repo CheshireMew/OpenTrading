@@ -520,7 +520,7 @@ for (const name of files) {
     ['    this.rowMenuId = id;\n    const items = [{', '    this.rowMenuId = id;\n    const items = [{ id: "settings", label: "Settings\u2026" }, {'],
     ['          if (itemId !== "values" || !this.rowMenuId) return;', '          if (itemId === "settings" && this.rowMenuId) { this.openDialog(this.rowMenuId); return; }\n          if (itemId !== "values" || !this.rowMenuId) return;'],
   ]) {
-    const menuSource = source.replace('    this.customCancel = help.onCancel;\n    this.customReset = help.onReset;\n', '')
+    const menuSource = source.replace(/    this.customCancel = help\.onCancel;\n    this.customReset = help\.onReset;\n(?:    this.customClose = help\.onClose;\n)?/, '')
     if (menuSource.includes(after)) continue
     if (!source.includes(before)) throw new Error(`Unexpected Vela indicator menu: ${name}: ${before.slice(0, 120)}`)
     source = source.replace(before, after)

@@ -8,6 +8,7 @@ import { readPineMetadata } from './pineEngine'
 import { rememberedPineLibraries, rememberPineLibraries, type PineLibrarySources } from './pineLibraryCatalog'
 import { indicatorVisibilityRule, INDICATOR_VISIBILITY_KEY, workspaceIndicatorsHidden } from './indicatorVisibility'
 import { cw } from './locale'
+import { rememberChartIndicatorPreferences } from './indicatorPreferences'
 
 export const INDICATOR_TEMPLATES_KEY = 'opentrading.chart.indicator-templates'
 export type TemplateStudy = {
@@ -98,6 +99,7 @@ export async function applyIndicatorTemplate(cell: ChartCell, template: Indicato
   const old = chart.indicators().filter(handle => handle.nativeType !== COMPARISON_TYPE)
   const created: IndicatorHandle[] = [], planned: { handle: IndicatorHandle; study: TemplateStudy }[] = []
   const controller = new AbortController(), stop = () => controller.abort(), signal = controller.signal
+  let committed = false
   options.signal?.addEventListener('abort', stop, { once: true })
   const offMarket = chart.on('load:start', stop)
   try {
@@ -157,6 +159,7 @@ export async function applyIndicatorTemplate(cell: ChartCell, template: Indicato
       const restore = (studies: TemplateStudy[]) => { void applyIndicatorTemplate(cell, { ...template, studies }, { ...options, signal: undefined, record: false }).catch(options.failed) }
       cell.history.push({ undo: () => restore(previous), redo: () => restore(template.studies) })
     }
+    committed = true
   } catch (cause) {
     cell.history.silently(() => {
       for (const handle of created) handle.remove()
@@ -167,6 +170,8 @@ export async function applyIndicatorTemplate(cell: ChartCell, template: Indicato
     })
     throw cause
   } finally {
-    staged.delete(chart); offMarket(); options.signal?.removeEventListener('abort', stop); options.changed()
+    staged.delete(chart); offMarket(); options.signal?.removeEventListener('abort', stop)
+    if (committed) rememberChartIndicatorPreferences(chart)
+    options.changed()
   }
 }

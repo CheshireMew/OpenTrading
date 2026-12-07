@@ -118,6 +118,10 @@ const routeTemplates = {
   get_market_observations: "/binance/market/observations",
   get_realtime_analysis: "/realtime",
   get_research_workbench: "/research/workbench",
+  get_strategy_comparison: "/strategy-comparison",
+  get_strategy_comparison_curve: "/strategy-comparison/curve",
+  get_strategy_comparison_fills: "/strategy-comparison/fills",
+  get_strategy_comparison_history: "/strategy-comparison/history",
   get_tools_contract: "/tools/contract",
   get_trade_signal_stats: "/research/signals/stats",
   list_market_indexes: "/indexes",
@@ -141,6 +145,8 @@ const routeTemplates = {
   signal_lab_liquidity_indicator: "/signal-lab/liquidity/indicator",
   signal_lab_price_download: "/signal-lab/prices/download",
   signal_lab_price_history: "/signal-lab/prices/history",
+  start_strategy_comparison: "/strategy-comparison/start",
+  stop_strategy_comparison: "/strategy-comparison/stop",
   update_binance_account_config: "/binance-account",
   update_llm_config: "/llm-config",
   update_market_screener: "/research/screeners/{screener_id}",
@@ -283,6 +289,10 @@ const endpointQueryContracts = {
   get_market_observations: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_realtime_analysis: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_research_workbench: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_strategy_comparison: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_strategy_comparison_curve: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_strategy_comparison_fills: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_strategy_comparison_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_tools_contract: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_trade_signal_stats: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   list_market_indexes: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -306,6 +316,8 @@ const endpointQueryContracts = {
   signal_lab_liquidity_indicator: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   signal_lab_price_download: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   signal_lab_price_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  start_strategy_comparison: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  stop_strategy_comparison: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_binance_account_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_llm_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_market_screener: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -416,6 +428,10 @@ export type ApiRouteResponseMap = {
   get_market_observations: Record<string, Record<string, number>>
   get_realtime_analysis: MarketTypes.RealtimeResponse
   get_research_workbench: ResearchTypes.ResearchWorkbenchResponse
+  get_strategy_comparison: ToolsTypes.ComparisonStatus
+  get_strategy_comparison_curve: ToolsTypes.ComparisonCurve
+  get_strategy_comparison_fills: ToolsTypes.ComparisonFills
+  get_strategy_comparison_history: ToolsTypes.ComparisonHistory
   get_tools_contract: ToolsTypes.ToolsPageContractResponse
   get_trade_signal_stats: ResearchTypes.TradeSignalStatsResponse
   list_market_indexes: Array<MarketTypes.MarketIndexResponse>
@@ -439,6 +455,8 @@ export type ApiRouteResponseMap = {
   signal_lab_liquidity_indicator: MarketTypes.SignalLabIndicator
   signal_lab_price_download: unknown
   signal_lab_price_history: MarketTypes.SignalLabPriceResponse
+  start_strategy_comparison: ToolsTypes.ComparisonStatus
+  stop_strategy_comparison: ToolsTypes.ComparisonStatus
   update_binance_account_config: ConfigTypes.BinanceAccountConfigResponse
   update_llm_config: ConfigTypes.LlmProviderConfigResponse
   update_market_screener: ResearchTypes.SavedMarketScreenerResponse
@@ -549,6 +567,10 @@ export type ApiRouteBodyMap = {
   get_market_observations: never
   get_realtime_analysis: never
   get_research_workbench: never
+  get_strategy_comparison: never
+  get_strategy_comparison_curve: never
+  get_strategy_comparison_fills: never
+  get_strategy_comparison_history: never
   get_tools_contract: never
   get_trade_signal_stats: never
   list_market_indexes: never
@@ -572,6 +594,8 @@ export type ApiRouteBodyMap = {
   signal_lab_liquidity_indicator: never
   signal_lab_price_download: never
   signal_lab_price_history: never
+  start_strategy_comparison: ToolsTypes.ComparisonStartCommand
+  stop_strategy_comparison: ToolsTypes.ComparisonStopCommand
   update_binance_account_config: ConfigTypes.BinanceAccountUpdateRequest
   update_llm_config: ConfigTypes.LlmProviderConfigUpdateRequest
   update_market_screener: ResearchTypes.SavedMarketScreenerUpdateCommand
@@ -682,6 +706,10 @@ export type ApiRoutePathMap = {
   get_market_observations: never
   get_realtime_analysis: never
   get_research_workbench: never
+  get_strategy_comparison: never
+  get_strategy_comparison_curve: never
+  get_strategy_comparison_fills: never
+  get_strategy_comparison_history: never
   get_tools_contract: never
   get_trade_signal_stats: never
   list_market_indexes: never
@@ -705,6 +733,8 @@ export type ApiRoutePathMap = {
   signal_lab_liquidity_indicator: never
   signal_lab_price_download: never
   signal_lab_price_history: never
+  start_strategy_comparison: never
+  stop_strategy_comparison: never
   update_binance_account_config: never
   update_llm_config: never
   update_market_screener: { screener_id: string | number }
@@ -815,6 +845,10 @@ export type ApiRouteQueryMap = {
   get_market_observations: MarketTypes.GetMarketObservationsQueryParams
   get_realtime_analysis: MarketTypes.GetRealtimeAnalysisQueryParams
   get_research_workbench: ResearchTypes.GetResearchWorkbenchQueryParams
+  get_strategy_comparison: never
+  get_strategy_comparison_curve: ToolsTypes.GetStrategyComparisonCurveQueryParams
+  get_strategy_comparison_fills: ToolsTypes.GetStrategyComparisonFillsQueryParams
+  get_strategy_comparison_history: ToolsTypes.GetStrategyComparisonHistoryQueryParams
   get_tools_contract: never
   get_trade_signal_stats: never
   list_market_indexes: never
@@ -838,6 +872,8 @@ export type ApiRouteQueryMap = {
   signal_lab_liquidity_indicator: MarketTypes.SignalLabLiquidityIndicatorQueryParams
   signal_lab_price_download: MarketTypes.SignalLabPriceDownloadQueryParams
   signal_lab_price_history: MarketTypes.SignalLabPriceHistoryQueryParams
+  start_strategy_comparison: never
+  stop_strategy_comparison: never
   update_binance_account_config: never
   update_llm_config: never
   update_market_screener: never

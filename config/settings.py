@@ -193,6 +193,7 @@ class AppSettings(BaseSettings):
     PINE_RUN_QUEUE_LIMIT: int = Field(default=8, ge=0, le=100)
     PINE_RUN_TIMEOUT_SECONDS: float = Field(default=300, gt=0, le=3600)
     PINE_RUN_QUEUE_TIMEOUT_SECONDS: float = Field(default=600, gt=0, le=7200)
+    STRATEGY_COMPARISON_AUTOSTART: bool = False
     WEB_PUSH_SUBJECT: str = ''
     WEB_PUSH_MAX_SYMBOLS: int = Field(default=128, ge=1, le=1000)
     PERSONAL_SYNC_MAX_VAULT_BYTES:int=Field(default=256*1024*1024,ge=1024*1024)

@@ -477,9 +477,10 @@ export function createWorkspaceChart(deps: {
       engines: { pine: () => { const engine = new OpenTradingPineEngine(() => symbols.value, replay.actualTime); engines.add(engine); return engine } },
     })
     // Vela registers its built-ins when the first chart is constructed.
+    // A multi-line average owns one history window and one shared time anchor.
+    registerMovingAverageDefinitions()
     registerNativeIndicatorHistory()
     registerWorkspaceIndicatorDefinitions()
-    registerMovingAverageDefinitions()
     registerVolumeProfileDefinition()
     registerWorkspaceDrawingDefaults()
     workspace.value = chart

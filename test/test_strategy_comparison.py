@@ -178,7 +178,15 @@ class FakeMarket:
 
     async def bars(self, symbol, timeframe, *, limit, start=None, end=None):
         self.calls += 1
-        assert symbol == SYMBOL and timeframe == '4h'
+        assert symbol == SYMBOL and timeframe in {'4h', '5m', '1m'}
+        if timeframe != '4h':
+            step = 300_000 if timeframe == '5m' else 60_000
+            until = min(self.now, end) if end is not None else self.now
+            first = start if start is not None else until // step * step - (limit - 1) * step
+            rows = [dict(time=at, closeTime=at + step, open=100, high=100, low=100, close=100,
+                         volume=100, closed=at + step <= self.now)
+                    for at in range(first, until + 1, step)][:limit] if self.rows else []
+            return ChartBars(symbol=self.info, timeframe=timeframe, bars=rows, source='test', observed_at=self.now)
         rows = self.rows[-limit:] if start is None else [b for b in self.rows if b['time'] >= start][:limit]
         return ChartBars(symbol=self.info, timeframe='4h', bars=rows, source='test', observed_at=self.now)
 

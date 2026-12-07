@@ -5,7 +5,8 @@ import asyncio
 import math
 import time
 
-from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, SYMBOL, STEP, RECIPE_VERSION, SLEEVES, NAMES
+from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, SYMBOL, STEP, RECIPE_VERSION, SLEEVES, BASE_SLEEVES, NAMES
+from app.domain.comparison_ema20 import Ema20Forward, KEY as EMA_KEY, STEP as EMA_STEP, MINUTE
 from app.infra.executor import run_database
 from app.infra.persistence.strategy_comparison_repository import ComparisonConflict
 from app.services.periodic_task import PeriodicTask
@@ -34,7 +35,8 @@ class StrategyComparisonRuntime:
                 stopped_at=None, price=None, last_error=self.initial_error, can_start=controls, can_stop=False,
                 accounts=[dict(id=key, name=NAMES[key], equity=INITIAL, return_pct=0.0,
                     max_drawdown_pct=0.0, fees=0.0, realized_pnl=0.0, closed_trades=0, quantity=0.0,
-                    position="flat", entry_price=None, stop=None, pending=None) for key in SLEEVES])
+                    position="flat", entry_price=None, stop=None, pending=None,
+                    timeframe="5m" if key == EMA_KEY else "4h") for key in SLEEVES])
         engine = ForwardComparison(row["state"])
         return dict(status=row["status"], symbol=SYMBOL, timeframe="4h", initial_equity=INITIAL,
             commission_pct=FEE * 100, recipe_version=RECIPE_VERSION, started_at=row["started_at"],
@@ -61,6 +63,7 @@ class StrategyComparisonRuntime:
         if len(warmup) < 541:
             raise ValueError("四小时历史行情不足541根，未启动跟踪")
         engine = ForwardComparison.create(started_at=now, price=latest.close, warmup=warmup)
+        await self._prepare_ema(engine, now)
         await run_database(lambda: self.repository.create(engine))
         self.initial_error = None
 
@@ -78,7 +81,8 @@ class StrategyComparisonRuntime:
             if row["status"] != "running":
                 return
             try:
-                await self._advance_locked(row)
+                engine, version = await self._advance_locked(row)
+                await self._advance_ema_locked(engine, version)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -105,7 +109,7 @@ class StrategyComparisonRuntime:
                     continue
                 at = bar.closeTime if bar.closed else data.observed_at
                 engine.process(bar.model_dump(), observed_at=at)
-                points.append(self.repository.sample(engine))
+                points.append(self.repository.sample(engine, sleeves=BASE_SLEEVES))
             if not points:
                 raise ValueError("尚未收到可用的四小时行情")
             await run_database(lambda: self.repository.commit(version, engine, points))
@@ -118,12 +122,58 @@ class StrategyComparisonRuntime:
         # The next periodic tick continues from the last committed candle.
         return engine, version
 
+    async def _prepare_ema(self, engine, now):
+        # Activation/backfill happens on the deployed runtime, using the existing
+        # run's original start rather than a locally frozen cutoff or a new run.
+        anchor = engine.state["started_at"]
+        data = await self.market.bars(SYMBOL, "5m", limit=1500, end=anchor)
+        if not data.bars:
+            raise ValueError("EMA20五分钟行情暂不可用，等待恢复")
+        warmup = [bar.model_dump() for bar in data.bars if bar.closed and bar.closeTime <= anchor]
+        if len(warmup) < 20:
+            raise ValueError("EMA20五分钟预热行情不足20根")
+        if anchor - warmup[-1]["closeTime"] >= EMA_STEP:
+            raise ValueError("EMA20原跟踪起点附近的五分钟行情尚未补齐")
+        return Ema20Forward.attach(engine, started_at=anchor, price=warmup[-1]["close"], warmup=warmup)
+
+    async def _advance_ema_locked(self, engine, version):
+        now = self.clock()
+        attached = EMA_KEY not in engine.state
+        ema = await self._prepare_ema(engine, now) if attached else Ema20Forward(engine)
+        initial = [self.repository.sample(engine, sleeves=(EMA_KEY,), at=engine.state["started_at"])] if attached else []
+        for _ in range(8):
+            last = ema.state["minute"]
+            start = last["time"] + (MINUTE if last["closed"] else 0) if last else ema.state["last5"] + EMA_STEP
+            data = await self.market.bars(SYMBOL, "1m", limit=1000, start=start, end=now)
+            if not data.bars or data.observed_at is None or not -5000 <= now - data.observed_at <= 120_000:
+                raise ValueError("EMA20一分钟成交行情暂不可用，等待恢复")
+            points = initial
+            initial = []
+            for bar in data.bars:
+                if bar.time < start or bar.time > now or bar.closed and bar.closeTime > now:
+                    continue
+                at = bar.closeTime if bar.closed else data.observed_at
+                ema.process(bar.model_dump(), observed_at=at)
+                if ema.state["observed_at"] >= ema.state["started_at"] and at >= ema.state["started_at"]:
+                    points.append(self.repository.sample(engine, sleeves=(EMA_KEY,), at=ema.state["observed_at"]))
+            if not points:
+                raise ValueError("EMA20尚未收到可用的一分钟成交行情")
+            await run_database(lambda: self.repository.commit(version, engine, points))
+            engine.fills.clear()
+            version += 1
+            if len(data.bars) < 1000 or not data.bars[-1].closed:
+                if now - ema.state["observed_at"] > 120_000:
+                    raise ValueError("EMA20最新一分钟行情已过期，等待恢复")
+                return engine, version
+        raise ValueError("EMA20正在追赶中断期间的一分钟行情，下次继续")
+
     async def stop_tracking(self):
         async with self.lock:
             row = await run_database(self.repository.read)
             if row is None or row["status"] != "running":
                 raise ComparisonConflict("当前没有正在运行的跟踪")
             engine, version = await self._advance_locked(row)
+            engine, version = await self._advance_ema_locked(engine, version)
             now = self.clock()
             if now - engine.state["observed_at"] > 120_000:
                 raise ValueError("最新行情尚未恢复，暂不能按过期价格结束跟踪")

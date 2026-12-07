@@ -21,8 +21,9 @@
       "donchian": "Donchian trend following",
       "momentum": "Combined time-series momentum",
       "buy_hold": "Buy and hold",
-      "aroon_v2": "Aroon v2",
-      "supertrend": "Legacy Supertrend"
+      "aroon_v2": "Aroon Trend",
+      "supertrend": "Supertrend",
+      "ema20_5m": "EMA20 Cross and Retest"
     },
     "positions": {
       "long": "Long",
@@ -34,9 +35,9 @@
       "exit": "Exit at next candle open"
     },
     "returns": "Cumulative return",
-    "chartLabel": "Return comparison: Donchian, momentum, Aroon v2, legacy Supertrend, and buy and hold",
-    "chartEmpty": "All five return curves begin at the same time when tracking starts",
-    "waiting": "Five independent accounts. No trading before activation.",
+    "chartLabel": "Cumulative returns for the strategies and buy and hold",
+    "chartEmpty": "Return curves begin when each account starts tracking",
+    "waiting": "Independent accounts. No trading before activation.",
     "since": "Started {time}",
     "updated": "Market updated {time}",
     "range": "Chart range",
@@ -68,7 +69,7 @@
     "rules": "Trading rules and accounting",
     "rulesDonchian": "Donchian: 120-bar breakout plus 0.25 ATR buffer, EMA200 filter, 60-bar channel exit. Initial stop: 3 ATR. Trailing stop: 4 ATR in efficient trends, otherwise 3 ATR; never loosened. Skip entries with an initial stop distance above 10% of the signal close.",
     "rulesMomentum": "Combined momentum: 10/30/90-day votes, at least two in agreement, matching 30-day direction, and two consecutive confirmations. Initial stop: the smaller of 3 ATR and 6% of the signal close; trailing stop: 4 ATR. Both strategies trade long and short at 100% equity per entry, without volatility-target sizing.",
-    "execution": "Strategies use confirmed 4-hour signals after activation and fill at the next candle open. Buy and hold purchases at activation. Each of the five accounts starts with 100,000 USDT. Every execution incurs a 0.045% fee; funding, slippage and other costs are zero. Ending a run closes all positions and charges exit fees.",
+    "execution": "All five strategies trade long and short at 100% equity. The 4-hour strategies confirm at the close and fill at the next open; EMA20 uses 5-minute signals and 1-minute execution. Buy and hold purchases at activation. Each account starts with 100,000 USDT. Every execution costs 0.045%; funding, slippage and other costs are zero. After deployment, EMA20 replays minute prices from this run’s original start through the latest market data. Existing accounts keep their records.",
     "recovery": "Equity includes unrealized P&L. Drawdown uses recorded equity updates. Tracking continues on the server when the page is closed. Complete candles recover interrupted periods; stop timestamps record the first observation of a crossing.",
     "stale": "Market updates are interrupted. Showing the last valid record while reconnecting.",
     "loadError": "Tracking results are unavailable. Please retry.",
@@ -86,9 +87,16 @@
     "annualized": "Annualized return",
     "endingPosition": "Ending position",
     "historicalTrades": "Recent backtest executions",
-    "rulesAroon": "Aroon v2: 96-bar oscillator above 70 or below −70 for two confirmed bars, with volume at least its 20-bar average. One entry per continuous signal. Initial stop: 1.75 ATR(14), capped at 6% of the signal close; trail: 3 ATR; exit across zero.",
-    "rulesSupertrend": "Legacy Supertrend: ATR(9) bands at 2.5 times ATR and one confirmed bar. One entry per signal regime; exit before reversing. Initial stop: 2 ATR(14), capped at 6% of the signal close. The trend band and 3 ATR trail tighten protection. No 26-bar timeout.",
-    "historyMethod": "The backtest processes candles chronologically from the start. Buy and hold purchases at the first open. Final positions remain open, with unrealized P&L included. All four strategies size 100% equity at the actual open; small differences from the standalone Pine tables, which size at the signal close, are expected. This history participated in strategy selection and is not an independent holdout."
+    "rulesAroon": "Aroon Trend: 96-bar oscillator above 70 or below −70 for two confirmed bars, with volume at least its 20-bar average. One entry per continuous signal. Initial stop: 1.75 ATR(14), capped at 6% of the signal close; trail: 3 ATR; exit across zero.",
+    "rulesSupertrend": "Supertrend: ATR(9) bands at 2.5 times ATR and one confirmed bar. One entry per signal regime; exit before reversing. Initial stop: 2 ATR(14), capped at 6% of the signal close. The trend band and 3 ATR trail tighten protection. No 26-bar timeout.",
+    "historyMethod": "The backtest processes candles chronologically from the start. Buy and hold purchases at the first open. Final positions remain open, with unrealized P&L included. All four strategies size 100% equity at the actual open; small differences from the standalone Pine tables, which size at the signal close, are expected. This history participated in strategy selection and is not an independent holdout.",
+    "periods": {
+      "4h": "4H",
+      "5m": "5m"
+    },
+    "rulesEma20": "EMA20: confirmed 5-minute cross/retest signals, followed by a breakout 0.01 above the signal high or below its low. Execution uses 1-minute prices. Initial protection uses the signal and known entry-bar extremes plus 0.1 ATR(14). Trail one bar, or three when 6-bar directional advance reaches 1 ATR and efficiency reaches 0.6. Freeze the buffer on entry. Close on an opposite confirmed signal. Entries use 100% equity.",
+    "historyEmaUnavailable": "EMA20 fills the live comparison curve from this run’s original start; it is not included in this multi-year backtest.",
+    "emaPending": "Awaiting a price breakout"
   },
   "observation": {
     "bitcoinHistory": "Bitcoin uses exchange candles from 2017-08-17, excluding the early synthetic series used by older simulations. Drawdowns from Bitcoin’s earliest markets are not included.",

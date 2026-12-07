@@ -725,6 +725,27 @@ for (const name of ['chunk-BKHSQ4YM.js', 'ui.cjs', 'index.cjs', 'widget.cjs', 'w
     else updates.push({ file, source, name })
   }
 }
+// Bounded native computations use the same model anchor as Pine. Carry it
+// through the native-model bridge so indexes address the matching chart bars.
+for (const name of files) {
+  const file = new URL('dist/' + name, root), queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  const before = '      ...out.paneAxis != null ? { paneAxis: out.paneAxis } : {},\n      series: out.series ?? [],'
+  const after = '      ...out.paneAxis != null ? { paneAxis: out.paneAxis } : {},\n      ...out.anchorTime != null ? { anchorTime: out.anchorTime } : {},\n      series: out.series ?? [],'
+  if (original.includes(after)) continue
+  if (!original.includes(before)) throw new Error(`Unexpected Vela native history anchor: ${name}`)
+  const source = original.replace(before, after)
+  if (queued) queued.source = source
+  else updates.push({ file, source, name })
+}
+const nativeOutputFile = new URL('dist/contributions-C7Wsm_S9.d.ts', root)
+const nativeOutputTypes = fs.readFileSync(nativeOutputFile, 'utf8')
+const nativeOutputBefore = 'interface NativeIndicatorOutput {'
+const nativeOutputAfter = 'interface NativeIndicatorOutput {\n    /** First computed bar; aligns a bounded native window to the chart timeline. */\n    anchorTime?: number;'
+if (!nativeOutputTypes.includes(nativeOutputAfter)) {
+  if (!nativeOutputTypes.includes(nativeOutputBefore)) throw new Error('Unexpected Vela native output declaration')
+  updates.push({ file: nativeOutputFile, source: nativeOutputTypes.replace(nativeOutputBefore, nativeOutputAfter), name: 'NativeIndicatorOutput types' })
+}
 for (const { file, source, name } of updates) {
   // Later validated extensions can restore bytes normalized by an earlier
   // pass. Preserve the file timestamp when the final result is unchanged.

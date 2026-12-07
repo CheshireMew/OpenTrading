@@ -411,11 +411,12 @@ class StrategyComparisonPoint(Base):
     run_id = Column(String(40), ForeignKey("strategy_comparison_runs.id"), primary_key=True)
     bucket = Column(BigInteger, primary_key=True)
     time = Column(BigInteger, nullable=False)
-    donchian = Column(Float, nullable=False)
-    momentum = Column(Float, nullable=False)
-    buy_hold = Column(Float, nullable=False)
+    donchian = Column(Float, nullable=True)
+    momentum = Column(Float, nullable=True)
+    buy_hold = Column(Float, nullable=True)
     aroon_v2 = Column(Float, nullable=True)
     supertrend = Column(Float, nullable=True)
+    ema20_5m = Column(Float, nullable=True)
 
 
 class StrategyComparisonFill(Base):

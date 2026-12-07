@@ -24,10 +24,12 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
   let request: AbortController | undefined
   const layers = new Map<string, { renderer: WorkspaceRenderer; source: PatternRangeSource; remove: () => void }>()
   const busy = computed(() => submitting.value || ['queued', 'running'].includes(job.value?.status ?? ''))
-  const symbol = computed(() => { revision.value; return deps.symbols.value.find(info => info.id === fromVela(deps.workspace.value?.active.symbol ?? '')) })
+  // Layout restoration briefly has no cells; the SDK's active getter throws.
+  const currentCell = () => deps.workspace.value?.cell(deps.activeCell.value)
+  const symbol = computed(() => { revision.value; return deps.symbols.value.find(info => info.id === fromVela(currentCell()?.symbol ?? '')) })
   const available = computed(() => { const info=symbol.value; return !isTickTimeframe(timeframe.value)&&!!info && ['spot','usdm'].includes(info.market) && info.symbol.toUpperCase().replace(/[-/]/g,'')==='BTC'+info.currency.toUpperCase() })
-  const timeframe = computed(() => { revision.value; return timeframes[deps.workspace.value?.active.timeframe ?? ''] ?? deps.workspace.value?.active.timeframe ?? '1h' })
-  const timeZone = computed(() => { revision.value; const config = deps.workspace.value?.active.chart.renderer.getConfig() as ChartConfig | undefined; return config?.timeScale.timezone ?? symbol.value?.timezone ?? 'Asia/Shanghai' })
+  const timeframe = computed(() => { revision.value; return timeframes[currentCell()?.timeframe ?? ''] ?? currentCell()?.timeframe ?? '1h' })
+  const timeZone = computed(() => { revision.value; const config = currentCell()?.chart.renderer.getConfig() as ChartConfig | undefined; return config?.timeScale.timezone ?? symbol.value?.timezone ?? 'Asia/Shanghai' })
   const result = computed(() => job.value?.result)
   const match = computed(() => result.value?.matches[selected.value])
   const stale = computed(() => result.value && (result.value.symbol.id !== symbol.value?.id || result.value.timeframe !== timeframe.value))
@@ -38,7 +40,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
   function cutoff() { return deps.replay.active.value ? deps.replay.now.value : Date.now() }
   const preview = computed(() => {
     revision.value; open.value
-    const source = layers.get(deps.workspace.value?.active.id ?? '')?.source
+    const source = layers.get(currentCell()?.id ?? '')?.source
     const tf = timeframe.value, ceiling = cutoff(), bounds = range.value
     if(isTickTimeframe(tf))return []
     const rows = (source?.bars ?? []).filter(bar => periodEnd(bar.time, tf) <= ceiling &&
@@ -48,7 +50,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
   const query = computed(() => busy.value && snapshot.value ? snapshot.value : result.value?.query ?? snapshot.value ?? preview.value)
   const current = computed(() => {
     revision.value; open.value
-    const id = deps.workspace.value?.active.id ?? '', tf = timeframe.value, ceiling = cutoff()
+    const id = currentCell()?.id ?? '', tf = timeframe.value, ceiling = cutoff()
     if(isTickTimeframe(tf))return []
     const source = layers.get(id)?.source
     const rows = (source?.bars ?? []).filter(bar => bar.time < ceiling).slice(-CURRENT_BARS)
@@ -62,7 +64,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
     return rows.slice(-CURRENT_BARS)
   })
   function paint() {
-    const cell = deps.workspace.value?.active
+    const cell = currentCell()
     const selected = query.value
     const selection = range.value ?? (selected.length ? { start: selected[0]!.time, end: selected[selected.length - 1]!.closeTime } : undefined)
     for (const [id, layer] of layers) {
@@ -85,7 +87,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
         paint()
       }
       const down = (event: PointerEvent) => {
-        if (!open.value || !picking.value || deps.workspace.value?.active.id !== cell.id || event.button !== 0 || !event.isPrimary) return
+        if (!open.value || !picking.value || currentCell()?.id !== cell.id || event.button !== 0 || !event.isPrimary) return
         const time = source.pointAt?.(event.clientX, event.clientY)
         if (time === undefined || periodEnd(time, timeframe.value) > cutoff()) return
         event.preventDefault(); event.stopImmediatePropagation()
@@ -110,7 +112,7 @@ export function createWorkspacePatterns(deps: { workspace: Ref<VelaWorkspace | u
         cell.chart.on('load:end', () => { revision.value++ }),
         cell.chart.on('history:complete', () => { revision.value++ }),
         cell.chart.on('bar', bar => {
-          if (deps.workspace.value?.active.id !== cell.id) return
+          if (currentCell()?.id !== cell.id) return
           const tf = timeframes[cell.timeframe] ?? cell.timeframe
           if(isTickTimeframe(tf))return
           tick.value = { cell: cell.id, timeframe: tf, bar: { ...bar, closeTime: periodEnd(bar.time, tf), closed: periodEnd(bar.time, tf) <= cutoff() } }

@@ -29,5 +29,8 @@ export function symbolIconUrl(symbol?: ChartSymbol, fallback = ''): string | und
 export function catalogSymbolIcon(catalog: readonly ChartSymbol[], ticker: string): string | undefined {
   const id = ticker.replace(/^(?:opentrading|heimdall|replay\d*):/, '')
   const symbol = catalog.find(symbol => symbol.id === id) ?? catalog.find(symbol => symbol.symbol === id)
+  // The SDK also asks about market groups such as US/HK. An unresolved group
+  // is not a cryptocurrency asset and has no coin-icon request to make.
+  if (!symbol && !/^[^:]+:(?:spot|usdm):[^:]+$/.test(id)) return undefined
   return symbolIconUrl(symbol, id)
 }

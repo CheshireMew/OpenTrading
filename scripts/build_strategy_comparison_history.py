@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, SYMBOL, STEP, RECIPE_VERSION, SLEEVES
+from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, SYMBOL, STEP, RECIPE_VERSION, BASE_SLEEVES as SLEEVES
 from app.infra.persistence.market.kline_archive import FIELDS, content_hash
 from app.services.strategy_comparison_history import HISTORY_PATH
 
@@ -32,8 +32,8 @@ def build_history(frame: pd.DataFrame):
             high=row.high, low=row.low, close=row.close, volume=row.volume, closed=True),
             observed_at=int(row.timestamp + STEP))
         points.append(dict(time=engine.state["observed_at"], **{
-            account["id"]: round(account["return_pct"], 8) for account in engine.snapshot()}))
-    accounts = engine.snapshot()
+            account["id"]: round(account["return_pct"], 8) for account in engine.snapshot(sleeves=SLEEVES)}))
+    accounts = engine.snapshot(sleeves=SLEEVES)
     years = (end - start) / (365.25 * 86400000)
     for account in accounts:
         account["annualized_return_pct"] = ((account["equity"] / INITIAL) ** (1 / years) - 1) * 100 if account["equity"] > 0 else -100.0

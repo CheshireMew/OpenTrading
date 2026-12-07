@@ -10,10 +10,11 @@ TICK = .01
 FEE = .00045
 INITIAL = 100_000.0
 SYMBOL = "binance:spot:BTCUSDT"
-SLEEVES = ("donchian", "momentum", "aroon_v2", "supertrend", "buy_hold")
-STRATEGIES = SLEEVES[:-1]
+BASE_SLEEVES = ("donchian", "momentum", "aroon_v2", "supertrend", "buy_hold")
+SLEEVES = (*BASE_SLEEVES[:-1], "ema20_5m", "buy_hold")
+STRATEGIES = BASE_SLEEVES[:-1]
 NAMES = {"donchian": "唐奇安趋势跟随", "momentum": "时间序列动量组合",
-         "aroon_v2": "Aroon v2", "supertrend": "Supertrend 旧版", "buy_hold": "买入持有"}
+         "aroon_v2": "Aroon 趋势策略", "supertrend": "超级趋势策略", "ema20_5m": "EMA20 穿越回踩策略", "buy_hold": "买入持有"}
 RECIPE_VERSION = "btc-4h-full-equity-v2"
 
 
@@ -56,7 +57,7 @@ class ForwardComparison:
             raise ValueError("本次对比固定为每组100,000 USDT，且需要有效的启动价格")
         state = dict(recipe_version=RECIPE_VERSION, started_at=started_at, stopped_at=None,
                      initial=initial, price=price, observed_at=started_at, through=None, current_open=None,
-                     next_fill=0, accounts={key: empty_account(initial) for key in SLEEVES},
+                     next_fill=0, accounts={key: empty_account(initial) for key in BASE_SLEEVES},
                      indicator=dict(bars=[], ema=None, atr=None, tr_sum=0.0, count=0,
                                     previous_close=None, streak=0, long_run=0, short_run=0,
                                     trends=initial_trends()))
@@ -138,7 +139,8 @@ class ForwardComparison:
         if not math.isfinite(price) or price <= 0:
             raise ValueError("BTC行情价格无效")
         self.state["price"], self.state["observed_at"] = price, at
-        for a in self.state["accounts"].values():
+        for key in BASE_SLEEVES:
+            a = self.state["accounts"][key]
             value = equity(a, price)
             a["peak"] = max(a["peak"], value)
             a["max_drawdown_pct"] = max(a["max_drawdown_pct"], (1 - value / a["peak"]) * 100)
@@ -255,19 +257,26 @@ class ForwardComparison:
                 a["pending"] = dict(kind="entry", side=side, distance=recipe["distance"], effective_from=b["closeTime"])
                 i["trends"]["regimes"][key]["long_consumed" if side > 0 else "short_consumed"] = True
 
-    def snapshot(self) -> list[dict]:
-        price = self.state["price"]
+    def snapshot(self, *, sleeves=SLEEVES) -> list[dict]:
         return [dict(id=key, name=NAMES[key], equity=equity(a, price),
                      return_pct=(equity(a, price) / self.state["initial"] - 1) * 100,
                      max_drawdown_pct=a["max_drawdown_pct"], fees=a["fees"],
                      realized_pnl=a["realized_pnl"], closed_trades=a["closed_trades"],
                      quantity=a["quantity"], position="long" if a["quantity"] > 0 else "short" if a["quantity"] < 0 else "flat",
-                     entry_price=a["entry_price"], stop=self.order_stop(a), pending=a["pending"]["kind"] if a["pending"] else None)
-                for key in SLEEVES for a in [self.state["accounts"][key]]]
+                     entry_price=a["entry_price"], stop=a["stop"] if key == "ema20_5m" else self.order_stop(a),
+                     pending=("entry" if extension.get("trigger") else None) if key == "ema20_5m" else a["pending"]["kind"] if a["pending"] else None,
+                     timeframe="5m" if key == "ema20_5m" else "4h")
+                for key in sleeves for extension in [self.state.get("ema20_5m", {})]
+                for a in [self.state["accounts"].get(key, empty_account(self.state["initial"]))]
+                for price in [extension.get("price", self.state["price"]) if key == "ema20_5m" else self.state["price"]]]
 
     def stop(self, *, at: int):
-        for key in SLEEVES:
-            self._close(key, self.state["price"], at, "tracking_stopped")
+        for key in self.state["accounts"]:
+            price = self.state.get("ema20_5m", {}).get("price", self.state["price"]) if key == "ema20_5m" else self.state["price"]
+            self._close(key, price, at, "tracking_stopped")
             self.state["accounts"][key]["pending"] = None
         self.state["stopped_at"] = at
         self.mark(self.state["price"], at)
+        if "ema20_5m" in self.state:
+            from app.domain.comparison_ema20 import Ema20Forward
+            Ema20Forward(self)._mark(self.state["ema20_5m"]["price"], at)

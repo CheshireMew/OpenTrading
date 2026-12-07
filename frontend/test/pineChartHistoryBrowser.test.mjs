@@ -80,17 +80,20 @@ test('a forming minute from the real stream updates a Pine intrabar array withou
   assert.deepEqual(result.failures,[])
 })
 
-test('built-in moving averages use the same bounded history on the real chart and follow panning',options,async t=>{
+test('MA, EMA and RSI paint bounded windows on the real chart and follow panning',options,async t=>{
   const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:30_000})
   t.after(async()=>{await page.evaluate('app?.unmount()').catch(()=>{});await page.close();await browser.close()})
   assert.deepEqual(await mountWorkspace(page),[])
   const result=await page.evaluate(`
     const chart=workspace.active.chart;await chart.setMarket({bars:5000});await chart.historyComplete();await settle();
     const candles=renderer().drawingBars.slice(),handle=chart.addNativeIndicator('sma');handle.setInput('length',20);
+    const ema=chart.addNativeIndicator('ema'),rsi=chart.addNativeIndicator('rsi');
+    ema.setInputs({length:20,additionalLines:JSON.stringify([{id:'slow',length:200,color:'#f5a623'}])});
+    const painted=()=>[handle,ema,rsi].map(handle=>renderer().readFeature('opentrading.indicatorPicking').geometry(handle.id).map(shape=>shape.points.filter(Boolean).length));
     const series=()=>chart.renderer.get('opentrading.exportSeries')??[];
     const points=()=>series().find(series=>series.title.endsWith('/ MA 20'))?.points??[];
     try{await waitFor(()=>points().some(point=>Number.isFinite(point.value)))}catch(error){throw Error(error.message+' '+JSON.stringify({series:chart.renderer.get('opentrading.exportSeries')?.map(series=>({title:series.title,count:series.points.length,tail:series.points.at(-1)})),errors,indicators:chart.indicators().map(item=>({id:item.id,type:item.nativeType}))}))}
-    const initial=points().length;
+    await settle();const initial=points().length,initialPainted=painted();
     const pine=chart.addIndicator(['//@version=6','indicator("Window count")','var int count=0','count+=1','plot(count,"Processed")'].join(String.fromCharCode(10)),{language:'pine'});
     await new Promise((resolve,reject)=>{pine.on('ready',resolve);pine.on('error',({error})=>reject(error))});
     const pinePoints=()=>series().find(series=>series.title.endsWith('/ Processed'))?.points??[];
@@ -98,13 +101,18 @@ test('built-in moving averages use the same bounded history on the real chart an
     chart.setVisibleRange({from:candles[1000].time,to:candles[1100].time});
     await waitFor(()=>points().some(point=>point.time===candles[1000].time&&Number.isFinite(point.value)));
     await waitFor(()=>pinePoints().some(point=>point.time===candles[1000].time));const historicalPine=pinePoints().length;
-    const historical=points().length,oldest=points()[0].time;
+    await settle();const historical=points().length,oldest=points()[0].time,historicalPainted=painted();
     chart.setVisibleRange({from:candles[4900].time,to:candles[4999].time});
-    await waitFor(()=>points().some(point=>point.time===candles[4999].time&&Number.isFinite(point.value)));
+    try{await waitFor(()=>points().some(point=>point.time===candles[4999].time&&Number.isFinite(point.value)))}catch(error){throw Error(error.message+' '+JSON.stringify({range:chart.getVisibleRange(),series:series().map(item=>({title:item.title,count:item.points.length,first:item.points[0],last:item.points.at(-1)})),errors}))}
     await waitFor(()=>pinePoints().some(point=>point.time===candles[4999].time));
-    return {total:candles.length,initial,historical,oldest,initialPine,historicalPine,beforeView:oldest<candles[1000].time,resumed:points().length,errors};
+    await settle();const emaHeads=series().filter(series=>series.title.endsWith('/ EMA 20')||series.title.endsWith('/ EMA 200')).map(series=>series.points[0].time);
+    return {total:candles.length,initial,historical,oldest,initialPine,historicalPine,beforeView:oldest<candles[1000].time,resumed:points().length,initialPainted,historicalPainted,resumedPainted:painted(),emaHeads,errors};
   `)
   assert.ok(result.total>=5000);assert.ok(result.initial<1200);assert.ok(result.historical<1200)
   assert.equal(result.beforeView,true);assert.ok(result.resumed<1200);assert.deepEqual(result.errors,[])
   assert.ok(result.initialPine<1200);assert.ok(result.historicalPine<1200)
+  for(const state of [result.initialPainted,result.historicalPainted,result.resumedPainted]){
+    assert.deepEqual(state.map(lines=>lines.length),[1,2,1]);assert.ok(state.every(lines=>lines.every(count=>count>2)),JSON.stringify(state))
+  }
+  assert.equal(result.emaHeads.length,2);assert.equal(result.emaHeads[0],result.emaHeads[1])
 })

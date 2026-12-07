@@ -21,7 +21,9 @@ export function withNativeIndicatorHistory(original){
     const fullRows=()=>{const rows=context?.bars()??[];return rows.length?[...prefix.filter(row=>row.time<rows[0].time),...rows]:prefix}
     const publish=entry=>{
       if(stopped||suspended||active!==entry)return
-      if(entry.output)context.emit(entry.output)
+      // The renderer patches series objects in place. Keep cached windows owned
+      // by this instance so visiting another window cannot replace their points.
+      if(entry.output)context.emit(structuredClone(entry.output))
       if(entry.payload!==undefined)context.pushData(entry.payload)
     }
     const make=plan=>{
@@ -29,7 +31,7 @@ export function withNativeIndicatorHistory(original){
       entries.add(entry);active=entry
       if(entry.live){if(live){live.instance.stop();entries.delete(live)}live=entry}
       entry.instance.start({...context,live:context.live&&entry.live,bars:()=>entry.rows,
-        emit:output=>{entry.output=output;publish(entry)},pushData:payload=>{entry.payload=payload;publish(entry)},
+        emit:output=>{entry.output={...output,anchorTime:entry.rows[0]?.time};publish(entry)},pushData:payload=>{entry.payload=payload;publish(entry)},
         setStatus:status=>{if(active===entry&&!suspended)context.setStatus(status)},
       },inputs)
       for(const old of entries)if(entries.size>3&&old!==active&&old!==live){old.instance.stop();entries.delete(old)}

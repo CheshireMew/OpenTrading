@@ -47,8 +47,10 @@ class StrategyComparisonRepository:
             raise ComparisonConflict("跟踪已经由另一个请求启动") from exc
 
     @staticmethod
-    def sample(engine: ForwardComparison):
-        return dict(time=engine.state["observed_at"], **{a["id"]: a["equity"] for a in engine.snapshot()})
+    def sample(engine: ForwardComparison, *, sleeves=None, at=None):
+        return dict(time=engine.state["observed_at"] if at is None else at,
+                    **{a["id"]: a["equity"] for a in engine.snapshot() if (sleeves is None or a["id"] in sleeves)
+                       and (a["id"] != "ema20_5m" or "ema20_5m" in engine.state)})
 
     @staticmethod
     def _samples(session, engine, points):
@@ -61,8 +63,10 @@ class StrategyComparisonRepository:
             if row is None:
                 row = StrategyComparisonPoint(run_id=RUN_ID, bucket=bucket)
                 session.add(row)
-            for key in ("time", *SLEEVES):
-                setattr(row, key, point[key])
+            row.time = max(row.time or point["time"], point["time"])
+            for key in SLEEVES:
+                if key in point:
+                    setattr(row, key, point[key])
 
     def commit(self, expected_version: int, engine: ForwardComparison, points: list[dict]):
         s = engine.state
@@ -99,7 +103,8 @@ class StrategyComparisonRepository:
             points = [dict(time=r.time, **{key: (getattr(r, key) / INITIAL - 1) * 100
                        if getattr(r, key) is not None else None for key in SLEEVES}) for r in rows]
             if since is None or since <= run.started_at:
-                points.insert(0, dict(time=run.started_at, **{key: 0.0 for key in SLEEVES}))
+                extension = run.state.get("ema20_5m", {})
+                points.insert(0, dict(time=run.started_at, **{key: None if key == "ema20_5m" and extension.get("started_at") != run.started_at else 0.0 for key in SLEEVES}))
             return points
 
     def fills(self, *, offset: int = 0, limit: int = 30):

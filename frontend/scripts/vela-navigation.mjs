@@ -3,6 +3,8 @@
 // library's behavior; handled requests never mutate the cell optimistically.
 export function patchWorkspaceNavigation(source, name) {
   for (const [before, after] of [
+    ['      if (setting && ![...this.cellsById.values()].some((c) => c.chart.renderer.supportsExternalCrosshair)) {',
+      '      if (setting && this.cellsById.size > 0 && ![...this.cellsById.values()].some((c) => c.chart.renderer.supportsExternalCrosshair)) {'],
     ['  setSymbol(symbol) {\n    if (!this.inner || symbol === this.symbol) return;',
       '  setSymbol(symbol) {\n    if (!this.inner || symbol === this.symbol) return;\n    if (!this.host.dispatchEvent(new CustomEvent("opentrading:market-request", { bubbles: true, cancelable: true, detail: { cellId: this.id, symbol } }))) return;'],
     ['  setTimeframe(timeframe) {\n    if (!this.inner || timeframe === this.timeframe) return;',

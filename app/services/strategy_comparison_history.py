@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 
-from app.domain.strategy_comparison import RECIPE_VERSION
+from app.domain.strategy_comparison import NAMES, RECIPE_VERSION
 
 HISTORY_PATH = Path(__file__).resolve().parents[2] / "strategies/history/btc_4h_comparison.json.gz"
 
@@ -18,6 +18,8 @@ def _read(path: str, mtime_ns: int):
         result = json.load(stream)
     if result["recipe_version"] != RECIPE_VERSION:
         raise ValueError("历史回测版本需要更新")
+    for account in result["accounts"]:
+        account["name"] = NAMES[account["id"]]
     return result
 
 

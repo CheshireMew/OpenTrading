@@ -16,20 +16,20 @@ import { useEcharts } from '@/composables/useEcharts'
 import { useTheme } from '@/composables/useTheme'
 import { useDateTime } from '@/composables/useDateTime'
 import { DARK_PALETTE, LIGHT_PALETTE } from '@/theme/palette.mjs'
-import type { ComparisonCurvePoint } from '@/modules/tools/generatedContracts'
+import type { ComparisonCurvePoint, ComparisonAccount } from '@/modules/tools/generatedContracts'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer])
-const props = defineProps<{ points: ComparisonCurvePoint[]; startedAt: number | null; mode: 'live' | 'history'; loading?: boolean }>()
+const props = defineProps<{ points: ComparisonCurvePoint[]; sleeves: ComparisonAccount['id'][]; startedAt: number | null; mode: 'live' | 'history'; loading?: boolean }>()
 const { t, locale } = useI18n()
 const { theme } = useTheme()
 const { formatDateTime, timezone } = useDateTime()
-const keys = ['donchian', 'momentum', 'aroon_v2', 'supertrend', 'buy_hold'] as const
+const colors = { donchian: '#5086f5', momentum: '#089981', aroon_v2: '#a371f7', supertrend: '#d69b35', ema20_5m: '#e85d75', buy_hold: '#8b8b8b' }
 const { chartContainer, renderChart } = useEcharts(() => {
   const palette = theme.value === 'dark' ? DARK_PALETTE : LIGHT_PALETTE
   const dates = props.points.map(p => new Date(p.time).toISOString())
   return {
     animation: false,
-    color: [palette.blue, palette.positive, '#a371f7', '#d69b35', palette.muted],
+    color: props.sleeves.map(key => colors[key]),
     legend: { type: 'scroll', top: 0, left: 16, icon: 'roundRect', itemWidth: 18, itemHeight: 3, itemGap: 24,
       textStyle: { color: palette.text, fontSize: 12 } },
     grid: { top: 46, left: 16, right: 24, bottom: 38, containLabel: true },
@@ -42,7 +42,7 @@ const { chartContainer, renderChart } = useEcharts(() => {
     yAxis: { type: 'value', scale: true, min: props.points.length ? undefined : -1, max: props.points.length ? undefined : 1,
       axisLabel: { color: palette.muted, formatter: '{value}%' },
       splitLine: { lineStyle: { color: palette.grid } } },
-    series: keys.map((key, index) => ({ id: key, name: t(`strategyComparison.names.${key}`), type: 'line',
+    series: props.sleeves.map((key, index) => ({ id: key, name: t(`strategyComparison.names.${key}`), type: 'line', connectNulls: true,
       showSymbol: props.points.length === 1, symbolSize: 4, data: props.points.map(p => p[key] ?? null),
       lineStyle: { width: key === 'buy_hold' ? 1.5 : 2, type: key === 'buy_hold' ? 'dashed' : 'solid' },
       ...(index === 0 ? { markLine: { silent: true, symbol: 'none', label: { show: false },
@@ -50,7 +50,7 @@ const { chartContainer, renderChart } = useEcharts(() => {
     })),
   }
 }, { preferenceKey: () => `strategy-comparison:${props.mode}:${props.startedAt ?? 'pending'}` })
-watch([() => props.points, () => props.startedAt, theme, locale, timezone], renderChart)
+watch([() => props.points, () => props.sleeves.join(','), () => props.startedAt, theme, locale, timezone], renderChart)
 </script>
 
 <style scoped>

@@ -36,14 +36,16 @@ export function movingAverageLines(inputs: Inputs): MovingAverageLine[] {
   return lines
 }
 
-const extended = new WeakSet<NativeIndicatorDescriptor>()
+const extended = Symbol.for('opentrading.movingAverageDefinitions')
+type MovingAverageDescriptor = NativeIndicatorDescriptor & { [extended]?: boolean }
 export function registerMovingAverageDefinitions() {
   for (const type of ['sma', 'ema']) {
-    const original = getNativeIndicator(type)
-    if (!original || extended.has(original)) continue
+    const original = getNativeIndicator(type) as MovingAverageDescriptor | undefined
+    if (!original || original[extended]) continue
     const label = type === 'sma' ? 'MA' : 'EMA'
-    const descriptor: NativeIndicatorDescriptor = {
+    const descriptor: MovingAverageDescriptor = {
       ...original,
+      [extended]: true,
       inputsSchema: () => [...original.inputsSchema(),
         { key: 'width', title: 'Width', type: 'float', defval: MA_DEFAULT_WIDTH, min: MA_WIDTHS[0], max: 5, step: 0.5 },
         { key: 'opacity', title: 'Opacity', type: 'int', defval: 100, min: 0, max: 100, step: 1 },
@@ -98,6 +100,6 @@ export function registerMovingAverageDefinitions() {
         }
       },
     }
-    extended.add(descriptor); registerNativeIndicator(descriptor)
+    registerNativeIndicator(descriptor)
   }
 }

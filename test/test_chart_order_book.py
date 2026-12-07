@@ -124,3 +124,71 @@ def test_websocket_route_sends_snapshot_and_closes_unsupported_symbols_without_l
             with pytest.raises(WebSocketDisconnect):
                 websocket.receive_json()
     assert closed == ['book']
+
+
+@pytest.mark.asyncio
+async def test_asgi_host_cancellation_finishes_order_book_tasks_and_upstream_cleanup(monkeypatch):
+    import json
+    import anyio
+    import app.routers.chart_workspace as module
+
+    sent, reader_closed, upstream_closed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    scopes = []
+
+    class Wire:
+        first = True
+
+        async def recv(self):
+            if self.first:
+                self.first = False
+                return json.dumps(payload())
+            await asyncio.Event().wait()
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            await asyncio.sleep(0)
+            upstream_closed.set()
+
+    class Socket:
+        async def accept(self):
+            pass
+
+        async def send_json(self, message):
+            if 'bids' in message:
+                sent.set()
+
+        async def receive_text(self):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                reader_closed.set()
+
+    async def resolve(key):
+        return SimpleNamespace(id=key, exchange='binance', market='spot', symbol='BTCUSDT')
+
+    books = ChartOrderBookMarket(resolve, lambda _: Wire())
+
+    async def services(_):
+        return SimpleNamespace(market=SimpleNamespace(order_books=books))
+
+    async def serve():
+        with anyio.CancelScope() as scope:
+            scopes.append(scope)
+            await module.chart_order_book_stream(Socket(), 'binance:spot:BTCUSDT')
+
+    monkeypatch.setattr(module, 'services', services)
+    task = asyncio.create_task(serve())
+    try:
+        await asyncio.wait_for(sent.wait(), 2)
+        scopes[0].cancel()
+        await asyncio.wait_for(task, 2)
+        assert not books.channels
+        assert reader_closed.is_set()
+        assert upstream_closed.is_set()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await books.close()

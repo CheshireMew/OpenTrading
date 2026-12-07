@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from typing import Literal
+from anyio import CancelScope
 from fastapi import Depends, Header, HTTPException, Path, Query, Request, Response, WebSocket, WebSocketDisconnect
 from starlette.requests import HTTPConnection
 from app.contracts.frontend import FrontendContractRouter
@@ -794,7 +795,9 @@ async def chart_order_book_stream(websocket: WebSocket, symbol: str = Query(max_
             finally:
                 reader.cancel()
                 task.cancel()
-                await asyncio.gather(reader, task, return_exceptions=True)
+                # ASGI hosts may cancel again at each await during disconnect.
+                with CancelScope(shield=True):
+                    await asyncio.gather(reader, task, return_exceptions=True)
     except (ValueError, RuntimeError) as exc:
         await websocket.send_json(dict(type="status", symbol=symbol, status="unavailable", error=str(exc)))
         await websocket.close(code=1008)

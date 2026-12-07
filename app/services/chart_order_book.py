@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from anyio import CancelScope
 from contextlib import asynccontextmanager
 from decimal import Decimal, InvalidOperation
 import json
@@ -78,7 +79,8 @@ class ChartOrderBookMarket:
             if not channel['listeners']:
                 self.channels.pop(symbol, None)
                 channel['task'].cancel()
-                await asyncio.gather(channel['task'], return_exceptions=True)
+                with CancelScope(shield=True):
+                    await asyncio.gather(channel['task'], return_exceptions=True)
 
     def _publish(self, channel, message):
         channel['last'] = message

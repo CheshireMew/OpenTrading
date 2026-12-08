@@ -102,7 +102,7 @@ def _synchronize(engine):
     accounts = [s['accounts'][KEY] for s in portfolio['legs']]
     a = engine.state['accounts'][KEY]
     for field in ('cash', 'quantity', 'entry_fee', 'fees', 'realized_pnl'):
-        a[field] = sum(v[field]*WEIGHT for v in accounts)
+        a[field] = sum(v[field] for v in accounts)/len(accounts)
     a['closed_trades'] = sum(v['closed_trades'] for v in accounts)
     open_accounts = [v for v in accounts if v['quantity']]
     gross_quantity = sum(abs(v['quantity']) for v in open_accounts)

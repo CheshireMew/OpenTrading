@@ -47,6 +47,9 @@ def test_preparation_only_buys_benchmark_and_does_not_trade_warmup():
     assert [(f['sleeve'], f['kind']) for f in e.fills] == [('buy_hold', 'entry')]
     assert all(e.state['accounts'][key]['quantity'] == 0 for key in ('donchian', 'momentum'))
     assert next(a for a in e.snapshot() if a['id'] == 'buy_hold')['equity'] == pytest.approx(INITIAL * (1 - FEE))
+    e.process(bar(600, 160, closed=False), observed_at=e.state['started_at']+1)
+    aroon = next(a for a in e.snapshot() if a['id'] == 'aroon_v2')
+    assert aroon['equity'] == INITIAL and aroon['return_pct'] == 0.0
     with pytest.raises(ValueError, match='未收盘'):
         ForwardComparison.create(started_at=BASE + 600 * STEP, price=160, warmup=[bar(600, 160, closed=False)])
 

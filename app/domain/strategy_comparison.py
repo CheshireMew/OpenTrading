@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 from app.domain.comparison_trends import TREND_KEYS, initial_trends, update_trends, trend_recipe
+from app.domain import comparison_aroon
 
 STEP = 14_400_000
 TICK = .01
@@ -59,6 +60,10 @@ class ForwardComparison:
     def strategies(self):
         return tuple(key for key in STRATEGIES if key in self.state["accounts"])
 
+    @property
+    def direct_strategies(self):
+        return tuple(key for key in self.strategies if key != "aroon_v2" or "aroon_portfolio" not in self.state)
+
     @classmethod
     def create(cls, *, started_at: int, price: float, warmup: list[dict], initial: float = INITIAL, sleeves=SLEEVES):
         if not math.isfinite(price) or price <= 0 or initial != INITIAL:
@@ -70,6 +75,8 @@ class ForwardComparison:
                                     previous_close=None, streak=0, long_run=0, short_run=0,
                                     trends=initial_trends()))
         engine = cls(state)
+        if "aroon_v2" in sleeves:
+            engine.state["aroon_portfolio"] = comparison_aroon.initial_portfolio(started_at, price)
         for raw in sorted(warmup, key=lambda b: b["time"]):
             b = validate_bar(raw)
             if not b["closed"] or b["closeTime"] > started_at:
@@ -119,6 +126,7 @@ class ForwardComparison:
             prior = i.get("neutral_score")
             i["neutral_score"] = score if prior is None else .5 * score + .5 * prior
         s["through"] = b["time"]
+        comparison_aroon.prepare(self, b)
 
     def _record(self, key: str, delta: float, price: float, at: int, kind: str, reason: str, pnl=None):
         s, a = self.state, self.state["accounts"][key]
@@ -143,6 +151,9 @@ class ForwardComparison:
         a["extreme"] = None
 
     def _close(self, key: str, price: float, at: int, reason: str):
+        if key == "aroon_v2" and "aroon_portfolio" in self.state:
+            comparison_aroon.close(self, price, at, reason)
+            return
         a = self.state["accounts"][key]
         if not a["quantity"]:
             return
@@ -177,7 +188,7 @@ class ForwardComparison:
         new_bar = s["current_open"] != b["time"]
         if new_bar:
             s["current_open"] = b["time"]
-            for key in self.strategies:
+            for key in self.direct_strategies:
                 a = s["accounts"][key]
                 qty, stop = a["quantity"], self.order_stop(a)
                 if qty and stop is not None and (b["open"] <= stop if qty > 0 else b["open"] >= stop):
@@ -189,11 +200,13 @@ class ForwardComparison:
                     else:
                         self._open(key, pending["side"], b["open"], b["time"], pending["distance"])
         # Stops placed at the preceding close cannot use that preceding bar's range.
-        for key in self.strategies:
+        for key in self.direct_strategies:
             a = s["accounts"][key]
             qty, stop = a["quantity"], self.order_stop(a)
             if qty and stop is not None and (b["low"] <= stop if qty > 0 else b["high"] >= stop):
                 self._close(key, stop, max(b["time"], min(observed_at, b["closeTime"] - 1)), "stop")
+        if "aroon_portfolio" in s:
+            comparison_aroon.process(self, b, observed_at)
         if b["closed"]:
             self._indicator(b)
             self._signals(b)
@@ -281,6 +294,8 @@ class ForwardComparison:
         i = self.state["indicator"]
         for key in TREND_KEYS:
             if key not in self.strategies:
+                continue
+            if key == "aroon_v2" and "aroon_portfolio" in self.state:
                 continue
             a = self.state["accounts"][key]
             recipe = trend_recipe(key, i, b["close"], TICK)

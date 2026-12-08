@@ -87,7 +87,7 @@
     "annualized": "Annualized return",
     "endingPosition": "Ending position",
     "historicalTrades": "Recent backtest executions",
-    "rulesAroon": "Aroon Trend: 96-bar oscillator above 70 or below −70 for two confirmed bars, with volume at least its 20-bar average. One entry per continuous signal. Initial stop: 1.75 ATR(14), capped at 6% of the signal close; trail: 3 ATR; exit across zero.",
+    "rulesAroon": "Aroon ensemble:77-bar lookback;split initial capital equally across thresholds70/80/90,each with2-bar confirmation and volume at least1.2times its20-bar average. Components compound independently;one entry per continuous regime. Initial stop:min(1.75ATR14,6%of signal close);3ATR trailing;exit at zero cross.No holding-time limit.",
     "rulesSupertrend": "Supertrend: ATR(9) bands at 2.5 times ATR and one confirmed bar. One entry per signal regime; exit before reversing. Initial stop: 2 ATR(14), capped at 6% of the signal close. The trend band and 3 ATR trail tighten protection. No 26-bar timeout.",
     "historyMethod": "The backtest processes candles chronologically from the start. Buy and hold purchases at the first open. Final positions remain open, with unrealized P&L included. All four strategies size 100% equity at the actual open; small differences from the standalone Pine tables, which size at the signal close, are expected. This history participated in strategy selection and is not an independent holdout.",
     "periods": {

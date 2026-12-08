@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 
-from sqlalchemy import select, update
+from sqlalchemy import select, update, delete
 from sqlalchemy.exc import IntegrityError
 
 from app.domain.strategy_comparison import ForwardComparison, INITIAL, SLEEVES
@@ -136,6 +136,57 @@ class StrategyComparisonRepository:
             session.execute(update(StrategyComparisonRun).where(
                 StrategyComparisonRun.id == RUN_ID, StrategyComparisonRun.status == "running"
             ).values(last_error=message[:1000]))
+
+    def replace_aroon(self, expected_version, engine, replay):
+        """Replace only Aroon at the original start, with atomic minute valuations."""
+        state = engine.state
+        if state["started_at"] != replay.state["started_at"] or state["observed_at"] != replay.state["observed_at"]:
+            raise ValueError("Aroon重放尚未追上原跟踪观察时刻")
+        state["aroon_portfolio"] = deepcopy(replay.state["aroon_portfolio"])
+        state["accounts"]["aroon_v2"] = deepcopy(replay.state["accounts"]["aroon_v2"])
+        for fill in replay.fills:
+            state["next_fill"] += 1
+            engine.fills.append(dict(fill, sequence=state["next_fill"]))
+        with self.database.session_scope() as session:
+            saved = session.execute(update(StrategyComparisonRun).where(
+                StrategyComparisonRun.id == RUN_ID, StrategyComparisonRun.version == expected_version,
+                StrategyComparisonRun.status == "running").values(
+                    version=expected_version+1, state=deepcopy(state), last_error=None))
+            if saved.rowcount != 1:
+                raise ComparisonConflict("跟踪状态已更新，请重新读取")
+            session.execute(delete(StrategyComparisonFill).where(
+                StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve == "aroon_v2"))
+            self._samples(session, engine, [self.sample(engine)])
+            session.flush()
+            benchmark = state["accounts"].get("buy_hold")
+            cash, quantity, cursor = INITIAL, 0., 0
+            events = sorted(replay.fills, key=lambda f:(f["time"], f["sequence"]))
+            peak, drawdown = INITIAL, 0.
+            rows = session.scalars(select(StrategyComparisonPoint).where(
+                StrategyComparisonPoint.run_id == RUN_ID).order_by(StrategyComparisonPoint.time, StrategyComparisonPoint.bucket))
+            for point in rows:
+                while cursor < len(events) and events[cursor]["time"] <= point.time:
+                    f = events[cursor]
+                    delta = f["quantity"]*(1 if f["side"] == "buy" else -1)
+                    cash -= delta*f["price"]+f["fee"]
+                    quantity += delta
+                    cursor += 1
+                if abs(quantity) < 1e-12:
+                    value = cash
+                elif benchmark and benchmark["quantity"] and point.buy_hold is not None:
+                    price = (point.buy_hold-benchmark["cash"])/benchmark["quantity"]
+                    if not math.isfinite(price) or price <= 0:
+                        raise ValueError("Aroon分钟观察价格无效")
+                    value = cash+quantity*price
+                else:
+                    raise ValueError("Aroon重放缺少原分钟价格，未提交替换")
+                point.aroon_v2 = value
+                peak = max(peak, value)
+                drawdown = max(drawdown, (1-value/peak)*100)
+            account = state["accounts"]["aroon_v2"]
+            account["peak"] = max(account["peak"], peak)
+            account["max_drawdown_pct"] = max(account["max_drawdown_pct"], drawdown)
+            session.execute(update(StrategyComparisonRun).where(StrategyComparisonRun.id == RUN_ID).values(state=deepcopy(state)))
 
     def curve(self, since: int | None = None, limit: int = 1800):
         with self.database.session_scope() as session:

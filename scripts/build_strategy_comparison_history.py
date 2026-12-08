@@ -42,9 +42,11 @@ def build_history(frame: pd.DataFrame):
         accounts=accounts, points=points, fills=engine.fills,
         methodology=dict(sizing="100% pre-entry equity at actual open", other_costs=0,
             drawdown="4H close equity including unrealized P&L", final_positions_forced_closed=False,
+            aroon="77 bars;volume1.2;equal initial thirds at thresholds70/80/90;independent compounding;component exits counted separately",
             buy_hold="Buy at the first bar open and retain through the final close"),
         engine_sha256=hashlib.sha256(Path(__file__).resolve().parents[1].joinpath("app/domain/strategy_comparison.py").read_bytes()
-            + Path(__file__).resolve().parents[1].joinpath("app/domain/comparison_trends.py").read_bytes()).hexdigest())
+            + Path(__file__).resolve().parents[1].joinpath("app/domain/comparison_trends.py").read_bytes()
+            + Path(__file__).resolve().parents[1].joinpath("app/domain/comparison_aroon.py").read_bytes()).hexdigest())
 
 
 def write_history(data: dict, output: Path = HISTORY_PATH):

@@ -1,0 +1,70 @@
+{
+  "version": "btc-4h-robust-research-20261208-v1",
+  "timeframe": "4h",
+  "recipe": {
+    "name": "Aroon 趋势策略",
+    "accepted": true,
+    "changed": true,
+    "profile": {
+      "id": "aroon_v2-ensemble3-f9fbffa3b7449409",
+      "key": "aroon_v2",
+      "kind": "ensemble3",
+      "center": {
+        "length": 77,
+        "threshold": 80.0,
+        "volume": 1.2,
+        "protect_atr": 14,
+        "initial": 1.75,
+        "cap": 0.06,
+        "trail": 3.0,
+        "confirm": 2,
+        "exit": 0.0
+      },
+      "components": [
+        {
+          "length": 77,
+          "threshold": 70.0,
+          "volume": 1.2,
+          "protect_atr": 14,
+          "initial": 1.75,
+          "cap": 0.06,
+          "trail": 3.0,
+          "confirm": 2,
+          "exit": 0.0
+        },
+        {
+          "length": 77,
+          "threshold": 80.0,
+          "volume": 1.2,
+          "protect_atr": 14,
+          "initial": 1.75,
+          "cap": 0.06,
+          "trail": 3.0,
+          "confirm": 2,
+          "exit": 0.0
+        },
+        {
+          "length": 77,
+          "threshold": 90.0,
+          "volume": 1.2,
+          "protect_atr": 14,
+          "initial": 1.75,
+          "cap": 0.06,
+          "trail": 3.0,
+          "confirm": 2,
+          "exit": 0.0
+        }
+      ],
+      "weights": [
+        0.3333333333333333,
+        0.3333333333333333,
+        0.3333333333333333
+      ]
+    },
+    "fee_pct_per_fill": 0.045,
+    "other_costs": 0,
+    "holding_time_limit": null,
+    "initial_capital": 100000,
+    "account_method": "Equal fixed initial fractions;each component independently compounds;no periodic rebalancing."
+  }
+}

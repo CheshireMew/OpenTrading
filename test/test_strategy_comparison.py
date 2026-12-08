@@ -149,26 +149,31 @@ def test_aroon_volume_gate_and_single_entry_per_continuous_signal():
     e.process(weak, observed_at=weak['closeTime'])
     assert e.state['accounts']['aroon_v2']['pending'] is None
     assert e.state['accounts']['supertrend']['pending']['kind'] == 'entry'
-    confirmed = bar(601, 170, open=165, low=164.9)
+    confirmed = dict(bar(601, 170, open=165, low=164.9), volume=150)
     e.process(confirmed, observed_at=confirmed['closeTime'])
     assert e.state['accounts']['aroon_v2']['pending']['kind'] == 'entry'
     entered = bar(602, 174, open=171, low=170.9)
     e.process(entered, observed_at=entered['closeTime'])
     assert e.state['accounts']['aroon_v2']['quantity'] > 0
-    stop = e.order_stop(e.state['accounts']['aroon_v2'])
+    entries = [f for f in e.fills if f['sleeve'] == 'aroon_v2' and f['kind'] == 'entry']
+    assert sum(f['quantity']*f['price'] for f in entries) == pytest.approx(INITIAL)
+    assert sum(f['fee'] for f in entries) == pytest.approx(45.)
+    stops = [e.order_stop(s['accounts']['aroon_v2']) for s in e.state['aroon_portfolio']['legs']]
+    stop = min(stops)
     stopped = bar(603, 174, open=174, low=stop-.1, high=175)
     e.process(stopped, observed_at=stopped['closeTime'])
     assert e.state['accounts']['aroon_v2']['quantity'] == 0
     assert e.state['accounts']['aroon_v2']['pending'] is None
-    assert len([f for f in e.fills if f['sleeve'] == 'aroon_v2' and f['kind'] == 'entry']) == 1
+    assert len([f for f in e.fills if f['sleeve'] == 'aroon_v2' and f['kind'] == 'entry']) == 3
+    assert e.state['accounts']['aroon_v2']['closed_trades'] == 3
 
 
 def test_aroon_uses_the_most_recent_equal_high():
-    warmup = [bar(n, 100) for n in range(97)]
+    warmup = [bar(n, 100) for n in range(78)]
     warmup[0]['low'] = 80
     warmup[-2]['high'] = warmup[-1]['high'] = 110
-    e = ForwardComparison.create(started_at=BASE + 97 * STEP, price=100, warmup=warmup)
-    assert e.state['indicator']['trends']['oscillator'] == 100
+    e = ForwardComparison.create(started_at=BASE + 78 * STEP, price=100, warmup=warmup)
+    assert all(s['indicator']['oscillator'] == 100 for s in e.state['aroon_portfolio']['legs'])
 
 
 def test_checkpoint_and_executions_commit_together(installed_database_runtime):
@@ -180,10 +185,10 @@ def test_checkpoint_and_executions_commit_together(installed_database_runtime):
     repo.commit(row['version'], e, [repo.sample(e)])
     saved = repo.read()
     assert saved['version'] == 2
-    assert len(repo.fills()) == 6
+    assert len(repo.fills()) == 5
     with pytest.raises(ComparisonConflict):
         repo.commit(row['version'], e, [repo.sample(e)])
-    assert len(repo.fills()) == 6
+    assert len(repo.fills()) == 5
     assert repo.read()['state'] == saved['state']
     assert repo.curve()[0]['momentum'] == 0
     with pytest.raises(ComparisonConflict):
@@ -273,11 +278,11 @@ async def test_runtime_recovers_positions_without_redeposit_after_restart(instal
     market.rows = history() + [bar(600, 165, open=160), bar(601, 174, open=170, low=169, closed=False)]
     market.now = BASE + 601 * STEP + 5000
     await runtime.tick()
-    assert len(repo.fills()) == 6
+    assert len(repo.fills()) == 5
     before = repo.read()['state']['accounts']
     restarted = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
     await restarted.tick()
-    assert len(repo.fills()) == 6
+    assert len(repo.fills()) == 5
     assert before == repo.read()['state']['accounts']
     with pytest.raises(ComparisonConflict):
         await restarted.begin()
@@ -343,6 +348,52 @@ async def test_market_failure_keeps_last_committed_account(installed_database_ru
         await runtime.tick()
     assert repo.read()['state'] == before
     assert repo.read()['last_error']
+
+
+@pytest.mark.asyncio
+async def test_aroon_upgrade_replays_entries_once_and_preserves_other_accounts(installed_database_runtime):
+    from app.domain.comparison_aroon import VERSION
+    market = FakeMarket()
+    original = engine()
+    legacy = deepcopy(original.state)
+    legacy.pop('aroon_portfolio')
+    old = ForwardComparison(legacy)
+    old.fills = deepcopy(original.fills)
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    repo.create(old)
+    candles = [dict(bar(600, 165, open=160), volume=150),
+               bar(601, 174, open=170, low=169, closed=False)]
+    market.rows = history()+candles
+    market.now = candles[-1]['time']+5000
+    expected = engine()
+    for b in candles:
+        expected.process(b, observed_at=b['closeTime'] if b['closed'] else market.now)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    await runtime.tick()
+    saved = repo.read()
+    assert saved['started_at'] == original.state['started_at']
+    assert saved['state']['aroon_portfolio']['version'] == VERSION
+    for key in ('donchian','momentum','neutral','supertrend','buy_hold'):
+        assert saved['state']['accounts'][key] == expected.state['accounts'][key]
+    fills = repo.fills(limit=100)
+    entries = [f for f in fills if f['sleeve']=='aroon_v2' and f['kind']=='entry']
+    assert len(entries) == 3
+    assert sum(f['quantity']*f['price'] for f in entries) == pytest.approx(INITIAL)
+    assert sum(f['fee'] for f in entries) == pytest.approx(45.)
+    # Additional minute observations use the real recorded quote, including
+    # reversals within the same four-hour candle, rather than a straight line.
+    for minute, price in enumerate((172.,176.,173.),1):
+        market.rows[-1] = bar(601, price, open=170, low=169, high=177, closed=False)
+        market.now = candles[-1]['time']+minute*60_000
+        await runtime.tick()
+    curve = repo.curve()
+    a = saved['state']['accounts']['aroon_v2']
+    for price, point in zip((172.,176.,173.),curve[-3:]):
+        assert point['aroon_v2'] == pytest.approx(((a['cash']+a['quantity']*price)/INITIAL-1)*100)
+    before = deepcopy(repo.read()['state'])
+    await StrategyComparisonRuntime(repo,market,clock=lambda:market.now).tick()
+    assert repo.read()['state'] == before
+    assert repo.fills(limit=100) == fills
 
 
 def test_public_page_only_exposes_comparison_reads_and_status_is_read_only(installed_database_runtime, monkeypatch):

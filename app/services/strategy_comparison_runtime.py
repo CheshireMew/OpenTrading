@@ -118,7 +118,8 @@ class StrategyComparisonRuntime:
             if len(data.bars) < 1000 or not latest.closed:
                 if now - engine.state["observed_at"] > 120_000:
                     raise ValueError("最新行情已过期，等待行情恢复后继续")
-                return await self._include_missing_sleeves(engine, version, latest.model_dump())
+                engine, version = await self._include_missing_sleeves(engine, version, latest.model_dump())
+                return await self._upgrade_aroon(engine, version, latest.model_dump())
         # The next periodic tick continues from the last committed candle.
         return engine, version
 
@@ -126,6 +127,30 @@ class StrategyComparisonRuntime:
         missing = tuple(key for key in SLEEVES if key not in engine.sleeves)
         if not missing:
             return engine, version
+        replay, points = await self._replay_sleeves(engine, latest, missing)
+        for key in missing:
+            engine.state["accounts"][key] = replay.state["accounts"][key]
+        if "neutral" in missing:
+            engine.state["indicator"]["neutral_score"] = replay.state["indicator"].get("neutral_score")
+        if "aroon_v2" in missing:
+            engine.state["aroon_portfolio"] = replay.state["aroon_portfolio"]
+        for fill in replay.fills:
+            engine.state["next_fill"] += 1
+            engine.fills.append(dict(fill, sequence=engine.state["next_fill"]))
+        await run_database(lambda: self.repository.commit(version, engine, points))
+        engine.fills.clear()
+        return engine, version + 1
+
+    async def _upgrade_aroon(self, engine, version, latest):
+        from app.domain.comparison_aroon import VERSION
+        if engine.state.get("aroon_portfolio", {}).get("version") == VERSION:
+            return engine, version
+        replay, _ = await self._replay_sleeves(engine, latest, ("aroon_v2",))
+        await run_database(lambda: self.repository.replace_aroon(version, engine, replay))
+        engine.fills.clear()
+        return engine, version + 1
+
+    async def _replay_sleeves(self, engine, latest, missing):
         # Feed missed candles through the SAME four-hour broker. This is an
         # in-memory replay of the missing sleeve, not a new run or worker. Only
         # its account, fills and curve fields join the original ledger.
@@ -156,16 +181,7 @@ class StrategyComparisonRuntime:
             cursor = next_cursor
         if replay.state["through"] != engine.state["through"] or replay.state["current_open"] != engine.state["current_open"]:
             raise ValueError("补跑K线尚未追上当前跟踪，等待恢复")
-        for key in missing:
-            engine.state["accounts"][key] = replay.state["accounts"][key]
-        if "neutral" in missing:
-            engine.state["indicator"]["neutral_score"] = replay.state["indicator"].get("neutral_score")
-        for fill in replay.fills:
-            engine.state["next_fill"] += 1
-            engine.fills.append(dict(fill, sequence=engine.state["next_fill"]))
-        await run_database(lambda: self.repository.commit(version, engine, points))
-        engine.fills.clear()
-        return engine, version + 1
+        return replay, points
 
     async def stop_tracking(self):
         async with self.lock:

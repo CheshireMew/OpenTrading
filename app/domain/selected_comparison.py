@@ -17,7 +17,9 @@ from app.domain.strategy_comparison import (
     INITIAL, SLEEVES, STRATEGIES, empty_account, equity, validate_bar,
 )
 
-RECIPE_VERSION = "btc-4h-confirmed-five-20261209"
+FIVE_VERSION = "btc-4h-confirmed-five-20261209"
+RECIPE_VERSION = "btc-confirmed-six-20261209"
+TRACKED_SLEEVES = (*SLEEVES[:-1], "ema20_5m", "buy_hold")
 PROFILE_IDS = dict(
     donchian="donchian_structure24_blend_4h",
     momentum="momentum_median10_step05_4h",
@@ -260,11 +262,40 @@ class _Leg(ForwardComparison):
 
 class SelectedComparison(ForwardComparison):
     def __init__(self, state):
-        if state["recipe_version"] != RECIPE_VERSION or state.get("profiles") != PROFILE_IDS:
+        if state["recipe_version"] not in (FIVE_VERSION, RECIPE_VERSION) or state.get("profiles") != PROFILE_IDS:
             raise ValueError("跟踪中的已确认策略版本不一致")
         self.state, self.fills = deepcopy(state), []
         self.legs = {name: _Leg(s) for name, s in self.state["legs"].items()}
         self._sync()
+
+    @property
+    def sleeves(self):
+        return tuple(k for k in TRACKED_SLEEVES if k in self.state['accounts'])
+
+    @property
+    def strategies(self):
+        return tuple(k for k in self.sleeves if k != 'buy_hold')
+
+    def snapshot(self, *, sleeves=TRACKED_SLEEVES):
+        rows = super().snapshot(sleeves=sleeves)
+        for row in rows:
+            if row['id'] == 'ema20_5m':
+                row['timeframe'] = '5m'
+        return rows
+
+    def mark(self, price, at):
+        if not math.isfinite(price) or price <= 0:
+            raise ValueError('BTC行情价格无效')
+        self.state['price'],self.state['observed_at'] = price,at
+        # The 5m account has its own causal clock. A 4h catch-up must not mark
+        # yesterday's quotes against its more recent position or protection.
+        for key in self.sleeves:
+            if key == 'ema20_5m':
+                continue
+            a = self.state['accounts'][key]
+            value = equity(a,price)
+            a['peak'] = max(a['peak'],value)
+            a['max_drawdown_pct'] = max(a['max_drawdown_pct'],(1-value/a['peak'])*100)
 
     @classmethod
     def create(cls, *, started_at, price, warmup, initial=INITIAL, sleeves=SLEEVES):
@@ -345,10 +376,13 @@ class SelectedComparison(ForwardComparison):
         for leg in self.legs.values():
             leg.stop(at=at)
         self._collect()
+        if 'ema20_5m' in self.state['accounts']:
+            self._close('ema20_5m', self.state['price'], at, 'tracking_stopped')
+            self.state['accounts']['ema20_5m']['pending'] = None
         self._close("buy_hold", self.state["price"], at, "tracking_stopped")
         self.state["stopped_at"] = at
         self.mark(self.state["price"], at)
 
 
 def restore_comparison(state):
-    return SelectedComparison(state) if state["recipe_version"] == RECIPE_VERSION else ForwardComparison(state)
+    return SelectedComparison(state) if state["recipe_version"] in (FIVE_VERSION, RECIPE_VERSION) else ForwardComparison(state)

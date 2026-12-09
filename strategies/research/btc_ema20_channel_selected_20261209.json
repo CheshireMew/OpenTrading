@@ -1,0 +1,40 @@
+{
+  "id": "btc_ema20_channel_stop125_5m",
+  "name": "EMA20通道突破",
+  "timeframe": "5m",
+  "initial_stop_pct": 1.25,
+  "channel": {
+    "center_ema": 20,
+    "source": "hl2",
+    "width_atr": 14,
+    "breakout": 4,
+    "chase": 7
+  },
+  "confirmation": {
+    "wait_bars": 2,
+    "body_margin_atr": 0.1
+  },
+  "filters": {
+    "range_ema": 55,
+    "prior_mean": 48,
+    "range_ratio": 1,
+    "completed_hour_ema": 50
+  },
+  "protection": {
+    "activate_mfe_pct": 3,
+    "giveback": 0.85,
+    "opposite_channel_closes": 2
+  },
+  "loss_cooldown_bars": 24,
+  "fee_per_fill": 0.00045,
+  "entry_budget": "fees included",
+  "holding_limit": null,
+  "source_chat": "01a2589e-73bb-7dd2-97af-2e124f167e00",
+  "source_baseline": "s5cd8e4910a",
+  "full_history": {
+    "return_pct": 34853.69354957343,
+    "max_drawdown_pct": 30.65320443967061,
+    "closed_trades": 790
+  },
+  "no_other_candidate_adopted": true
+}

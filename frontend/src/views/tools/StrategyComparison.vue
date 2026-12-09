@@ -54,7 +54,7 @@
           </table></div>
         </section>
       </div>
-      <details class="strategy-rules"><summary>{{ t('strategyComparison.rules') }}</summary><p>{{ t('strategyComparison.rulesDonchian') }}</p><p>{{ t('strategyComparison.rulesMomentum') }}</p><p>{{ t('strategyComparison.rulesNeutral') }}</p><p>{{ t('strategyComparison.rulesAroon') }}</p><p>{{ t('strategyComparison.rulesSupertrend') }}</p><p>{{ t('strategyComparison.execution') }}</p><p>{{ t(mode === 'history' ? 'strategyComparison.historyMethod' : 'strategyComparison.recovery') }}</p></details>
+      <details class="strategy-rules"><summary>{{ t('strategyComparison.rules') }}</summary><p>{{ t('strategyComparison.rulesDonchian') }}</p><p>{{ t('strategyComparison.rulesMomentum') }}</p><p>{{ t('strategyComparison.rulesNeutral') }}</p><p>{{ t('strategyComparison.rulesAroon') }}</p><p>{{ t('strategyComparison.rulesSupertrend') }}</p><p>{{ t('strategyComparison.rulesEma20') }}</p><p>{{ t('strategyComparison.execution') }}</p><p>{{ t(mode === 'history' ? 'strategyComparison.historyMethod' : 'strategyComparison.recovery') }}</p></details>
     </div>
   </div>
 </template>
@@ -93,7 +93,7 @@ const loading = ref(false), busy = ref(false), error = ref(''), confirmStop = re
 const ranges = ['all', '7d', '30d', '90d'] as const
 type Range = typeof ranges[number]
 const range = ref<Range>('all')
-const colors = { donchian: '#5086f5', momentum: '#089981', neutral: '#e85d75', aroon_v2: '#a371f7', supertrend: '#d69b35', buy_hold: '#8b8b8b' }
+const colors = { donchian: '#5086f5', momentum: '#089981', neutral: '#e85d75', aroon_v2: '#a371f7', supertrend: '#d69b35', ema20_5m: '#46b9d0', buy_hold: '#8b8b8b' }
 const stale = computed(() => mode.value === 'live' && liveStatus.value?.status === 'running' && !!liveStatus.value.updated_at && now.value - liveStatus.value.updated_at > 120000)
 const number = (value: number, digits = 2) => value.toLocaleString(locale.value, { minimumFractionDigits: digits === 2 ? 2 : 0, maximumFractionDigits: digits })
 const percent = (value: number) => `${value > 0 ? '+' : ''}${number(value)}%`

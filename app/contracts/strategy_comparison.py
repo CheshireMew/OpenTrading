@@ -2,7 +2,7 @@
 from typing import Literal
 from pydantic import BaseModel
 
-Sleeve = Literal["donchian", "momentum", "neutral", "aroon_v2", "supertrend", "buy_hold"]
+Sleeve = Literal["donchian", "momentum", "neutral", "aroon_v2", "supertrend", "ema20_5m", "buy_hold"]
 
 
 class ComparisonAccount(BaseModel):
@@ -20,7 +20,7 @@ class ComparisonAccount(BaseModel):
     stop: float | None
     pending: Literal["entry", "exit"] | None
     annualized_return_pct: float | None = None
-    timeframe: Literal["4h"] = "4h"
+    timeframe: Literal["4h", "5m"] = "4h"
 
 
 class ComparisonStatus(BaseModel):
@@ -48,6 +48,7 @@ class ComparisonCurvePoint(BaseModel):
     aroon_v2: float | None
     supertrend: float | None
     neutral: float | None = None
+    ema20_5m: float | None = None
 
 
 class ComparisonCurve(BaseModel):

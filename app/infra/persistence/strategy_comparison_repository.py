@@ -7,7 +7,8 @@ from copy import deepcopy
 from sqlalchemy import select, update, delete
 from sqlalchemy.exc import IntegrityError
 
-from app.domain.strategy_comparison import ForwardComparison, INITIAL, SLEEVES
+from app.domain.strategy_comparison import ForwardComparison, INITIAL
+from app.domain.selected_comparison import TRACKED_SLEEVES as SLEEVES
 from app.infra.db.schema import StrategyComparisonRun, StrategyComparisonPoint, StrategyComparisonFill
 
 RUN_ID = "btc-4h-comparison"
@@ -136,6 +137,50 @@ class StrategyComparisonRepository:
             session.execute(update(StrategyComparisonRun).where(
                 StrategyComparisonRun.id == RUN_ID, StrategyComparisonRun.status == "running"
             ).values(last_error=message[:1000]))
+
+    def commit_ema(self, expected_version, engine, *, cash, quantity, since, peak, drawdown, replace=False):
+        """Join the independent 5m clock to the original recorded minute quotes."""
+        key = 'ema20_5m'
+        state = engine.state
+        events = sorted(engine.fills,key=lambda f:(f['time'],f['sequence']))
+        if any(f['sleeve'] != key for f in events):
+            raise ValueError('EMA20提交混入其他策略成交')
+        with self.database.session_scope() as session:
+            saved=session.execute(update(StrategyComparisonRun).where(
+                StrategyComparisonRun.id==RUN_ID,StrategyComparisonRun.version==expected_version,
+                StrategyComparisonRun.status=='running').values(state=deepcopy(state),
+                    version=expected_version+1,updated_at=state['observed_at'],last_error=None))
+            if saved.rowcount!=1:
+                raise ComparisonConflict('跟踪状态已更新，请重新读取')
+            if replace:
+                session.execute(delete(StrategyComparisonFill).where(
+                    StrategyComparisonFill.run_id==RUN_ID,StrategyComparisonFill.sleeve==key))
+            self._samples(session,engine,[self.sample(engine)])
+            session.flush()
+            benchmark=state['accounts']['buy_hold']
+            a=state['accounts'][key]
+            dd=drawdown
+            cursor=0
+            rows=session.scalars(select(StrategyComparisonPoint).where(
+                StrategyComparisonPoint.run_id==RUN_ID,StrategyComparisonPoint.time>=since)
+                .order_by(StrategyComparisonPoint.time,StrategyComparisonPoint.bucket))
+            for point in rows:
+                while cursor<len(events) and events[cursor]['time']<=point.time:
+                    f=events[cursor];delta=f['quantity']*(1 if f['side']=='buy'else-1)
+                    cash-=delta*f['price']+f['fee'];quantity+=delta;cursor+=1
+                if point.buy_hold is None or not benchmark['quantity']:
+                    raise ValueError('EMA20补跑缺少原分钟报价，未提交')
+                price=(point.buy_hold-benchmark['cash'])/benchmark['quantity']
+                if not math.isfinite(price) or price<=0:
+                    raise ValueError('EMA20补跑分钟报价无效，未提交')
+                value=cash+quantity*price
+                point.ema20_5m=value
+                peak=max(peak,value);dd=max(dd,(1-value/peak)*100)
+            if cursor!=len(events) or not math.isclose(cash,a['cash'],rel_tol=1e-11,abs_tol=1e-6) or not math.isclose(quantity,a['quantity'],rel_tol=1e-11,abs_tol=1e-10):
+                raise ValueError('EMA20补跑成交与账户不一致，未提交')
+            a['peak'],a['max_drawdown_pct']=max(a['peak'],peak),max(a['max_drawdown_pct'],dd)
+            session.execute(update(StrategyComparisonRun).where(
+                StrategyComparisonRun.id==RUN_ID).values(state=deepcopy(state)))
 
     def replace_selected(self, expected_version, old, replay):
         """Atomically replay all five recipes at the original run/quote history.

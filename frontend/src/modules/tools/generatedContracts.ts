@@ -117,7 +117,7 @@ export interface ComparePairsCommand {
 }
 
 export interface ComparisonAccount {
-  id: "donchian" | "momentum" | "neutral" | "aroon_v2" | "supertrend" | "buy_hold"
+  id: "donchian" | "momentum" | "neutral" | "aroon_v2" | "supertrend" | "ema20_5m" | "buy_hold"
   name: string
   equity: number
   return_pct: number
@@ -131,7 +131,7 @@ export interface ComparisonAccount {
   stop: number | null
   pending: "entry" | "exit" | null
   annualized_return_pct?: number | null
-  timeframe: "4h"
+  timeframe?: "4h" | "5m"
 }
 
 export interface ComparisonCurvePoint {
@@ -142,11 +142,12 @@ export interface ComparisonCurvePoint {
   aroon_v2: number | null
   supertrend: number | null
   neutral?: number | null
+  ema20_5m?: number | null
 }
 
 export interface ComparisonFill {
   sequence: number
-  sleeve: "donchian" | "momentum" | "neutral" | "aroon_v2" | "supertrend" | "buy_hold"
+  sleeve: "donchian" | "momentum" | "neutral" | "aroon_v2" | "supertrend" | "ema20_5m" | "buy_hold"
   time: number
   side: "buy" | "sell"
   kind: "entry" | "exit"

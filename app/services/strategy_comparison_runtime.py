@@ -6,7 +6,8 @@ import math
 import time
 
 from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, SYMBOL, STEP, SLEEVES, BASE_SLEEVES, NAMES
-from app.domain.selected_comparison import SelectedComparison, restore_comparison, RECIPE_VERSION
+from app.domain.selected_comparison import SelectedComparison, restore_comparison, RECIPE_VERSION, TRACKED_SLEEVES
+from app.domain.comparison_ema20_channel import Ema20Channel, KEY as EMA_KEY, STEP as EMA_STEP, VERSION as EMA_VERSION
 from app.infra.executor import run_database
 from app.infra.persistence.strategy_comparison_repository import ComparisonConflict
 from app.services.periodic_task import PeriodicTask
@@ -36,7 +37,7 @@ class StrategyComparisonRuntime:
                 accounts=[dict(id=key, name=NAMES[key], equity=INITIAL, return_pct=0.0,
                     max_drawdown_pct=0.0, fees=0.0, realized_pnl=0.0, closed_trades=0, quantity=0.0,
                     position="flat", entry_price=None, stop=None, pending=None,
-                    timeframe="4h") for key in SLEEVES])
+                    timeframe="5m" if key==EMA_KEY else "4h") for key in TRACKED_SLEEVES])
         engine = restore_comparison(row["state"])
         return dict(status=row["status"], symbol=SYMBOL, timeframe="4h", initial_equity=INITIAL,
             commission_pct=FEE * 100, recipe_version=engine.state["recipe_version"], started_at=row["started_at"],
@@ -63,6 +64,8 @@ class StrategyComparisonRuntime:
         if len(warmup) < 541:
             raise ValueError("四小时历史行情不足541根，未启动跟踪")
         engine = SelectedComparison.create(started_at=now, price=latest.close, warmup=warmup)
+        seed=await self.market.bars(SYMBOL,'5m',limit=1500,end=now)
+        Ema20Channel.attach(engine,[b.model_dump()for b in seed.bars if b.closed and b.closeTime<=now])
         await run_database(lambda: self.repository.create(engine))
         self.initial_error = None
 
@@ -90,8 +93,6 @@ class StrategyComparisonRuntime:
 
     async def _advance_locked(self, row):
         engine = restore_comparison(row["state"])
-        engine.state["accounts"].pop("ema20_5m", None)
-        engine.state.pop("ema20_5m", None)
         version = row["version"]
         now = self.clock()
         # Catch up in bounded pages after downtime, checkpointing each page atomically.
@@ -119,11 +120,50 @@ class StrategyComparisonRuntime:
             if len(data.bars) < 1000 or not latest.closed:
                 if now - engine.state["observed_at"] > 120_000:
                     raise ValueError("最新行情已过期，等待行情恢复后继续")
-                if engine.state["recipe_version"] != RECIPE_VERSION:
-                    return await self._upgrade_selected(engine, version, latest.model_dump())
-                return engine, version
+                if not isinstance(engine,SelectedComparison):
+                    engine,version=await self._upgrade_selected(engine, version, latest.model_dump())
+                return await self._advance_ema(engine,version,now)
         # The next periodic tick continues from the last committed candle.
         return engine, version
+
+    async def _advance_ema(self, engine, version, now):
+        replace=engine.state.get(EMA_KEY,{}).get('version')!=EMA_VERSION
+        if replace:
+            anchor=engine.state['started_at']
+            seed=await self.market.bars(SYMBOL,'5m',limit=1500,end=anchor)
+            seed=[b.model_dump()for b in seed.bars if b.closed and b.closeTime<=anchor]
+            ema=Ema20Channel.attach(engine,seed)
+        else:
+            ema=Ema20Channel(engine)
+        account=ema.account
+        cash,quantity=account['cash'],account['quantity']
+        peak,drawdown=account['peak'],account['max_drawdown_pct']
+        since=engine.state['started_at'] if replace else ema.state['observed_at']
+        engine.state['recipe_version']=RECIPE_VERSION
+        for _ in range(8):
+            start=ema.state['through']+EMA_STEP
+            data=await self.market.bars(SYMBOL,'5m',limit=1000,start=start,end=self.clock())
+            received_at=self.clock()
+            if not data.bars or data.observed_at is None or not -5000<=received_at-data.observed_at<=120_000:
+                raise ValueError('EMA20五分钟行情尚未就绪，等待恢复')
+            latest=None
+            for b in data.bars:
+                if b.time<start or b.time>received_at or b.closed and b.closeTime>received_at:
+                    continue
+                ema.process(b.model_dump(),observed_at=b.closeTime if b.closed else data.observed_at)
+                latest=b
+            if latest is None:
+                raise ValueError('尚未收到可用的五分钟行情')
+            if len(data.bars)<1000 or not latest.closed:
+                if received_at-ema.state['observed_at']>120_000:
+                    raise ValueError('EMA20五分钟补跑尚未追上最新行情')
+                engine.mark(latest.close,max(engine.state['observed_at'],ema.state['observed_at']))
+                ema.mark(engine.state['price'],engine.state['observed_at'])
+                await run_database(lambda:self.repository.commit_ema(version,engine,
+                    cash=cash,quantity=quantity,since=since,peak=peak,drawdown=drawdown,replace=replace))
+                engine.fills.clear()
+                return engine,version+1
+        raise ValueError('EMA20补跑超过本批页数，尚未提交')
 
     async def _upgrade_selected(self, engine, version, latest):
         anchor, cutoff = engine.state["started_at"], engine.state["observed_at"]

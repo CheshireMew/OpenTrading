@@ -23,7 +23,8 @@
       "buy_hold": "Buy and hold",
       "aroon_v2": "Aroon Trend",
       "supertrend": "Supertrend",
-      "neutral": "Neutral-Zone Time-Series Momentum"
+      "neutral": "Neutral-Zone Time-Series Momentum",
+      "ema20_5m": "EMA20 Channel Breakout"
     },
     "positions": {
       "long": "Long",
@@ -89,17 +90,18 @@
     "historyLoading": "Loading the historical backtest…",
     "historyBars": "{count} candles",
     "historyPeriod": "{start} — {end}",
-    "historyBasis": "Historical backtest · 4H closing equity",
+    "historyBasis": "Historical backtest · Strategy closing equity",
     "annualized": "Annualized return",
     "endingPosition": "Ending position",
     "historicalTrades": "Recent backtest executions",
     "rulesAroon": "Aroon ensemble:77-bar lookback;split initial capital equally across thresholds70/80/90,each with2-bar confirmation and volume at least1.2times its20-bar average. Components compound independently;one entry per continuous regime. Initial stop:min(1.75ATR14,6%of signal close);3ATR trailing;exit at zero cross.No holding-time limit.",
     "rulesSupertrend": "Supertrend: ATR(9) bands at 2.5 times ATR and one confirmed bar. One entry per signal regime; exit before reversing. Initial stop: 2 ATR(14), capped at 6% of the signal close. The trend band and 3 ATR trail tighten protection. No 26-bar timeout.",
-    "historyMethod": "The backtest processes candles chronologically from the start. Buy and hold purchases at the first open. Final positions remain open, with unrealized P&L included. All four strategies size 100% equity at the actual open; small differences from the standalone Pine tables, which size at the signal close, are expected. This history participated in strategy selection and is not an independent holdout.",
+    "historyMethod": "Equity is calculated at each strategy’s candle closes and plotted on common timestamps. EMA20 retains the original study’s terminal close; the other five strategies retain marked open positions. Accounts compound independently and include fees on both sides. This history has already been used for research.",
     "periods": {
       "4h": "4H",
       "5m": "5m"
     },
+    "rulesEma20": "EMA20 Channel Breakout: five-minute EMA20 of hl2 with a 4 ATR14 channel; confirmation within two bars with a 0.1 ATR body margin, range expansion and completed-hour EMA50 direction filters. Fixed 1.25% initial stop; activate protection after 3% maximum excursion, allow 85% giveback; exit after two opposite-channel closes and cool down 24 five-minute bars after a net loss.",
     "rulesNeutral": "Neutral zone: normalize the 30-day log return by volatility and smooth with a 3-bar EMA. Enter long above0.5 or short below-0.5; exit at zero or a reversal. Initial stop: min(2.5ATR20,4%of signal close). Trail by4ATR,never loosened;no additional entry-price stop."
   },
   "observation": {

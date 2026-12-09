@@ -253,7 +253,15 @@ class FakeMarket:
 
     async def bars(self, symbol, timeframe, *, limit, start=None, end=None):
         self.calls += 1
-        assert symbol == SYMBOL and timeframe == '4h'
+        assert symbol == SYMBOL
+        if timeframe == '5m':
+            step=300_000
+            last=(end if end is not None else self.now)//step*step
+            first=start if start is not None else last-(limit-1)*step
+            price=[b for b in self.rows if b['time']<=self.now][-1]['close'] if self.rows else 160.
+            rows=[dict(time=t,closeTime=t+step,open=price,high=price+.4,low=price-.4,close=price,volume=100.,closed=t+step<=self.now) for t in range(first,min(first+limit*step,last+step),step)]
+            return ChartBars(symbol=self.info,timeframe='5m',bars=rows,source='test',observed_at=self.now)
+        assert timeframe == '4h'
         rows = self.rows[-limit:] if start is None else [b for b in self.rows if b['time'] >= start][:limit]
         return ChartBars(symbol=self.info, timeframe='4h', bars=rows, source='test', observed_at=self.now)
 
@@ -465,8 +473,8 @@ def test_history_reads_are_six_way_bounded_and_never_activate_tracking(installed
         response = client.get('/strategy-comparison/history')
         assert response.status_code == 200
         result = response.json()
-        assert len(result['accounts']) == 6
-        assert [a['id'] for a in result['accounts']] == ['donchian', 'momentum', 'neutral', 'aroon_v2', 'supertrend', 'buy_hold']
+        assert len(result['accounts']) == 7
+        assert [a['id'] for a in result['accounts']] == ['donchian', 'momentum', 'neutral', 'aroon_v2', 'supertrend', 'ema20_5m', 'buy_hold']
         assert result['bars'] == 20363
         assert len(result['points']) <= 1802
         assert all(result['points'][0][key] == 0 for key in ('donchian', 'momentum', 'aroon_v2', 'supertrend', 'buy_hold'))

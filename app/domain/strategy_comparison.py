@@ -15,7 +15,8 @@ BASE_SLEEVES = ("donchian", "momentum", "neutral", "aroon_v2", "supertrend", "bu
 SLEEVES = BASE_SLEEVES
 STRATEGIES = BASE_SLEEVES[:-1]
 NAMES = {"donchian": "唐奇安趋势跟随", "momentum": "时间序列动量组合",
-         "neutral": "中性区时间序列动量", "aroon_v2": "Aroon 趋势策略", "supertrend": "超级趋势策略", "buy_hold": "买入持有"}
+         "neutral": "中性区时间序列动量", "aroon_v2": "Aroon 趋势策略", "supertrend": "超级趋势策略", "buy_hold": "买入持有",
+         "ema20_5m": "EMA20通道突破"}
 RECIPE_VERSION = "btc-4h-full-equity-v2"
 
 

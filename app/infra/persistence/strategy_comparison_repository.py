@@ -137,6 +137,81 @@ class StrategyComparisonRepository:
                 StrategyComparisonRun.id == RUN_ID, StrategyComparisonRun.status == "running"
             ).values(last_error=message[:1000]))
 
+    def replace_selected(self, expected_version, old, replay):
+        """Atomically replay all five recipes at the original run/quote history.
+
+        Existing benchmark executions and minute observations remain untouched.
+        A stale writer or a missing quote rolls back every replacement together.
+        """
+        from app.domain.selected_comparison import RECIPE_VERSION
+        state = replay.state
+        if state["recipe_version"] != RECIPE_VERSION or any(
+            state[field] != old.state[field] for field in ("started_at", "observed_at")
+        ):
+            raise ValueError("新策略重放尚未追上原跟踪观察时刻")
+        benchmark = deepcopy(old.state["accounts"]["buy_hold"])
+        if not benchmark["quantity"] or benchmark["closed_trades"]:
+            raise ValueError("运行中的买入持有基准异常，尚未替换策略")
+        state["accounts"]["buy_hold"] = benchmark
+        sequence = old.state["next_fill"]
+        events = []
+        for fill in replay.fills:
+            if fill["sleeve"] == "buy_hold":
+                continue
+            sequence += 1
+            events.append(dict(fill, sequence=sequence))
+        state["next_fill"] = sequence
+        replay.fills = events
+        keys = replay.strategies
+        cash = {k: INITIAL for k in keys}
+        quantity = {k: 0. for k in keys}
+        peaks = {k: INITIAL for k in keys}
+        drawdowns = {k: 0. for k in keys}
+        events = sorted(events, key=lambda f: (f["time"], f["sequence"]))
+        with self.database.session_scope() as session:
+            saved = session.execute(update(StrategyComparisonRun).where(
+                StrategyComparisonRun.id == RUN_ID, StrategyComparisonRun.version == expected_version,
+                StrategyComparisonRun.status == "running").values(
+                    version=expected_version + 1, updated_at=state["observed_at"],
+                    state=deepcopy(state), last_error=None))
+            if saved.rowcount != 1:
+                raise ComparisonConflict("跟踪状态已更新，请重新读取")
+            session.execute(delete(StrategyComparisonFill).where(
+                StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve.in_(keys)))
+            self._samples(session, replay, [])
+            session.flush()
+            rows = list(session.scalars(select(StrategyComparisonPoint).where(
+                StrategyComparisonPoint.run_id == RUN_ID).order_by(StrategyComparisonPoint.time, StrategyComparisonPoint.bucket)))
+            cursor = 0
+            for point in rows:
+                while cursor < len(events) and events[cursor]["time"] <= point.time:
+                    fill = events[cursor]
+                    key = fill["sleeve"]
+                    delta = fill["quantity"] * (1 if fill["side"] == "buy" else -1)
+                    cash[key] -= delta * fill["price"] + fill["fee"]
+                    quantity[key] += delta
+                    cursor += 1
+                if point.buy_hold is None:
+                    raise ValueError("原分钟行情缺失，尚未提交策略替换")
+                price = (point.buy_hold - benchmark["cash"]) / benchmark["quantity"]
+                if not math.isfinite(price) or price <= 0:
+                    raise ValueError("原分钟行情价格无效，尚未提交策略替换")
+                for key in keys:
+                    value = cash[key] + quantity[key] * price
+                    setattr(point, key, value)
+                    peaks[key] = max(peaks[key], value)
+                    drawdowns[key] = max(drawdowns[key], (1 - value / peaks[key]) * 100)
+            if cursor != len(events):
+                raise ValueError("原曲线尚未覆盖新策略成交时刻，尚未提交替换")
+            for key in keys:
+                a = state["accounts"][key]
+                if not math.isclose(cash[key], a["cash"], abs_tol=1e-6) or not math.isclose(quantity[key], a["quantity"], abs_tol=1e-10):
+                    raise ValueError("新策略成交与账户对账不一致，尚未提交替换")
+                a["peak"] = max(a["peak"], peaks[key])
+                a["max_drawdown_pct"] = max(a["max_drawdown_pct"], drawdowns[key])
+            session.execute(update(StrategyComparisonRun).where(
+                StrategyComparisonRun.id == RUN_ID).values(state=deepcopy(state)))
+
     def replace_aroon(self, expected_version, engine, replay):
         """Replace only Aroon at the original start, with atomic minute valuations."""
         state = engine.state

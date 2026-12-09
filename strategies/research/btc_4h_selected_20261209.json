@@ -1,0 +1,724 @@
+{
+  "combined_portfolio_weights": null,
+  "costs": {
+    "fee_per_fill": 0.00045,
+    "other_costs": 0
+  },
+  "count": 5,
+  "entry_notional": "1x current sleeve equity;Aroon retains three originally equal independent sleeves;no free rebalancing.",
+  "historical_period": {
+    "end": 1796601600000,
+    "start": 1503014400000
+  },
+  "historical_selection": true,
+  "independent_versions": true,
+  "name": "BTC四小时：用户当前选定五策略",
+  "not_a_guarantee_of_no_overfitting": true,
+  "price_sha256": "3c0d350ea8238b5ad508d9dc4abe43d4b7735fbd03af689be370b9fcd0c9e755",
+  "profile_ids": [
+    "donchian_structure24_blend_4h",
+    "neutral_defensive_4h",
+    "momentum_median10_step05_4h",
+    "supertrend_profitable_retry_4h",
+    "aroon_defensive_profitable_retry05_r1_ema20_4h"
+  ],
+  "profiles": [
+    {
+      "annotation": 1,
+      "base_recipe": [
+        {
+          "atr": 20,
+          "buffer": 0.25,
+          "ema": 200,
+          "entry": 120,
+          "er_length": 20,
+          "er_threshold": 0.35,
+          "exit": 60,
+          "initial": 3,
+          "normal_trail": 3,
+          "skip": 0.1,
+          "strong_trail": 4
+        }
+      ],
+      "id": "donchian_structure24_blend_4h",
+      "key": "donchian",
+      "mechanisms": {
+        "defense": [],
+        "joint": [],
+        "key": "donchian",
+        "mechanisms": [
+          [
+            "structure",
+            24
+          ],
+          [
+            "trail_vol",
+            "blend"
+          ]
+        ]
+      },
+      "name": "唐奇安：结构24＋混合ATR",
+      "node": "81e40a78d8eaf1a8",
+      "provenance": "User selected this exact version;other research variants do not overwrite this selection.",
+      "research_runner": {
+        "module": "scripts.audit_strategy_research",
+        "node": "81e40a78d8eaf1a8"
+      },
+      "stages": {
+        "final": {
+          "annual_log": 0.17973737867664769,
+          "cagr_pct": 19.69029895959693,
+          "calmar": 0.684290165088544,
+          "closed_trades": 58,
+          "fees": 6170.5318360735455,
+          "long_closed": 38,
+          "losing_stops": 40,
+          "max_drawdown_pct": 26.266251927410135,
+          "max_losing_trade_run": 6,
+          "max_same_side_losing_stop_run": 3,
+          "mean_entry_exposure": 1,
+          "protective_exits": 58,
+          "repeat_rate": 0.1896551724137931,
+          "repeated_losing_stops": 11,
+          "return_pct": 69.3898719172385,
+          "short_closed": 20
+        },
+        "train": {
+          "annual_log": 0.5108361514330696,
+          "cagr_pct": 66.66842128708251,
+          "calmar": 1.7797084074881302,
+          "closed_trades": 51,
+          "fees": 21767.553112655016,
+          "long_closed": 36,
+          "losing_stops": 24,
+          "max_drawdown_pct": 28.70336226337553,
+          "max_losing_trade_run": 3,
+          "max_same_side_losing_stop_run": 2,
+          "mean_entry_exposure": 1,
+          "protective_exits": 51,
+          "repeat_rate": 0.058823529411764705,
+          "repeated_losing_stops": 3,
+          "return_pct": 833.2969843380461,
+          "short_closed": 15
+        },
+        "validation": {
+          "annual_log": 0.31398333512978654,
+          "cagr_pct": 36.88669243676611,
+          "calmar": 1.5372661324970505,
+          "closed_trades": 33,
+          "fees": 4125.4500894210605,
+          "long_closed": 17,
+          "losing_stops": 19,
+          "max_drawdown_pct": 20.42478712646647,
+          "max_losing_trade_run": 3,
+          "max_same_side_losing_stop_run": 3,
+          "mean_entry_exposure": 1,
+          "protective_exits": 33,
+          "repeat_rate": 0.15151515151515152,
+          "repeated_losing_stops": 5,
+          "return_pct": 87.29914348598962,
+          "short_closed": 16
+        }
+      },
+      "user_selected": true,
+      "whole": {
+        "annual_log": 0.36418831696469883,
+        "cagr_pct": 43.93452417647801,
+        "calmar": 1.1824621176270964,
+        "closed_trades": 142,
+        "fees": 168134.68399575827,
+        "long_closed": 91,
+        "max_drawdown_pct": 30.799153016041902,
+        "max_losing_trade_run": 6,
+        "max_same_side_losing_stop_run": 3,
+        "mean_entry_exposure": 1,
+        "repeat_rate": 0.13380281690140844,
+        "repeated_losing_stops": 19,
+        "return_pct": 2861.031950104881,
+        "short_closed": 51
+      }
+    },
+    {
+      "annotation": 3,
+      "base_recipe": {
+        "activation": 2,
+        "atr": 20,
+        "breakeven": 0,
+        "cap": 0.04,
+        "confirm": 1,
+        "entry": 0.5,
+        "entry_gate": "none",
+        "exit": 0,
+        "extras": [
+          [
+            "impulse_exit",
+            2
+          ],
+          [
+            "zero_price",
+            40
+          ]
+        ],
+        "initial": 2.5,
+        "lookback": 180,
+        "mods": [
+          [
+            "signal",
+            "ewma60"
+          ]
+        ],
+        "profit_r": 0,
+        "profit_trail": 3,
+        "smooth": 3,
+        "trail": 4
+      },
+      "case": {
+        "base": "d6a27ac57a7cfff2",
+        "changes": [],
+        "id": "079fd2b61a501c78",
+        "key": "neutral",
+        "name": "基准"
+      },
+      "id": "neutral_defensive_4h",
+      "key": "neutral",
+      "mechanisms": {
+        "key": "neutral",
+        "recipe": {
+          "activation": 2,
+          "atr": 20,
+          "breakeven": 0,
+          "cap": 0.04,
+          "confirm": 1,
+          "entry": 0.5,
+          "entry_gate": "none",
+          "exit": 0,
+          "extras": [
+            [
+              "impulse_exit",
+              2
+            ],
+            [
+              "zero_price",
+              40
+            ]
+          ],
+          "initial": 2.5,
+          "lookback": 180,
+          "mods": [
+            [
+              "signal",
+              "ewma60"
+            ]
+          ],
+          "profit_r": 0,
+          "profit_trail": 3,
+          "smooth": 3,
+          "trail": 4
+        }
+      },
+      "name": "中性区防守版",
+      "node": "d6a27ac57a7cfff2",
+      "provenance": "User selected this exact version;other research variants do not overwrite this selection.",
+      "research_runner": {
+        "case": {
+          "base": "d6a27ac57a7cfff2",
+          "changes": [],
+          "id": "079fd2b61a501c78",
+          "key": "neutral",
+          "name": "基准"
+        },
+        "module": "scripts.research_strategy_cross_inspiration"
+      },
+      "stages": {
+        "final": {
+          "annual_log": 0.34981105760674974,
+          "cagr_pct": 41.8799451902655,
+          "calmar": 1.2137326022335824,
+          "closed_trades": 109,
+          "fees": 13244.87315384143,
+          "long_closed": 59,
+          "losing_stops": 62,
+          "max_drawdown_pct": 34.50508383246488,
+          "max_losing_trade_run": 9,
+          "max_same_side_losing_stop_run": 5,
+          "mean_entry_exposure": 1,
+          "partial_fills": 0,
+          "protective_exits": 101,
+          "repeat_rate": 0.21100917431192662,
+          "repeated_losing_stops": 23,
+          "return_pct": 178.91289518642796,
+          "short_closed": 50
+        },
+        "train": {
+          "annual_log": 0.6751260002748516,
+          "cagr_pct": 96.42804602558537,
+          "calmar": 3.3522655726377018,
+          "closed_trades": 91,
+          "fees": 55967.01490091949,
+          "long_closed": 66,
+          "losing_stops": 50,
+          "max_drawdown_pct": 28.76503783371548,
+          "max_losing_trade_run": 5,
+          "max_same_side_losing_stop_run": 5,
+          "mean_entry_exposure": 1,
+          "partial_fills": 0,
+          "protective_exits": 85,
+          "repeat_rate": 0.26373626373626374,
+          "repeated_losing_stops": 24,
+          "return_pct": 1814.2014270325105,
+          "short_closed": 25
+        },
+        "validation": {
+          "annual_log": 0.44959788181714816,
+          "cagr_pct": 56.76816654242829,
+          "calmar": 1.5184824478530412,
+          "closed_trades": 77,
+          "fees": 9672.669458740489,
+          "long_closed": 35,
+          "losing_stops": 40,
+          "max_drawdown_pct": 37.38480258543121,
+          "max_losing_trade_run": 6,
+          "max_same_side_losing_stop_run": 4,
+          "mean_entry_exposure": 1,
+          "partial_fills": 0,
+          "protective_exits": 71,
+          "repeat_rate": 0.22077922077922077,
+          "repeated_losing_stops": 17,
+          "return_pct": 145.61136844660248,
+          "short_closed": 42
+        }
+      },
+      "user_selected": true,
+      "whole": {
+        "annual_log": 0.5223551235381189,
+        "blocked_decisions": 0,
+        "cagr_pct": 68.5993701045722,
+        "calmar": 1.3972392186489158,
+        "closed_trades": 277,
+        "fees": 847189.9036489275,
+        "long_closed": 160,
+        "max_drawdown_pct": 37.38480258543122,
+        "mean_entry_exposure": 1,
+        "return_pct": 12797.041695190394,
+        "short_closed": 117
+      }
+    },
+    {
+      "annotation": 4,
+      "base_recipe": [
+        {
+          "atr": 20,
+          "cap": 0.06,
+          "confirm": 2,
+          "horizons": [
+            60,
+            180,
+            540
+          ],
+          "initial": 3,
+          "trail": 4
+        }
+      ],
+      "case": {
+        "base": "31c870536b9c80ab",
+        "changes": [],
+        "id": "3c5dca3515001f76",
+        "key": "momentum",
+        "name": "基准"
+      },
+      "id": "momentum_median10_step05_4h",
+      "key": "momentum",
+      "mechanisms": {
+        "defense": [
+          [
+            "activation",
+            2
+          ],
+          [
+            "exit_ema",
+            60
+          ],
+          [
+            "impulse",
+            2
+          ]
+        ],
+        "joint": [
+          [
+            "median_atr",
+            10
+          ],
+          [
+            "trail_step",
+            0.5
+          ]
+        ],
+        "key": "momentum",
+        "mechanisms": [
+          [
+            "trail_vol",
+            "maximum"
+          ],
+          [
+            "vote_exit",
+            "anchor"
+          ]
+        ]
+      },
+      "name": "动量：ATR中位数10＋推进0.5ATR",
+      "node": "31c870536b9c80ab",
+      "provenance": "User selected this exact version;other research variants do not overwrite this selection.",
+      "research_runner": {
+        "case": {
+          "base": "31c870536b9c80ab",
+          "changes": [],
+          "id": "3c5dca3515001f76",
+          "key": "momentum",
+          "name": "基准"
+        },
+        "module": "scripts.research_strategy_cross_inspiration"
+      },
+      "stages": {
+        "final": {
+          "annual_log": 0.353012733379226,
+          "blocked_decisions": 0,
+          "cagr_pct": 42.334926736420464,
+          "calmar": 0.744678216917418,
+          "closed_trades": 150,
+          "fees": 18321.535844694237,
+          "long_closed": 79,
+          "max_drawdown_pct": 47.40473473771206,
+          "mean_entry_exposure": 1,
+          "return_pct": 181.54368032188532,
+          "short_closed": 71
+        },
+        "train": {
+          "annual_log": 0.7843440045496923,
+          "cagr_pct": 119.09692033810111,
+          "calmar": 2.2001847859017616,
+          "closed_trades": 98,
+          "fees": 83803.35416694479,
+          "long_closed": 63,
+          "losing_stops": 29,
+          "max_drawdown_pct": 35.649005918756195,
+          "max_losing_trade_run": 5,
+          "max_same_side_losing_stop_run": 5,
+          "mean_entry_exposure": 1,
+          "protective_exits": 66,
+          "repeat_rate": 0.08163265306122448,
+          "repeated_losing_stops": 8,
+          "return_pct": 2985.8884829127005,
+          "short_closed": 35
+        },
+        "validation": {
+          "annual_log": 0.5072531524483408,
+          "cagr_pct": 66.07231706096917,
+          "calmar": 1.4858167380558958,
+          "closed_trades": 86,
+          "fees": 10682.554954058292,
+          "long_closed": 40,
+          "losing_stops": 31,
+          "max_drawdown_pct": 34.139684892233205,
+          "max_losing_trade_run": 7,
+          "max_same_side_losing_stop_run": 3,
+          "mean_entry_exposure": 1,
+          "protective_exits": 55,
+          "repeat_rate": 0.08139534883720931,
+          "repeated_losing_stops": 7,
+          "return_pct": 175.6086980798465,
+          "short_closed": 46
+        }
+      },
+      "user_selected": true,
+      "whole": {
+        "annual_log": 0.5879310880500189,
+        "blocked_decisions": 0,
+        "cagr_pct": 80.02599804393647,
+        "calmar": 1.240237059236829,
+        "closed_trades": 334,
+        "fees": 1949672.2260939418,
+        "long_closed": 182,
+        "max_drawdown_pct": 47.404734737712005,
+        "mean_entry_exposure": 1,
+        "return_pct": 23637.72097706113,
+        "short_closed": 152
+      }
+    },
+    {
+      "annotation": 5,
+      "base_recipe": [
+        {
+          "cap": 0.06,
+          "confirm": 1,
+          "factor": 2.5,
+          "initial": 2,
+          "protect_atr": 14,
+          "system_atr": 9,
+          "trail": 3
+        }
+      ],
+      "case": {
+        "base": "9f5e7a45a9ddb833",
+        "changes": [
+          [
+            "winner_retry",
+            1
+          ]
+        ],
+        "id": "65e16ba41e8036ea",
+        "key": "supertrend",
+        "name": "盈利保护退出后创新极值重进=1.0"
+      },
+      "id": "supertrend_profitable_retry_4h",
+      "key": "supertrend",
+      "mechanisms": {
+        "defense": [],
+        "joint": [
+          [
+            "trail_step",
+            1
+          ]
+        ],
+        "key": "supertrend",
+        "mechanisms": []
+      },
+      "name": "超级趋势：盈利后重进",
+      "node": "9f5e7a45a9ddb833",
+      "provenance": "User selected this exact version;other research variants do not overwrite this selection.",
+      "research_runner": {
+        "case": {
+          "base": "9f5e7a45a9ddb833",
+          "changes": [
+            [
+              "winner_retry",
+              1
+            ]
+          ],
+          "id": "65e16ba41e8036ea",
+          "key": "supertrend",
+          "name": "盈利保护退出后创新极值重进=1.0"
+        },
+        "module": "scripts.research_strategy_cross_inspiration"
+      },
+      "stages": {
+        "final": {
+          "annual_log": 0.1931568884940312,
+          "blocked_decisions": 0,
+          "cagr_pct": 21.307309580176003,
+          "calmar": 0.5950968377550325,
+          "closed_trades": 204,
+          "fees": 26342.961508852288,
+          "long_closed": 101,
+          "max_drawdown_pct": 32.458059972676736,
+          "mean_entry_exposure": 1,
+          "return_pct": 76.18810305570753,
+          "short_closed": 103
+        },
+        "train": {
+          "annual_log": 0.6416808972122489,
+          "blocked_decisions": 0,
+          "cagr_pct": 89.96713494030048,
+          "calmar": 1.5457629911540267,
+          "closed_trades": 258,
+          "fees": 156548.8599466663,
+          "long_closed": 135,
+          "max_drawdown_pct": 41.512243525327676,
+          "mean_entry_exposure": 1,
+          "return_pct": 1553.7855066295997,
+          "short_closed": 123
+        },
+        "validation": {
+          "annual_log": 0.3396007676024532,
+          "blocked_decisions": 0,
+          "cagr_pct": 40.43868019185317,
+          "calmar": 1.3364379107094395,
+          "closed_trades": 132,
+          "fees": 19586.423323806932,
+          "long_closed": 66,
+          "max_drawdown_pct": 25.41089001449969,
+          "mean_entry_exposure": 1,
+          "return_pct": 97.13856026054319,
+          "short_closed": 66
+        }
+      },
+      "user_selected": true,
+      "whole": {
+        "annual_log": 0.4333865531884004,
+        "blocked_decisions": 0,
+        "cagr_pct": 54.24723530808762,
+        "calmar": 1.0439969425501665,
+        "closed_trades": 594,
+        "fees": 1315192.9503483542,
+        "long_closed": 302,
+        "max_drawdown_pct": 41.512243525327676,
+        "mean_entry_exposure": 1,
+        "return_pct": 5536.729634118777,
+        "short_closed": 292
+      }
+    },
+    {
+      "base_recipe": [
+        {
+          "cap": 0.06,
+          "confirm": 2,
+          "exit": 0,
+          "initial": 1.75,
+          "length": 77,
+          "protect_atr": 14,
+          "threshold": 70,
+          "trail": 3,
+          "volume": 1.2
+        },
+        {
+          "cap": 0.06,
+          "confirm": 2,
+          "exit": 0,
+          "initial": 1.75,
+          "length": 77,
+          "protect_atr": 14,
+          "threshold": 80,
+          "trail": 3,
+          "volume": 1.2
+        },
+        {
+          "cap": 0.06,
+          "confirm": 2,
+          "exit": 0,
+          "initial": 1.75,
+          "length": 77,
+          "protect_atr": 14,
+          "threshold": 90,
+          "trail": 3,
+          "volume": 1.2
+        }
+      ],
+      "id": "aroon_defensive_profitable_retry05_r1_ema20_4h",
+      "key": "aroon_v2",
+      "mechanisms": {
+        "defense": [
+          [
+            "activation",
+            1
+          ],
+          [
+            "exit_ema",
+            20
+          ]
+        ],
+        "joint": [
+          [
+            "profit_shock",
+            1
+          ],
+          [
+            "trail_step",
+            1
+          ]
+        ],
+        "key": "aroon_v2",
+        "mechanisms": [
+          [
+            "extreme_gap",
+            1
+          ],
+          [
+            "structure",
+            6
+          ]
+        ]
+      },
+      "name": "Aroon低回撤＋盈利后重进＋1R启动＋EMA20",
+      "node": "b5280bb9233a7e59",
+      "provenance": "用户于2026-12-09明确选择低回撤＋盈利后重进＋1R启动＋EMA20；其他四个版本不变。",
+      "research_runner": {
+        "module": "app.domain.selected_comparison",
+        "source": ".runtime/tasks/aroon-defensive-reentry-r-combinations-20261209/results.json",
+        "variant": "r1_ema20"
+      },
+      "stages": {
+        "final": {
+          "annual_log": 0.1830379902224365,
+          "cagr_pct": 20.08600281538516,
+          "calmar": 1.455910832184938,
+          "closed_trades": 130,
+          "fees": 5554.340245901481,
+          "max_drawdown_pct": 12.572060470746326,
+          "mean_entry_exposure": 1,
+          "return_pct": 71.03721624658293,
+          "winning_retry_closed": 1
+        },
+        "train": {
+          "annual_log": 0.4482155702810549,
+          "cagr_pct": 56.55161380348126,
+          "calmar": 2.1561498217815087,
+          "closed_trades": 176,
+          "fees": 18273.10589987735,
+          "max_drawdown_pct": 20.787774845382444,
+          "mean_entry_exposure": 1,
+          "return_pct": 609.7583123691777,
+          "winning_retry_closed": 8
+        },
+        "validation": {
+          "annual_log": 0.3157246814540183,
+          "cagr_pct": 37.12526723586624,
+          "calmar": 2.3990356699697393,
+          "closed_trades": 70,
+          "fees": 3122.0784495038292,
+          "max_drawdown_pct": 13.160482997653833,
+          "mean_entry_exposure": 1,
+          "return_pct": 87.9521380095918,
+          "winning_retry_closed": 2
+        }
+      },
+      "user_selected": true,
+      "whole": {
+        "annual_log": 0.34068374972125043,
+        "cagr_pct": 40.59085515779875,
+        "calmar": 1.6388658827374492,
+        "closed_trades": 376,
+        "fees": 121685.21709113254,
+        "max_drawdown_pct": 20.787774845382444,
+        "mean_entry_exposure": 1,
+        "return_pct": 2279.450908636326,
+        "winning_retry_closed": 11
+      },
+      "replaces_profile_id": "aroon_defensive_profitable_retry05_4h",
+      "execution_extension": {
+        "type": "profitable_native_signal_reentry",
+        "buffer_atr": 0.5,
+        "maximum_extra_entries_per_signal_regime": 1,
+        "requires_previous_net_profitable_protective_exit": true,
+        "original_entry_filters_preserved": true
+      }
+    }
+  ],
+  "schema_version": 1,
+  "selected_at": "2026-12-09",
+  "supersedes": "strategies/research/btc_4h_selected_six_20261209.json",
+  "selection_update": {
+    "date": "2026-12-09",
+    "reason": "Aroon选择低回撤＋盈利后重进＋1R启动＋EMA20，其他四个不变。",
+    "replaced_profile_id": "aroon_defensive_profitable_retry05_4h",
+    "selected_profile_id": "aroon_defensive_profitable_retry05_r1_ema20_4h",
+    "other_four_unchanged": true
+  },
+  "selection_history": [
+    {
+      "date": "2026-12-09",
+      "reason": "Aroon原版退出主选，保留此前用户选定的Aroon低回撤版；盈利后重进增强版仍是独立研究备选。",
+      "retired_profile_id": "aroon_original_4h",
+      "retired_role": "historical_comparison",
+      "retained_aroon_profile_id": "aroon_defensive_4h",
+      "no_reentry_upgrade_applied": true
+    },
+    {
+      "date": "2026-12-09",
+      "reason": "用户明确选择Aroon低回撤＋盈利后重进版本，重进缓冲0.5ATR。超级趋势保留既有推进门槛，当前仅比较删除前后。",
+      "replaced_profile_id": "aroon_defensive_4h",
+      "selected_profile_id": "aroon_defensive_profitable_retry05_4h",
+      "aroon_profitable_reentry_applied": true,
+      "supertrend_configuration_changed": false
+    }
+  ],
+  "selection_revision": 3
+}

@@ -5,7 +5,8 @@ import asyncio
 import math
 import time
 
-from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, SYMBOL, STEP, RECIPE_VERSION, SLEEVES, BASE_SLEEVES, NAMES
+from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, SYMBOL, STEP, SLEEVES, BASE_SLEEVES, NAMES
+from app.domain.selected_comparison import SelectedComparison, restore_comparison, RECIPE_VERSION
 from app.infra.executor import run_database
 from app.infra.persistence.strategy_comparison_repository import ComparisonConflict
 from app.services.periodic_task import PeriodicTask
@@ -36,9 +37,9 @@ class StrategyComparisonRuntime:
                     max_drawdown_pct=0.0, fees=0.0, realized_pnl=0.0, closed_trades=0, quantity=0.0,
                     position="flat", entry_price=None, stop=None, pending=None,
                     timeframe="4h") for key in SLEEVES])
-        engine = ForwardComparison(row["state"])
+        engine = restore_comparison(row["state"])
         return dict(status=row["status"], symbol=SYMBOL, timeframe="4h", initial_equity=INITIAL,
-            commission_pct=FEE * 100, recipe_version=RECIPE_VERSION, started_at=row["started_at"],
+            commission_pct=FEE * 100, recipe_version=engine.state["recipe_version"], started_at=row["started_at"],
             updated_at=row["updated_at"], stopped_at=row["stopped_at"], price=engine.state["price"],
             last_error=row["last_error"], can_start=False, can_stop=controls and row["status"] == "running",
             accounts=engine.snapshot())
@@ -61,7 +62,7 @@ class StrategyComparisonRuntime:
         warmup = [b.model_dump() for b in history.bars if b.closed and b.closeTime <= now]
         if len(warmup) < 541:
             raise ValueError("四小时历史行情不足541根，未启动跟踪")
-        engine = ForwardComparison.create(started_at=now, price=latest.close, warmup=warmup)
+        engine = SelectedComparison.create(started_at=now, price=latest.close, warmup=warmup)
         await run_database(lambda: self.repository.create(engine))
         self.initial_error = None
 
@@ -88,7 +89,7 @@ class StrategyComparisonRuntime:
                 raise
 
     async def _advance_locked(self, row):
-        engine = ForwardComparison(row["state"])
+        engine = restore_comparison(row["state"])
         engine.state["accounts"].pop("ema20_5m", None)
         engine.state.pop("ema20_5m", None)
         version = row["version"]
@@ -118,10 +119,36 @@ class StrategyComparisonRuntime:
             if len(data.bars) < 1000 or not latest.closed:
                 if now - engine.state["observed_at"] > 120_000:
                     raise ValueError("最新行情已过期，等待行情恢复后继续")
-                engine, version = await self._include_missing_sleeves(engine, version, latest.model_dump())
-                return await self._upgrade_aroon(engine, version, latest.model_dump())
+                if engine.state["recipe_version"] != RECIPE_VERSION:
+                    return await self._upgrade_selected(engine, version, latest.model_dump())
+                return engine, version
         # The next periodic tick continues from the last committed candle.
         return engine, version
+
+    async def _upgrade_selected(self, engine, version, latest):
+        anchor, cutoff = engine.state["started_at"], engine.state["observed_at"]
+        data = await self.market.bars(SYMBOL, "4h", limit=1500, end=anchor)
+        warmup = [b.model_dump() for b in data.bars if b.closed and b.closeTime <= anchor]
+        if len(warmup) < 541:
+            raise ValueError("原跟踪起点之前的预热K线不足541根，尚未替换策略")
+        benchmark = engine.state["accounts"]["buy_hold"]
+        replay = SelectedComparison.create(started_at=anchor, price=benchmark["entry_price"], warmup=warmup)
+        cursor = replay.state["through"] + STEP
+        while cursor <= latest["time"]:
+            page = await self.market.bars(SYMBOL, "4h", limit=1000, start=cursor, end=cutoff)
+            bars = [b.model_dump() for b in page.bars if cursor <= b.time < latest["time"] and b.closed and b.closeTime <= cutoff]
+            if not bars or bars[-1]["time"] + STEP >= latest["time"]:
+                bars.append(latest)
+            if bars[0]["time"] != cursor or any(y["time"] - x["time"] != STEP for x, y in zip(bars, bars[1:])):
+                raise ValueError("原跟踪期间K线尚未补齐，尚未替换策略")
+            for bar in bars:
+                replay.process(bar, observed_at=bar["closeTime"] if bar["closed"] else cutoff)
+            cursor = bars[-1]["time"] + STEP
+        if replay.state["through"] != engine.state["through"] or replay.state["current_open"] != engine.state["current_open"]:
+            raise ValueError("新策略重放尚未追上当前跟踪时刻")
+        await run_database(lambda: self.repository.replace_selected(version, engine, replay))
+        replay.fills.clear()
+        return replay, version + 1
 
     async def _include_missing_sleeves(self, engine, version, latest):
         missing = tuple(key for key in SLEEVES if key not in engine.sleeves)

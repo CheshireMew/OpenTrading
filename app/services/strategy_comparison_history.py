@@ -7,7 +7,8 @@ import json
 import math
 from pathlib import Path
 
-from app.domain.strategy_comparison import NAMES, RECIPE_VERSION
+from app.domain.strategy_comparison import NAMES
+from app.domain.selected_comparison import RECIPE_VERSION
 
 HISTORY_PATH = Path(__file__).resolve().parents[2] / "strategies/history/btc_4h_comparison.json.gz"
 

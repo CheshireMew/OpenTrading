@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.contracts.chart_workspace import ChartBars, ChartSymbol
 from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, STEP, SYMBOL
+from app.domain.selected_comparison import SelectedComparison, RECIPE_VERSION, PROFILE_IDS
 from app.infra.persistence.strategy_comparison_repository import StrategyComparisonRepository, ComparisonConflict
 from app.public_site import public_route
 from app.routers.strategy_comparison import router, service
@@ -295,11 +296,12 @@ async def test_runtime_recovers_positions_without_redeposit_after_restart(instal
 
 
 @pytest.mark.asyncio
-async def test_neutral_replays_original_run_candles_without_resetting_other_sleeves(installed_database_runtime):
+async def test_selected_upgrade_replays_original_run_and_keeps_benchmark(installed_database_runtime):
     market = FakeMarket()
     original_start = market.now
-    expected = ForwardComparison.create(started_at=original_start, price=160, warmup=history())
-    legacy = deepcopy(expected.state)
+    expected = SelectedComparison.create(started_at=original_start, price=160, warmup=history())
+    original = ForwardComparison.create(started_at=original_start, price=160, warmup=history())
+    legacy = deepcopy(original.state)
     legacy['accounts'].pop('neutral')
     legacy['indicator'].pop('neutral_score')
     old = ForwardComparison(legacy)
@@ -319,8 +321,15 @@ async def test_neutral_replays_original_run_candles_without_resetting_other_slee
     await runtime.tick()
     saved = repo.read()
     assert saved['started_at'] == original_start
-    assert saved['state']['accounts'] == expected.state['accounts']
-    assert saved['state']['indicator']['neutral_score'] == expected.state['indicator']['neutral_score']
+    for key, account in expected.state['accounts'].items():
+        # Replacement also restores minute-observed drawdowns, which can be
+        # deeper than a replay marked only at four-hour candle closes.
+        actual = saved['state']['accounts'][key]
+        assert {k:v for k,v in actual.items() if k != 'max_drawdown_pct'} == {k:v for k,v in account.items() if k != 'max_drawdown_pct'}
+        assert actual['max_drawdown_pct'] >= account['max_drawdown_pct']
+    assert saved['state']['recipe_version'] == RECIPE_VERSION
+    assert saved['state']['profiles'] == PROFILE_IDS
+    assert saved['state']['legs'] == expected.state['legs']
     fills = repo.fills(limit=100)
     neutral = [fill for fill in fills if fill['sleeve'] == 'neutral']
     assert len(neutral) == 1 and neutral[0]['time'] == candles[1]['time']
@@ -330,7 +339,7 @@ async def test_neutral_replays_original_run_candles_without_resetting_other_slee
     for original in original_points:
         # The curve includes both a synthetic0%anchor and the first actual
         # sample (benchmark entry fee) at the same activation timestamp.
-        assert any(all(point[key] == value for key, value in original.items() if key != 'neutral')
+        assert any(all(point[key] == value for key, value in original.items() if key in ('time', 'buy_hold'))
                    for point in repo.curve() if point['time'] == original['time'])
     assert any(point['neutral'] is not None and point['time'] >= candles[0]['closeTime'] for point in repo.curve())
     before = deepcopy(saved['state']['accounts'])
@@ -354,8 +363,7 @@ async def test_market_failure_keeps_last_committed_account(installed_database_ru
 
 
 @pytest.mark.asyncio
-async def test_aroon_upgrade_replays_entries_once_and_preserves_other_accounts(installed_database_runtime):
-    from app.domain.comparison_aroon import VERSION
+async def test_selected_upgrade_replays_aroon_entries_once_and_tracks_minute_quotes(installed_database_runtime):
     market = FakeMarket()
     original = engine()
     legacy = deepcopy(original.state)
@@ -368,14 +376,15 @@ async def test_aroon_upgrade_replays_entries_once_and_preserves_other_accounts(i
                bar(601, 174, open=170, low=169, closed=False)]
     market.rows = history()+candles
     market.now = candles[-1]['time']+5000
-    expected = engine()
+    expected = SelectedComparison.create(started_at=original.state['started_at'], price=160, warmup=history())
     for b in candles:
         expected.process(b, observed_at=b['closeTime'] if b['closed'] else market.now)
     runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
     await runtime.tick()
     saved = repo.read()
     assert saved['started_at'] == original.state['started_at']
-    assert saved['state']['aroon_portfolio']['version'] == VERSION
+    assert saved['state']['recipe_version'] == RECIPE_VERSION
+    assert set(saved['state']['legs']) >= {'aroon_v2_70', 'aroon_v2_80', 'aroon_v2_90'}
     for key in ('donchian','momentum','neutral','supertrend','buy_hold'):
         assert saved['state']['accounts'][key] == expected.state['accounts'][key]
     fills = repo.fills(limit=100)

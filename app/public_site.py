@@ -21,6 +21,8 @@ PUBLIC_READS = {
     "chart_replay_bars",
     "chart_quotes",
     "chart_funding",
+    "chart_derivatives",
+    "chart_derivatives_track",
     "chart_capabilities",
     "chart_stream",
     "get_asset_research",

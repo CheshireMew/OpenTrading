@@ -28,7 +28,8 @@ GROUP_WEIGHTS: dict[str, float] = {
 }
 
 GROUP_DESCRIPTIONS: dict[str, str] = {
-    "policy": "Fed 资产负债表、TGA 和 ON RRP 是美元流动性的核心水位。",
+    "policy": "Fed 总资产与 TGA 的历史相对位置；资金变化另见供给评估。",
+    "buffer": "直接观察银行准备金和 ON RRP 缓冲；余额不单独代表宽松或紧张。",
     "funding": "SOFR-IORB 利差和 SRF 使用量直接刻画美元融资管道压力。",
     "credit": "银行现金缓冲和信用利差衡量中介体系是否正在收紧。",
     "risk": "VIX、美元指数和 10 年期实际利率作为同期压力背景信号。",
@@ -50,18 +51,13 @@ FRESHNESS_DAYS_BY_FREQUENCY: dict[str, int] = {
 SCORED_DEFINITIONS: tuple[LiquidityIndicatorDefinition, ...] = (
     LiquidityIndicatorDefinition(
         "FED_BALANCE", "美联储资产负债表", "Fed Balance", "policy", "政策与准备金池",
-        1.0, "lower_tightens", "联储资产端下降代表基础流动性被抽走。", "M USD",
+        1.0, "lower_tightens", "联储总资产是供给背景，变动不等于银行准备金同额变动。", "M USD",
         "fred", "WALCL", "weekly",
     ),
     LiquidityIndicatorDefinition(
         "TGA", "美国财政部现金账户", "TGA", "policy", "政策与准备金池",
-        1.0, "higher_tightens", "TGA 上升会从银行体系抽走准备金。", "M USD",
+        1.0, "higher_tightens", "余额增加通常吸收银行体系资金，需结合 ON RRP 与准备金变化。", "M USD",
         "treasury", None, "daily",
-    ),
-    LiquidityIndicatorDefinition(
-        "ONRRP", "隔夜逆回购", "ON RRP", "policy", "政策与准备金池",
-        1.0, "higher_tightens", "ON RRP 余额上升代表现金停留在联储设施内。", "B USD",
-        "fred", "RRPONTSYD", "daily",
     ),
     LiquidityIndicatorDefinition(
         "SOFR_IORB", "SOFR-IORB 利差", "SOFR-IORB", "funding", "融资与管道",
@@ -70,7 +66,7 @@ SCORED_DEFINITIONS: tuple[LiquidityIndicatorDefinition, ...] = (
     ),
     LiquidityIndicatorDefinition(
         "SRF_USAGE", "SRF 使用量", "SRF Usage", "funding", "融资与管道",
-        1.0, "higher_tightens", "常备回购工具使用量上升代表市场需要央行回购流动性。", "B USD",
+        1.0, "higher_tightens", "央行回购融资使用量；结合持续性与利差观察，不能只凭一次使用判断紧张。", "B USD",
         "derived", None, "daily",
     ),
     LiquidityIndicatorDefinition(
@@ -101,6 +97,16 @@ SCORED_DEFINITIONS: tuple[LiquidityIndicatorDefinition, ...] = (
 )
 
 DISPLAY_DEFINITIONS: tuple[LiquidityIndicatorDefinition, ...] = SCORED_DEFINITIONS + (
+    LiquidityIndicatorDefinition(
+        "RESERVES", "银行准备金（周均）", "Reserves", "buffer", "准备金与缓冲",
+        0.0, "lower_tightens", "银行在美联储的准备金周均值，按周三结束的一周发布；结合变化与融资价格判断充足程度。", "M USD",
+        "fred", "WRESBAL", "weekly", False,
+    ),
+    LiquidityIndicatorDefinition(
+        "ONRRP", "隔夜逆回购", "ON RRP", "buffer", "准备金与缓冲",
+        0.0, "context_dependent", "余额是可释放缓冲，下降是一次资金变化；接近零不再提供持续宽松分数，也不单独证明准备金短缺。", "B USD",
+        "fred", "RRPONTSYD", "daily", False,
+    ),
     LiquidityIndicatorDefinition(
         "NET_LIQUIDITY", "净流动性", "Net Liquidity", "policy", "补充观察",
         0.0, "lower_tightens", "Fed 总资产减 TGA 与 ON RRP 后的观察项，不纳入综合评分。", "M USD",

@@ -9,6 +9,8 @@ const options={timeout:45000,skip:process.env.OPENTRADING_TEST_COLLECT==='1'||!p
 test('saved libraries run in the real tester and remain versioned in its stored request',options,async()=>{
   session??=await browserSession()
   const page=await session.page(await session.context())
+  session.respond('/api/v1/chart-workspace/bars', request =>
+    page.evaluate(`return await (await window.fetch(input.url,{signal:new AbortController().signal})).json()`, {url:request.url}))
   try{
     const result=await page.evaluate(`
       const {createApp,nextTick}=await import('/test/helpers/vuePage.ts');

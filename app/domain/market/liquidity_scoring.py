@@ -222,7 +222,7 @@ class LiquidityScoreEngine:
         target = (current_date - timedelta(days=change_days)).timestamp()
         previous_index = int(np.searchsorted(timestamps[:end], target, side="right")) - 1
         previous = float(values[max(0, previous_index)])
-        change = None if previous == 0 else (current_value - previous) / abs(previous) * 100.0
+        change = None if previous == 0 or definition.indicator_id == "SOFR_IORB" else (current_value - previous) / abs(previous) * 100.0
         base.update(
             {
                 "current_value": current_value,
@@ -230,6 +230,7 @@ class LiquidityScoreEngine:
                 "z_score": round(z_score, 4),
                 "percentile": round(percentile, 4),
                 "change_pct": None if change is None else round(change, 4),
+                "change_value": round(current_value - previous, 4),
                 "last_updated": current_date.isoformat(),
                 "data_lag_days": max(0, (as_of.date() - current_date.date()).days),
             }
@@ -268,15 +269,16 @@ class LiquidityScoreEngine:
 
     @staticmethod
     def state(score: float | None) -> tuple[str, str]:
+        """Name only the historical rank, never the economic liquidity regime."""
         if score is None:
             return "等待数据", "neutral"
         if score <= PRESSURE_PERCENTILES["support"]:
-            return "流动性宽松", "support"
+            return "历史压力较低", "neutral"
         if score < PRESSURE_PERCENTILES["neutral"]:
-            return "中性偏松", "support"
+            return "历史压力中低", "neutral"
         if score < PRESSURE_PERCENTILES["pressure"]:
-            return "中性偏紧", "pressure"
-        return "流动性收紧", "pressure"
+            return "历史压力中高", "pressure"
+        return "历史压力较高", "pressure"
 
     @staticmethod
     def alerts(components: list[dict[str, Any]], *, change_days: int) -> list[str]:
@@ -285,10 +287,12 @@ class LiquidityScoreEngine:
             return ["尚无足够宏观历史，完成数据刷新后才能生成美元流动性评分。"]
         output = []
         for item in valid[:4]:
-            direction = "收紧压力" if item["score"] >= 50 else "流动性缓和"
+            direction = "高于历史中枢" if item["score"] >= 50 else "低于历史中枢"
             change = "--" if item["change_pct"] is None else f"{item['change_pct']:+.2f}%"
+            if item["indicator_id"] == "SOFR_IORB" and item.get("change_value") is not None:
+                change = f"{item['change_value']:+.2f} bp"
             output.append(
-                f"{item['name']}当前指向{direction}，压力贡献 {(item.get('contribution') or 0.0):+.2f}，"
+                f"{item['name']}{direction}，历史压力贡献 {(item.get('contribution') or 0.0):+.2f}，"
                 f"{change_days} 日变化 {change}。"
             )
         return output
@@ -301,57 +305,12 @@ class LiquidityScoreEngine:
         *,
         change_days: int,
     ) -> dict[str, Any]:
-        base = {
-            "indicator_id": definition.indicator_id,
-            "name": definition.name,
-            "short_label": definition.short_label,
-            "group": definition.group_id,
-            "group_label": definition.group_label,
-            "group_description": GROUP_DESCRIPTIONS.get(definition.group_id),
-            "weight": definition.raw_weight,
-            "effective_weight": 0.0,
-            "polarity": definition.polarity,
-            "current_value": None,
-            "score": None,
-            "z_score": None,
-            "percentile": None,
-            "contribution": None,
-            "change_pct": None,
-            "last_updated": None,
-            "data_lag_days": None,
-            "missing_reason": None,
-        }
-        if len(points) < 3:
-            base["missing_reason"] = "insufficient_history"
-            return base
-        points = sorted(points)
-        current_date, current_value = points[-1]
-        sample = [value for item_date, value in points if item_date >= as_of - timedelta(days=3650)]
-        if len(sample) < 3:
-            base["missing_reason"] = "insufficient_window"
-            return base
-        if definition.group_id == "risk":
-            risk_sample = [value for item_date, value in points if item_date >= as_of - timedelta(days=730)]
-            percentile = self._pressure_percentile(current_value, risk_sample, definition.polarity)
-            z_score = self._percentile_to_z(percentile)
-            indicator_score = percentile
-        else:
-            z_score = self._pressure_z(current_value, sample, definition.polarity)
-            percentile = self._pressure_percentile(current_value, sample, definition.polarity)
-            indicator_score = self._z_to_score(z_score)
-        change = self._change_pct(points, lookback_days=change_days)
-        base.update(
-            {
-                "current_value": current_value,
-                "score": round(max(0.0, min(100.0, indicator_score)), 4),
-                "z_score": round(z_score, 4),
-                "percentile": round(percentile, 4),
-                "change_pct": None if change is None else round(change, 4),
-                "last_updated": current_date.isoformat(),
-                "data_lag_days": max(0, (as_of.date() - current_date.date()).days),
-            }
+        # Keep the single-indicator entry point subject to the same as-of and
+        # freshness rules as the vectorized snapshot path.
+        return self._indicator_score_prepared(
+            definition, self._prepare_points({definition.indicator_id: points})[definition.indicator_id],
+            as_of, change_days=change_days,
         )
-        return base
 
     @staticmethod
     def _weekly_sample_dates(dates: list[datetime]) -> list[datetime]:

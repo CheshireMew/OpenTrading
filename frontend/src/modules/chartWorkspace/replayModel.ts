@@ -121,6 +121,7 @@ export class ReplayAccount {
   margin:MarginSettings=cashMargin()
   price = 0
   private closedProfit = 0
+  history = {profit:0,fees:0,funding:0,costs:{spread:0,slippage:0,impact:0}}
   lastError = ''
   private sequence = 0
   private orderSequence = 0
@@ -129,11 +130,11 @@ export class ReplayAccount {
   get side() { return this.position?.side ?? this.pending?.side }
   get used() { const p=this.position;return p?p.margin?p.margin.mode==='cross'?p.quantity*this.price*this.pointValue/p.margin.leverage:p.margin.collateral-p.margin.funding:p.quantity*p.price*this.pointValue:0 }
   get reserved() { return this.pendingOrders.reduce((sum, order) => sum + this.reservation(order), 0) }
-  get realized() { return this.closedProfit - (this.position?.entryFee ?? 0) - this.funding.reduce((sum, row) => sum + row.payment, 0) }
-  get fees() { return this.trades.reduce((sum, row) => sum + (row.entryFee ?? 0) + (row.exitFee ?? 0), 0) + (this.position?.entryFee ?? 0) }
+  get realized() { return this.closedProfit - this.history.funding - (this.position?.entryFee ?? 0) - this.funding.reduce((sum, row) => sum + row.payment, 0) }
+  get fees() { return this.history.fees + this.trades.reduce((sum, row) => sum + (row.entryFee ?? 0) + (row.exitFee ?? 0), 0) + (this.position?.entryFee ?? 0) }
   get priceCosts(){
     const fills=[...this.entryLedger.map(row=>row.execution),...this.trades.map(row=>row.exitExecution)]
-    return {spread:fills.reduce((sum,fill)=>sum+(fill?.spreadCost??0),0),slippage:fills.reduce((sum,fill)=>sum+(fill?.slippageCost??0),0),impact:fills.reduce((sum,fill)=>sum+(fill?.impactCost??0),0)}
+    return {spread:this.history.costs.spread+fills.reduce((sum,fill)=>sum+(fill?.spreadCost??0),0),slippage:this.history.costs.slippage+fills.reduce((sum,fill)=>sum+(fill?.slippageCost??0),0),impact:this.history.costs.impact+fills.reduce((sum,fill)=>sum+(fill?.impactCost??0),0)}
   }
   get balance() { return this.initialBalance + this.realized }
   get available() { return this.availableFunds?.() ?? this.balance+(this.position?.margin?.mode==='cross'?this.unrealized:0) - this.used - this.reserved }
@@ -196,14 +197,16 @@ export class ReplayAccount {
     this.pendingOrders = []; this.entries = []; this.entryLedger = []; this.funding = []; this.trades = []; this.price = price; this.closedProfit = 0; this.lastError = ''
   }
   snapshot() {
-    return JSON.parse(JSON.stringify({pendingOrders:this.pendingOrders,position:this.position,entries:this.entries,entryLedger:this.entryLedger,funding:this.funding,trades:this.trades,price:this.price,initialBalance:this.initialBalance,costs:this.costs,margin:this.margin,pointValue:this.pointValue})) as {
-      pendingOrders:ReplayOrder[];position?:ReplayPosition;entries:ReplayEntry[];entryLedger:ReplayEntry[];funding:FundingPayment[];trades:ReplayTrade[];price:number;initialBalance:number;costs:ExecutionCosts;margin:MarginSettings;pointValue?:number
+    return JSON.parse(JSON.stringify({pendingOrders:this.pendingOrders,position:this.position,entries:this.entries,entryLedger:this.entryLedger,funding:this.funding,trades:this.trades,price:this.price,initialBalance:this.initialBalance,costs:this.costs,margin:this.margin,pointValue:this.pointValue,history:this.history})) as {
+      pendingOrders:ReplayOrder[];position?:ReplayPosition;entries:ReplayEntry[];entryLedger:ReplayEntry[];funding:FundingPayment[];trades:ReplayTrade[];price:number;initialBalance:number;costs:ExecutionCosts;margin:MarginSettings;pointValue?:number;history?:ReplayAccount['history']
     }
   }
-  restore(state: { pending?: ReplayOrder; pendingOrders?: ReplayOrder[]; position?: ReplayPosition; entries?: ReplayEntry[]; entryLedger?: ReplayEntry[]; funding?: FundingPayment[]; trades: ReplayTrade[]; price: number; initialBalance?:number;costs?:ExecutionCosts;margin?:MarginSettings;pointValue?:number }) {
+  restore(state: { pending?: ReplayOrder; pendingOrders?: ReplayOrder[]; position?: ReplayPosition; entries?: ReplayEntry[]; entryLedger?: ReplayEntry[]; funding?: FundingPayment[]; trades: ReplayTrade[]; price: number; initialBalance?:number;costs?:ExecutionCosts;margin?:MarginSettings;pointValue?:number;history?:ReplayAccount['history'] }) {
     this.pointValue=state.pointValue??1
     this.draft = undefined; this.pendingOrders = state.pendingOrders ?? (state.pending ? [state.pending] : []); this.position = state.position
     this.trades = state.trades; this.price = state.price; this.closedProfit = state.trades.reduce((sum, trade) => sum + trade.profit, 0)
+    this.history = state.history ?? {profit:0,fees:0,funding:0,costs:{spread:0,slippage:0,impact:0}}
+    this.closedProfit += this.history.profit
     this.entries = state.entries ?? []
     this.entryLedger = state.entryLedger ?? [...this.entries]; this.funding = state.funding ?? []
     if(state.initialBalance!==undefined)this.initialBalance=state.initialBalance

@@ -87,6 +87,27 @@ async def frontend_fallback(full_path: str, request: Request):
     return FileResponse(str(FRONTEND_INDEX_FILE))
 
 
+def remote_data_routes():
+    from app.public_site import PUBLIC_READS, PUBLIC_CURRENCY_ROUTES, PUBLIC_COMPUTATIONS, public_route
+
+    names = (PUBLIC_READS | PUBLIC_CURRENCY_ROUTES | PUBLIC_COMPUTATIONS) - {
+        "get_config", "get_tools_contract", "workspace_defaults", "chart_capabilities",
+        "chart_derivatives_track",
+    }
+    controls = {"start_strategy_comparison", "stop_strategy_comparison"}
+    routes = []
+    for source in (chart_workspace.router, strategy_comparison.router, *market.MARKET_ROUTERS,
+                   tools.router, research.router, config_router.router):
+        prefix = f"{API_PREFIX}/tools" if source is tools.router else API_PREFIX
+        for route in source.routes:
+            methods = getattr(route, "methods", None)
+            name = getattr(route, "name", "")
+            module = getattr(getattr(route, "endpoint", None), "__module__", "")
+            if methods and (name in names | controls or module.startswith("app.routers.market.") and public_route(route)):
+                routes.append((prefix + route.path, methods, name))
+    return routes
+
+
 def register_app_routes(app: FastAPI, *, role: RuntimeRole) -> None:
     if runtime_role_has_target(role, "api"):
         if settings.PUBLIC_SITE:

@@ -76,6 +76,26 @@ class AppSettings(BaseSettings):
     APP_RUNTIME_ROLE: str = "api"
     PUBLIC_SITE: bool = False
     PUBLIC_HOST: str = "trade.blacknico.com"
+    REMOTE_DATA_SERVER_URL: str = ""
+    REMOTE_DATA_REFRESH_SECONDS: int = Field(default=1800, ge=60, le=86400)
+
+    @property
+    def uses_remote_data(self) -> bool:
+        return bool(self.REMOTE_DATA_SERVER_URL) and not self.PUBLIC_SITE
+
+    @field_validator("REMOTE_DATA_SERVER_URL", mode="before")
+    @classmethod
+    def normalize_remote_data_server(cls, value: Any) -> str:
+        from urllib.parse import urlsplit
+
+        origin = str(value or "").strip().rstrip("/")
+        if not origin:
+            return ""
+        parsed = urlsplit(origin)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.path
+                or parsed.query or parsed.fragment or parsed.username or parsed.password):
+            raise ValueError("REMOTE_DATA_SERVER_URL 请填写服务器根地址，例如 https://trade.blacknico.com")
+        return origin
 
     RATE_LIMIT_DEFAULT: str = "60/minute"
     RATE_LIMIT_HEAVY: str = "10/minute"
@@ -193,6 +213,9 @@ class AppSettings(BaseSettings):
     PINE_RUN_QUEUE_LIMIT: int = Field(default=8, ge=0, le=100)
     PINE_RUN_TIMEOUT_SECONDS: float = Field(default=300, gt=0, le=3600)
     PINE_RUN_QUEUE_TIMEOUT_SECONDS: float = Field(default=600, gt=0, le=7200)
+    PINE_RUN_MAX_BARS: int = Field(default=250_000, ge=1000, le=2_000_000)
+    PINE_RUN_MAX_INPUT_BYTES: int = Field(default=64 * 1024**2, ge=1024**2, le=512 * 1024**2)
+    PINE_RUN_MEMORY_MB: int = Field(default=1024, ge=256, le=8192)
     STRATEGY_COMPARISON_AUTOSTART: bool = False
     WEB_PUSH_SUBJECT: str = ''
     WEB_PUSH_MAX_SYMBOLS: int = Field(default=128, ge=1, le=1000)

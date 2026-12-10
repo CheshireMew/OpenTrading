@@ -262,8 +262,8 @@ class StrategyComparisonRuntime:
             engine.stop(at=now)
             await run_database(lambda: self.repository.commit(version, engine, [self.repository.sample(engine)]))
 
-    async def curve(self, since=None):
-        return {"points": await run_database(lambda: self.repository.curve(since))}
+    async def curve(self, since=None, *, until=None, limit=1800):
+        return {"points": await run_database(lambda: self.repository.curve(since, until=until, limit=limit))}
 
     async def fills(self, offset=0, limit=30):
         items = await run_database(lambda: self.repository.fills(offset=offset, limit=limit + 1))

@@ -9,6 +9,7 @@ from config.settings import BASE_DIR as ROOT
 
 
 BUNDLED_LIBRARIES = (
+    "frontend/src/modules/chartWorkspace/pineInput.mjs",
     "frontend/src/modules/chartWorkspace/pineComputation.mjs",
     "frontend/src/modules/chartWorkspace/strategyAnalysis.mjs",
     "frontend/src/modules/chartWorkspace/pineHistory.mjs",

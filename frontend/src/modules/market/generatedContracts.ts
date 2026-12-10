@@ -256,6 +256,7 @@ export interface SignalLabLiquidityResponse {
   alerts: Array<string>
   indicators: Array<SignalLabIndicator>
   components: Array<SignalLabPressureComponent>
+  assessment: SignalLabLiquidityAssessment
   [key: string]: unknown
 }
 
@@ -272,6 +273,7 @@ export interface SignalLabIndicator {
   is_scored: boolean
   description: string
   history: Array<SignalLabPoint>
+  source_dates?: { [key: string]: string }
 }
 
 export interface SignalLabInventoryResponse {
@@ -711,6 +713,43 @@ export interface SignalLabDownload {
   download_url?: string | null
 }
 
+export interface SignalLabLiquidityAssessment {
+  state_code: string
+  state: string
+  tone: string
+  quality: "observed" | "partial" | "policy_transition"
+  change_days: number
+  metrics: { [key: string]: SignalLabLiquidityMetric }
+  panels: Array<SignalLabLiquidityPanel>
+  issues: Array<SignalLabLiquidityMessage>
+  funding_median_bp: number | null
+  policy_transition: boolean
+  buffer_ratio_pct: number | null
+  rules: { [key: string]: number }
+}
+
+export interface SignalLabLiquidityMessage {
+  code: string
+  params: { [key: string]: string | number }
+}
+
+export interface SignalLabLiquidityMetric {
+  value: number | null
+  delta: number | null
+  change_pct: number | null
+  date: string | null
+  baseline_date: string | null
+  available: boolean
+  source_dates: { [key: string]: string }
+}
+
+export interface SignalLabLiquidityPanel {
+  id: "supply" | "funding" | "buffer" | "market"
+  status: string
+  messages: Array<SignalLabLiquidityMessage>
+  source_dates: { [key: string]: string }
+}
+
 export interface SignalLabMacroItem {
   indicator_id: string
   name: string
@@ -743,6 +782,9 @@ export interface SignalLabPressureComponent {
   percentile: number | null
   effective_weight: number
   contribution: number | null
+  change_pct?: number | null
+  change_value?: number | null
+  missing_reason?: string | null
 }
 
 export interface SignalLabPressurePoint {

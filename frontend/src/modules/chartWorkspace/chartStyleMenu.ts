@@ -9,8 +9,11 @@ export function installChartStyleMenu(trigger: HTMLButtonElement | null | undefi
   layer.classList.add('cw-chart-style-menu')
   const project = () => {
     const open = menu.dataset.state === 'open'
-    if (open && !layer.matches(':popover-open')) layer.showPopover()
-    else if (!open && layer.matches(':popover-open')) layer.hidePopover()
+    if (open && !layer.matches(':popover-open')) {
+      layer.showPopover()
+      // A reused list retains its old scroll offset, even across viewport sizes.
+      menu.scrollTop = 0
+    } else if (!open && layer.matches(':popover-open')) layer.hidePopover()
   }
   const observer = new MutationObserver(project)
   observer.observe(menu, { attributes: true, attributeFilter: ['data-state'] })

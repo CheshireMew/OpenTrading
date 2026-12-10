@@ -102,6 +102,24 @@ html.dark .liquidity-button.primary { color: #102c21; }
 .history-panel { grid-column:span 9; }
 .history-panel :deep(.signal-chart) { height:clamp(240px,32dvh,320px); }
 .wide { grid-column: 1 / -1; }
+.environment-state { color:var(--ink); font-size:20px; }
+.environment-state.pressure { color:var(--amber-ink); }
+.environment-state.support { color:var(--green-deep); }
+.environment-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }
+.environment-axis { min-width:0; padding-left:14px; border-left:1px solid var(--line); }
+.environment-axis:first-child { border-left:0; padding-left:0; }
+.environment-axis h3 { margin-bottom:8px; font-size:14px; font-weight:600; }
+.environment-metrics { display:grid; gap:9px; font-variant-numeric:tabular-nums; }
+.environment-metrics > div { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 8px; align-items:baseline; }
+.environment-metrics dt { color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
+.environment-metrics dd { font-size:13px; white-space:nowrap; }
+.environment-metrics dd small { color:var(--muted); font-size:10px; }
+.environment-metrics time { grid-column:1 / -1; color:var(--muted); font-size:10px; }
+.data-pending { margin-top:8px; color:var(--amber-ink); font-size:11px; }
+.source-dates { display:flex; flex-wrap:wrap; gap:2px 10px; margin-top:10px; color:var(--muted); font-size:10px; }
+.source-dates div { display:flex; gap:4px; }
+.assessment-issue { margin-top:10px; padding:8px 10px; color:var(--amber-ink); background:var(--amber-soft); border-radius:5px; font-size:12px; }
+.score-state.historical { background:var(--neutral-soft); color:var(--neutral-text); }
 .gauge { position: relative; width:156px; height:78px; overflow: hidden; margin:8px auto 12px; }
 .gauge::before { content: ""; position: absolute; width:156px; height:156px; inset: 0 auto auto 0; border-radius: 50%; background: conic-gradient(from 270deg, var(--gauge-color) calc(var(--score) * 1.8deg), var(--segment) 0 180deg, transparent 0); }
 .gauge::after { content: ""; position: absolute; width:114px; height:114px; inset:21px auto auto 21px; border-radius: 50%; background: var(--score-surface); }
@@ -168,6 +186,8 @@ html.dark .liquidity-button.primary { color: #102c21; }
 .scope-note { grid-column: 2; padding: 10px 12px; border-radius: 6px; background: var(--amber-soft); color: var(--amber-ink); font-size: 11px; }
 
 @container (max-width: 948px) {
+  .environment-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .environment-axis:nth-child(3) { border-left:0; padding-left:0; }
   .methodology { grid-template-columns: 1fr; }
   .method-intro,.method-grid { grid-column:1; }
   .method-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -190,6 +210,9 @@ html.dark .liquidity-button.primary { color: #102c21; }
 }
 
 @container (max-width: 570px) {
+  .environment-grid { grid-template-columns:1fr; }
+  .environment-axis { border-left:0; padding:10px 0 0; border-top:1px solid var(--line); }
+  .environment-axis:first-child { padding-top:0; border-top:0; }
   .toolbar { width:100%; align-items:center; gap:8px; }
   .toolbar-control { width:100%; justify-content:space-between; }
   .segmented { overflow-x: auto; }

@@ -114,6 +114,7 @@ const vocabulary:Record<string,string>={
   'Stay in drawing mode':'保持绘图模式','Collapse toolbar':'收起工具栏','Expand toolbar':'展开工具栏',
   'Hide indicator legend':'隐藏指标图例','Show indicator legend':'显示指标图例','Volume':'成交量','Market Open':'市场开市','Market Closed':'市场休市',
   'Symbol':'品种','Status line':'状态栏','Scales and lines':'坐标轴与线条','Canvas':'画布','Advanced':'高级','Chart type':'图表类型','Type':'类型',
+  'Default view':'默认视图','Default candle spacing (px)':'默认 K 线间距（像素）',
   'Body':'实体','Borders':'边框','Wick':'影线','Spacing':'间距','Animation':'动画','Animate zoom':'缩放动画','Pan momentum':'平移惯性','Animate price scale':'价格轴动画','Animate price changes':'价格变化动画',
   'Reveal on load':'加载动画','Time zone':'时区','Watermark':'水印','Symbol watermark':'品种水印','Reset defaults':'恢复默认','(UTC+8) Shanghai':'(UTC+8) 上海',
   'Inputs':'输入参数','Style':'样式','Properties':'属性','Visibility':'可见性','Settings':'设置','Source':'数据源','Length':'周期','Color':'颜色','Width':'宽度','Line style':'线型','Solid':'实线','Dashed':'虚线','Dotted':'点线',

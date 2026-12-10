@@ -4,10 +4,32 @@ export async function auditControlAlignment(page, selector = 'body') {
   const controls = await page.evaluate(`
     const root=document.querySelector(input);
     if(!root)throw Error('Alignment root missing: '+input);
-    await Promise.all(root.getAnimations({subtree:true})
-      .filter(animation=>Number.isFinite(animation.effect?.getComputedTiming().endTime))
-      .map(animation=>animation.finished.catch(()=>{})));
-    await new Promise(requestAnimationFrame);
+    // Wait for the geometry being audited, not the lifetime of unrelated editor
+    // or decorative animations (a finite, paused animation never finishes).
+    const visible=node=>node.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&!node.closest('[inert],[data-page-dialog-inactive]');
+    const round=value=>Math.round(value*100)/100;
+    const bounds=rect=>[rect.x,rect.y,rect.width,rect.height].map(round);
+    const layout=()=>[...root.querySelectorAll('select:not([multiple]):not([size]),select[size="1"],button,summary,[role="button"]')]
+      .filter(visible).map(node=>{
+        const style=getComputedStyle(node),text=[];
+        if(node.tagName!=='SELECT'){
+          const walker=document.createTreeWalker(node,NodeFilter.SHOW_TEXT);
+          for(let child=walker.nextNode();child;child=walker.nextNode()){
+            if(!child.textContent.trim()||child.parentElement.closest('svg,.sr-only,[aria-hidden="true"]'))continue;
+            const range=document.createRange();range.selectNodeContents(child);
+            text.push([...range.getClientRects()].map(bounds));
+          }
+        }
+        return [bounds(node.getBoundingClientRect()),style.paddingTop,style.paddingBottom,style.borderTopWidth,style.borderBottomWidth,style.fontSize,style.lineHeight,style.alignItems,text];
+      });
+    let previous='',stable=0;
+    const started=performance.now();
+    while(stable<2){
+      await new Promise(requestAnimationFrame);
+      const current=JSON.stringify(layout());
+      stable=current===previous?stable+1:0;previous=current;
+      if(performance.now()-started>2000)throw Error('Control and text layout did not stabilize within 2 seconds: '+input);
+    }
     document.querySelectorAll('[data-select-alignment]').forEach(node=>node.removeAttribute('data-select-alignment'));
     const fields=[...root.querySelectorAll('select:not([multiple]):not([size]),select[size="1"]')]
       .filter(node=>node.checkVisibility({checkVisibilityCSS:true,checkOpacity:true})&&!node.closest('[inert],[data-page-dialog-inactive]'))

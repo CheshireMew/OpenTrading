@@ -26,6 +26,12 @@ The Bitcoin section of Macro Signals collects on-chain, sentiment, and Bitcoin t
 
 Bitget Stock+ is Bitget's US stock and ETF service, separate from its tokenized stock and perpetual catalogs. Its documented static-information endpoint requires authorized market-data access and an explicit list of known symbols; it does not enumerate the full tradable universe. The application therefore reports this source as unverified, rather than treating all US-listed stocks as supported. Completing this source requires a verifiable official full catalog. See the [official Stock+ overview](https://www.bitget.com/legacy-docs/uta/stockplus/overview) and [static-information contract](https://www.bitget.com/legacy-docs/uta/stockplus/market/equity-etf/Get-Static-Info).
 
+## Derivatives history
+
+The chart workspace's Derivatives panel stores hourly Binance spot/perpetual candles, real taker volumes, open interest, funding settlements, premium/index candles, reported basis and long/short ratios in `binance_market_research_series`. CVD and price spreads are calculated from those saved source fields. Binance Vision supplies older metrics and daily/monthly candles/funding; imports validate the official SHA-256 and retain file manifests in the database. Empty early ratio fields and missing files remain gaps. Reported basis has a separate series from price-derived spreads. No liquidation feed or model-generated interpretation is added to this panel.
+
+Opening a supported pair registers it for the existing background worker to continue collecting, including after the browser closes. The database restores those registrations on restart, and long gaps are recovered in bounded chunks. Saved rows have no expiry under the normal retention job. Data resides in the configured `DATABASE_URL`, locally for local operation and in the deployment database on a server; these databases do not automatically synchronize. A local instance can instead use `REMOTE_DATA_SERVER_URL` to read shared server responses into a separate bounded cache, refreshing at startup and every 30 minutes; see [the startup guide](GETTING_STARTED.md#本地读取服务器数据). History is imported when its dates are requested, rather than downloading every symbol's full archive in advance.
+
 ## Diagnostics
 
 ```powershell

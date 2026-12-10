@@ -266,11 +266,17 @@ test('workspace header stays on one row and its chart-style menu remains visible
         trigger.scrollIntoView({block:'nearest',inline:'nearest'});await settle();
         trigger.click();
         const menu=document.getElementById(trigger.getAttribute('aria-controls'));
+        // Exercise reopening a genuinely scrollable list on every machine.
+        if(input===390)menu.style.maxHeight='180px';
         await waitFor(()=>menu.dataset.state==='open');await settle();
         const exposed=node=>{const rect=node.getBoundingClientRect();return node.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))};
         const items=[...menu.querySelectorAll('.vela-menu-item')];
         const first=exposed(items[0]),second=exposed(items[1]);
         menu.scrollTop=menu.scrollHeight;await settle();const last=exposed(items.at(-1));
+        const overflow=menu.scrollHeight>menu.clientHeight;
+        trigger.click();await waitFor(()=>menu.dataset.state==='closed');
+        trigger.click();await waitFor(()=>menu.dataset.state==='open');await settle();
+        const reopenedFirst=exposed(items[0]),reopenedSecond=exposed(items[1]);
         const bounds=menu.getBoundingClientRect();
         const inside=bounds.left>=0&&bounds.right<=innerWidth&&bounds.top>=0&&bounds.bottom<=innerHeight;
         menu.querySelector('[data-vei-id="line"]').click();await waitFor(()=>workspace.getState().charts.find(cell=>cell.id===workspace.active.id).priceStyle==='line');
@@ -284,13 +290,14 @@ test('workspace header stays on one row and its chart-style menu remains visible
         setup.chart.pause(true);await waitFor(()=>menu.dataset.state==='closed');await settle();
         const paused=!menu.parentElement.matches(':popover-open');
         const tools=header.querySelector('.cw-header-scroll');
-        return {rows,height:header.getBoundingClientRect().height,scrollable:tools.scrollWidth>tools.clientWidth,first,second,last,inside,escaped,paused,errors};
-      `)
+        return {rows,height:header.getBoundingClientRect().height,scrollable:tools.scrollWidth>tools.clientWidth,first,second,last,overflow,reopenedFirst,reopenedSecond,inside,escaped,paused,errors};
+      `, width)
       assert.equal(result.rows, 1, JSON.stringify({ width, ...result }))
       assert.ok(result.height <= 50, JSON.stringify({ width, ...result }))
       assert.equal(result.first && result.second && result.last && result.inside, true, JSON.stringify({ width, ...result }))
+      assert.equal(result.reopenedFirst && result.reopenedSecond, true, JSON.stringify({ width, ...result }))
       assert.equal(result.escaped && result.paused, true)
-      if (width === 390) assert.equal(result.scrollable, true)
+      if (width === 390) { assert.equal(result.scrollable, true); assert.equal(result.overflow, true) }
       assert.deepEqual(result.errors, [])
     }
     await page.evaluate('app.unmount();await settle()')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { after } from 'node:test'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { browserSession } from './helpers/browserSession.mjs'
 
@@ -157,7 +157,106 @@ test('stale liquidity is excluded from the current gauge while dated history rem
   try{
     await page.evaluate(prepare)
     const result=await page.evaluate(`await wait(()=>document.querySelector('.score-panel'));return {text:document.body.innerText,gauge:document.querySelector('.gauge-value').textContent,history:!!document.querySelector('.history-panel canvas'),errors}`)
-    assert.ok(result.text.includes('已过期'));assert.ok(result.text.includes('已从当前评分中排除'))
+    assert.ok(result.text.includes('已过期'));assert.ok(result.text.includes('退出分数'))
     assert.ok(result.gauge.includes('—'));assert.equal(result.history,true);assert.deepEqual(result.errors,[])
   }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('liquidity overview shows numeric evidence without fixed commentary and updates with new data', options, async () => {
+  session ??= await browserSession()
+  // This optional snapshot comes from the real service and Pydantic response
+  // contract, allowing the same page check to verify current observations.
+  const metric = (value, delta, date = '2026-12-08', baseline_date = '2026-11-08') => ({ value, delta, date, baseline_date, available: true, source_dates: {} })
+  const current = process.env.OPENTRADING_LIQUIDITY_FIXTURE
+    ? JSON.parse(await readFile(process.env.OPENTRADING_LIQUIDITY_FIXTURE, 'utf8'))
+    : { ...fixture, score: 4, assessment: {
+      state_code: 'thin_buffer', tone: 'neutral', change_days: 30, policy_transition: true,
+      funding_median_bp: 1, buffer_ratio_pct: 0.00967, issues: [],
+      metrics: { net: metric(5876691, 39009), reserves: metric(2905422, 11652, '2026-12-02', '2026-10-28'),
+        net90: metric(5876691, -19791), reserves90: metric(2905422, 10891), spread: metric(1, 2),
+        policy: metric(4.15, .25, '2026-12-10', '2026-11-10'), srf: metric(.005, .002), onrrp: metric(.281, .029) },
+      panels: [
+        { id: 'supply', status: 'mixed', messages: [], source_dates: { FED_BALANCE: '2026-12-02', TGA: '2026-12-08' } },
+        { id: 'funding', status: 'pending', messages: [], source_dates: { SOFR_IORB: '2026-12-08', IORB: '2026-12-10' } },
+        { id: 'buffer', status: 'thin', messages: [], source_dates: { ONRRP: '2026-12-09' } },
+        { id: 'market', status: 'context', messages: [], source_dates: {} },
+      ],
+    } }
+  session.respond('/api/v1/signal-lab/liquidity', current)
+  const page = await session.page(await session.context())
+  try {
+    await page.viewport(1440, 1000)
+    const setup = prepare.replace("document.querySelectorAll('.indicator-open').length===4", "document.querySelectorAll('.environment-axis').length===4")
+    await page.evaluate(setup)
+    const desktop = await page.evaluate(`
+      return {state:document.querySelector('.environment-state').textContent,
+        environment:document.querySelector('.environment-panel').innerText,
+        rank:document.querySelector('.score-panel').innerText,
+        spread:document.querySelector('[data-metric="spread"] dd').textContent,
+        srf:document.querySelector('[data-metric="srf"] dd').textContent,
+        net:document.querySelector('[data-metric="netChange"] dd').textContent,
+        fixedDescriptions:document.querySelectorAll('.indicator-name small,.indicator-group-row span,.methodology').length,
+        rows:document.querySelectorAll('.environment-axis').length,
+        panelOrder:[...document.querySelector('.content-grid').children].slice(0,3).map(node=>node.classList.contains('score-panel')?'score':node.classList.contains('history-panel')?'history':node.classList.contains('environment-panel')?'environment':'other'),
+        chartAboveEnvironment:document.querySelector('.history-panel').getBoundingClientRect().bottom<=document.querySelector('.environment-panel').getBoundingClientRect().top,
+        fits:document.documentElement.scrollWidth<=innerWidth,
+        colors:{state:getComputedStyle(document.querySelector('.environment-state')).color,green:getComputedStyle(document.querySelector('.liquidity-page')).getPropertyValue('--green-deep').trim()},errors};
+    `)
+    assert.equal(desktop.state, '缓冲有限，信号分化')
+    assert.equal(desktop.rows, 4); assert.equal(desktop.fits, true)
+    assert.deepEqual(desktop.panelOrder, ['score', 'history', 'environment'])
+    assert.equal(desktop.chartAboveEnvironment, true)
+    assert.ok(desktop.environment.includes('12/08'))
+    assert.match(desktop.spread, /1\s*bp/)
+    assert.match(desktop.srf, /0\.005\s*B USD/)
+    assert.match(desktop.net, /\+39\.01\s*B USD/)
+    assert.ok(desktop.environment.includes('等待新利率生效后的同日 SOFR'))
+    assert.ok(desktop.environment.includes('准备金'))
+    assert.ok(desktop.rank.includes('历史压力分位'))
+    assert.equal(desktop.fixedDescriptions, 0)
+    for (const text of ['接近零不等于', '不能只凭', '使用本身不单独证明', '仅解释风险资产环境', '反映波动']) assert.ok(!desktop.environment.includes(text), text)
+    assert.deepEqual(desktop.errors, [])
+    if (process.env.OPENTRADING_TEST_ARTIFACTS) await writeFile(path.join(process.env.OPENTRADING_TEST_ARTIFACTS, 'liquidity-current-desktop.png'), await page.screenshot())
+    await page.viewport(390, 844)
+    const mobile = await page.evaluate(`
+      i18n.global.locale.value='en';theme.value='light';await settle();
+      return {text:document.querySelector('.environment-panel').innerText,
+        fits:document.documentElement.scrollWidth<=innerWidth,
+        chartAboveEnvironment:document.querySelector('.history-panel').getBoundingClientRect().bottom<=document.querySelector('.environment-panel').getBoundingClientRect().top,
+        rank:document.querySelector('.score-panel').innerText,errors};
+    `)
+    assert.equal(mobile.fits, true)
+    assert.equal(mobile.chartAboveEnvironment, true)
+    assert.ok(mobile.text.includes('Limited buffer, mixed signals'))
+    assert.ok(mobile.text.includes('Awaiting same-date SOFR under the new rate'))
+    assert.match(mobile.rank, /Historical pressure percentile/i)
+    assert.ok(!mobile.text.includes('signalLab.assessment.'))
+    assert.deepEqual(mobile.errors, [])
+    if (process.env.OPENTRADING_TEST_ARTIFACTS) await writeFile(path.join(process.env.OPENTRADING_TEST_ARTIFACTS, 'liquidity-current-mobile.png'), await page.screenshot())
+    // A percentile falling to zero must not turn unchanged evidence into easing.
+    session.respond('/api/v1/signal-lab/liquidity', { ...current, score: 0 })
+    const independent = await page.evaluate(`document.querySelector('.header-actions button').click();await wait(()=>document.querySelector('.gauge-value').textContent.startsWith('0'));return document.querySelector('.environment-state').textContent`)
+    assert.equal(independent, 'Limited buffer, mixed signals')
+    const updated = structuredClone(current)
+    updated.assessment.state_code = 'contracting'
+    updated.assessment.tone = 'pressure'
+    updated.assessment.policy_transition = false
+    updated.assessment.metrics.net.delta = -12000
+    updated.assessment.metrics.reserves.delta = -20000
+    updated.assessment.metrics.spread.value = -2
+    updated.assessment.metrics.spread.date = '2026-12-10'
+    updated.assessment.funding_median_bp = -2
+    session.respond('/api/v1/signal-lab/liquidity', updated)
+    const changed = await page.evaluate(`
+      document.querySelector('.header-actions button').click();
+      await wait(()=>document.querySelector('[data-metric="spread"] dd').textContent.includes('-2'));
+      return {state:document.querySelector('.environment-state').textContent,net:document.querySelector('[data-metric="netChange"] dd').textContent,
+        date:document.querySelector('[data-metric="spread"] time').textContent,pending:!!document.querySelector('.data-pending'),errors};
+    `)
+    assert.equal(changed.state, 'Contracting liquidity supply')
+    assert.match(changed.net, /-12\s*B USD/)
+    assert.equal(changed.date, '2026-12-10')
+    assert.equal(changed.pending, false)
+    assert.deepEqual(changed.errors, [])
+  } finally { await page.evaluate('app?.unmount()').catch(() => {}); await page.close() }
 })

@@ -222,6 +222,7 @@ export function createWorkspaceChart(deps: {
       bindWorkspaceRenderer(cell.chart, cell.host)
       WorkspaceRenderer.forHost(cell.host)?.enableTradingSettings()
       WorkspaceRenderer.forHost(cell.host)?.onPriceScaleChange(deps.dirty)
+      WorkspaceRenderer.forHost(cell.host)?.onPresentationChange(feature => { if (feature === 'defaultCandleSpacing') deps.dirty() })
       WorkspaceRenderer.forHost(cell.host)?.bindIndicatorInteraction({
         activate: () => workspace.value?.setActiveCell(cell.id),
         enabled: () => !cell.chart.drawings.getTool() && !cell.chart.drawings.getMode() &&

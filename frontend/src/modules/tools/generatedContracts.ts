@@ -15,6 +15,7 @@ export interface ComparisonStatus {
   last_error: string | null
   can_start: boolean
   can_stop: boolean
+  refresh_interval_seconds?: number | null
   accounts: Array<ComparisonAccount>
 }
 
@@ -188,6 +189,8 @@ export interface ToolCandlestickPointResponse {
 
 export interface GetStrategyComparisonCurveQueryParams {
   since?: number | null
+  until?: number | null
+  limit?: number
 }
 
 export interface GetStrategyComparisonFillsQueryParams {
@@ -197,4 +200,6 @@ export interface GetStrategyComparisonFillsQueryParams {
 
 export interface GetStrategyComparisonHistoryQueryParams {
   since?: number | null
+  until?: number | null
+  limit?: number
 }

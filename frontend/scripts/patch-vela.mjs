@@ -301,10 +301,46 @@ const pickingBridge = `${pickingMarker}
 // target before writing so unexpected upstream bytes fail without partial edits.
 const files = ['chunk-JSVCWYBF.js', 'index.cjs', 'widget.cjs', 'workspace.cjs']
 const updates = []
+const numberSliderBefore = '          else if (hr.kind === "color") body.append(this.colorRow(hr.label, hr.get(), (v) => hr.set(v)));'
+const numberSliderAfter = numberSliderBefore + `
+          else if (hr.kind === "number-slider") {
+            const controls = document.createElement("div");
+            controls.className = "cw-number-slider";
+            const slider = document.createElement("input");
+            slider.type = "range";
+            slider.min = String(hr.min); slider.max = String(hr.max); slider.step = String(hr.step);
+            slider.value = String(hr.get()); slider.setAttribute("aria-label", hr.label);
+            const field = buildFieldControl({
+              kind: "number", value: hr.get(), min: hr.min, max: hr.max, step: hr.step,
+              fill: false, commit: "live", steppers: true,
+              onChange: (v) => { hr.set(v); slider.value = String(hr.get()); }
+            });
+            const input = field.el.querySelector("input");
+            input.setAttribute("aria-label", hr.label);
+            // An empty/incomplete edit keeps the last applied value until blur.
+            input.addEventListener("input", (event) => {
+              if (input.value.trim() === "") event.stopImmediatePropagation();
+            }, true);
+            const sync = () => { field.setValue(hr.get()); slider.value = String(hr.get()); };
+            input.addEventListener("blur", sync);
+            input.addEventListener("change", sync);
+            slider.addEventListener("input", () => { hr.set(Number(slider.value)); sync(); });
+            controls.append(slider, field.el);
+            body.append(this.rowWith(hr.label, controls));
+          }`
 for (const name of files) {
   const file = new URL('dist/' + name, root)
   const original = fs.readFileSync(file, 'utf8')
   let source = original
+  for (const [before, after] of [
+    [numberSliderBefore, numberSliderAfter],
+    ['        if (this.factoryConfig) this.applyConfig(this.factoryResetDocument(this.factoryConfig));',
+      '        if (this.factoryConfig) this.applyConfig(this.factoryResetDocument(this.factoryConfig));\n        for (const section of this.hostSettingsSections) for (const row of section.rows) if (row.kind === "number-slider") row.reset?.();'],
+  ]) {
+    if (source.includes(after)) continue
+    if (!source.includes(before)) throw new Error(`Unexpected Vela host settings: ${name}`)
+    source = source.replace(before, after)
+  }
   // Comparison symbols switch between the shared percent scale and their own
   // price scale in place. Preserve the SDK's defaults for all other moves.
   const moveBefore = '      return { paneId: "price", ownScale: !model.overlay };'
@@ -745,6 +781,24 @@ const nativeOutputAfter = 'interface NativeIndicatorOutput {\n    /** First comp
 if (!nativeOutputTypes.includes(nativeOutputAfter)) {
   if (!nativeOutputTypes.includes(nativeOutputBefore)) throw new Error('Unexpected Vela native output declaration')
   updates.push({ file: nativeOutputFile, source: nativeOutputTypes.replace(nativeOutputBefore, nativeOutputAfter), name: 'NativeIndicatorOutput types' })
+}
+for (const name of ['index.d.ts', 'index.d.cts']) {
+  const file = new URL('dist/' + name, root), original = fs.readFileSync(file, 'utf8')
+  const before = 'type HostSettingsRow = {'
+  const after = `type HostSettingsRow = {
+    kind: 'number-slider';
+    label: string;
+    id?: string;
+    min: number;
+    max: number;
+    step: number;
+    get: () => number;
+    set: (value: number) => void;
+    reset?: () => void;
+} | {`
+  if (original.includes(after)) continue
+  if (!original.includes(before)) throw new Error(`Unexpected Vela host settings types: ${name}`)
+  updates.push({ file, source: original.replace(before, after), name })
 }
 for (const { file, source, name } of updates) {
   // Later validated extensions can restore bytes normalized by an earlier

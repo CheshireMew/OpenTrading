@@ -252,10 +252,9 @@ export class OpenTradingProvider implements DataProvider {
   private publish(key: string, bar: OHLCV, historical = false) {
     if (historical) {
       this.series.merge(key, [bar], this.orderOf, this.observationOf)
-      bar = this.series.read(key).find(value => value.time === bar.time) ?? bar
+      bar = this.series.get(key, bar.time) ?? bar
     } else {
-      this.series.publish(key, bar, this.observationOf(bar))
-      bar = this.series.read(key).find(value => value.time === bar.time) ?? bar
+      bar = this.series.publish(key, bar, this.observationOf(bar)) ?? bar
     }
     this.rememberBar(key, bar)
     for (const callback of this.callbacks.get(key) ?? []) {

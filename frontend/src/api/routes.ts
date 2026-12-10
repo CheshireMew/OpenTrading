@@ -36,6 +36,8 @@ const routeTemplates = {
   chart_create_pine_run: "/chart-workspace/pine-runs",
   chart_currency_rates: "/chart-workspace/currency-rates",
   chart_delete_pine_runs: "/chart-workspace/pine-runs/delete",
+  chart_derivatives: "/chart-workspace/derivatives",
+  chart_derivatives_track: "/chart-workspace/derivatives/track",
   chart_document: "/chart-workspace/{kind}/{key}",
   chart_documents: "/chart-workspace/{kind}",
   chart_footprints: "/chart-workspace/footprints",
@@ -207,6 +209,8 @@ const endpointQueryContracts = {
   chart_create_pine_run: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_currency_rates: {"repeatedKeys": [], "aliases": {"from_currency": "from", "to_currency": "to"}} as EndpointQueryContract,
   chart_delete_pine_runs: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_derivatives: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_derivatives_track: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_document: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_documents: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_footprints: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -346,6 +350,8 @@ export type ApiRouteResponseMap = {
   chart_create_pine_run: ChartWorkspaceTypes.PineRun
   chart_currency_rates: ChartWorkspaceTypes.PineCurrencyRates
   chart_delete_pine_runs: ChartWorkspaceTypes.PineRunDeleteResponse
+  chart_derivatives: ChartWorkspaceTypes.ChartDerivatives
+  chart_derivatives_track: ChartWorkspaceTypes.DerivativesCollection
   chart_document: ChartWorkspaceTypes.WorkspaceDocument
   chart_documents: Array<ChartWorkspaceTypes.WorkspaceDocument>
   chart_footprints: ChartWorkspaceTypes.ChartFootprints
@@ -485,6 +491,8 @@ export type ApiRouteBodyMap = {
   chart_create_pine_run: ChartWorkspaceTypes.PineRunRequest
   chart_currency_rates: never
   chart_delete_pine_runs: ChartWorkspaceTypes.PineRunDeleteRequest
+  chart_derivatives: never
+  chart_derivatives_track: never
   chart_document: never
   chart_documents: never
   chart_footprints: ChartWorkspaceTypes.FootprintRequest
@@ -624,6 +632,8 @@ export type ApiRoutePathMap = {
   chart_create_pine_run: never
   chart_currency_rates: never
   chart_delete_pine_runs: never
+  chart_derivatives: never
+  chart_derivatives_track: never
   chart_document: { kind: string | number; key: string | number }
   chart_documents: { kind: string | number }
   chart_footprints: never
@@ -763,6 +773,8 @@ export type ApiRouteQueryMap = {
   chart_create_pine_run: never
   chart_currency_rates: ChartWorkspaceTypes.ChartCurrencyRatesQueryParams
   chart_delete_pine_runs: never
+  chart_derivatives: ChartWorkspaceTypes.ChartDerivativesQueryParams
+  chart_derivatives_track: ChartWorkspaceTypes.ChartDerivativesTrackQueryParams
   chart_document: ChartWorkspaceTypes.ChartDocumentQueryParams
   chart_documents: never
   chart_footprints: never

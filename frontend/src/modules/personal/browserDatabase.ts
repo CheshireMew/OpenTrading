@@ -3,6 +3,7 @@ import { NOTIFICATION_STORE } from './browserNotificationStore'
 import { upgradeResearch } from './researchSchema'
 import { browserStorageError } from './browserPersistence'
 import { PAPER_TRADES_STORE } from '@/modules/chartWorkspace/paperJournalModel'
+import { PAPER_HISTORY, PAPER_STATS, upgradePaperHistory } from './paperHistory'
 
 let pending: Promise<IDBDatabase> | undefined
 let migration: Promise<void> | undefined
@@ -59,7 +60,7 @@ async function migrateExternal(db: IDBDatabase) {
 }
 export async function personalDatabase(): Promise<IDBDatabase> {
   const db = await (pending ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('opentrading-browser-records', 6)
+    const request = indexedDB.open('opentrading-browser-records', 8)
     let abandoned = false
     request.onupgradeneeded = event => {
       const db = request.result, tx = request.transaction!
@@ -81,6 +82,7 @@ export async function personalDatabase(): Promise<IDBDatabase> {
         db.createObjectStore('personal-sync-objects',{keyPath:['vault','key','hash']})
         db.createObjectStore('personal-sync-chunks',{keyPath:['vault','id']})
       }
+      if (event.oldVersion < 8) upgradePaperHistory(db, tx)
     }
     request.onsuccess = () => {
       if (abandoned) { request.result.close(); return }
@@ -94,5 +96,6 @@ export async function personalDatabase(): Promise<IDBDatabase> {
   return db
 }
 export async function personalTransaction<T>(stores: string[], mode: IDBTransactionMode, work: (tx: IDBTransaction) => T | Promise<T>): Promise<T> {
+  if (mode === 'readwrite' && stores.includes(PAPER_TRADES_STORE)) stores = [...new Set([...stores, PAPER_HISTORY, PAPER_STATS])]
   return transactOn(await personalDatabase(), stores, mode, work)
 }

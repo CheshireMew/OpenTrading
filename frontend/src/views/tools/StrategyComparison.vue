@@ -21,7 +21,7 @@
         <div class="strategy-dashboard" :class="{ 'has-sidebar': mode === 'live' }">
           <section class="app-panel strategy-chart-panel">
             <div class="strategy-chart-heading"><h2>{{ t('strategyComparison.returns') }}</h2><div class="strategy-ranges" :aria-label="t('strategyComparison.range')"><button v-for="item in ranges" :key="item" :aria-pressed="range === item" @click="changeRange(item)">{{ t(`strategyComparison.ranges.${item}`) }}</button></div></div>
-            <ComparisonReturnsChart :key="mode" :points="curve" :sleeves="status?.accounts.map(account => account.id) ?? []" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" />
+            <ComparisonReturnsChart :key="mode" :points="curve" :detail-points="detailPoints" :sleeves="status?.accounts.map(account => account.id) ?? []" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
             <div class="strategy-chart-foot">
               <span v-if="mode === 'history' && history">{{ t('strategyComparison.historyPeriod', { start: formatDateTime(history.start), end: formatDateTime(history.end) }) }}</span>
               <span v-else-if="status?.started_at">{{ t('strategyComparison.since', { time: formatDateTime(status.started_at) }) }}</span>
@@ -79,6 +79,7 @@ const mode = ref<Mode>('live')
 const liveStatus = ref<ComparisonStatus | null>(null)
 const liveCurve = ref<ComparisonCurvePoint[]>([])
 const liveFills = ref<ComparisonFill[]>([])
+const detailPoints = ref<ComparisonCurvePoint[]>([])
 const history = ref<ComparisonHistory | null>(null)
 const status = computed<ComparisonStatus | null>(() => {
   if (mode.value === 'live') return liveStatus.value
@@ -94,7 +95,8 @@ const ranges = ['all', '7d', '30d', '90d'] as const
 type Range = typeof ranges[number]
 const range = ref<Range>('all')
 const colors = { donchian: '#5086f5', momentum: '#089981', neutral: '#e85d75', aroon_v2: '#a371f7', supertrend: '#d69b35', ema20_5m: '#46b9d0', buy_hold: '#8b8b8b' }
-const stale = computed(() => mode.value === 'live' && liveStatus.value?.status === 'running' && !!liveStatus.value.updated_at && now.value - liveStatus.value.updated_at > 120000)
+const pollInterval = computed(() => Math.max(5, liveStatus.value?.refresh_interval_seconds ?? 5) * 1000)
+const stale = computed(() => mode.value === 'live' && liveStatus.value?.status === 'running' && !!liveStatus.value.updated_at && now.value - liveStatus.value.updated_at > Math.max(120000, pollInterval.value + 120000))
 const number = (value: number, digits = 2) => value.toLocaleString(locale.value, { minimumFractionDigits: digits === 2 ? 2 : 0, maximumFractionDigits: digits })
 const percent = (value: number) => `${value > 0 ? '+' : ''}${number(value)}%`
 const sign = (value: number | null) => value === null || Math.abs(value) < 1e-8 ? '' : value > 0 ? 'strategy-positive' : 'strategy-negative'
@@ -105,6 +107,32 @@ let controller: AbortController | null = null
 let timer: ReturnType<typeof setInterval> | null = null
 let active = false
 let curveAt = 0
+let nextPollAt = 0
+let detailTimer: ReturnType<typeof setTimeout> | null = null
+let detailController: AbortController | null = null
+let detailKey = ''
+
+function clearDetail() {
+  if (detailTimer) clearTimeout(detailTimer)
+  detailTimer = null; detailController?.abort(); detailController = null
+  detailKey = ''; detailPoints.value = []
+}
+function loadDetail(from: number, to: number, limit: number) {
+  const key = `${mode.value}:${from}:${to}:${limit}`
+  if (key === detailKey) return
+  if (detailTimer) clearTimeout(detailTimer)
+  detailController?.abort()
+  detailKey = key
+  detailTimer = setTimeout(async () => {
+    detailTimer = null
+    const request = detailController = new AbortController()
+    try {
+      const result = await api[mode.value === 'live' ? 'curve' : 'history'](from, request.signal, to, limit)
+      if (!request.signal.aborted) detailPoints.value = result.points
+    } catch { if (!request.signal.aborted) detailKey = '' }
+    finally { if (detailController === request) detailController = null }
+  }, 400)
+}
 
 async function refresh() {
   if (loading.value || busy.value) return
@@ -135,7 +163,7 @@ async function refresh() {
   } catch (cause) {
     if (!request.signal.aborted) error.value = normalizeApiError(cause).payload?.detail ?? t('strategyComparison.loadError')
   } finally {
-    if (controller === request) { loading.value = false; controller = null }
+    if (controller === request) { loading.value = false; controller = null; nextPollAt = Date.now() + pollInterval.value }
   }
 }
 async function control(kind: 'start' | 'stop') {
@@ -154,21 +182,21 @@ const stop = () => control('stop')
 function cancelRead() { controller?.abort(); controller = null; loading.value = false }
 function changeMode(value: Mode) {
   if (mode.value === value || busy.value) return
-  cancelRead(); mode.value = value; range.value = 'all'; curveAt = 0; confirmStop.value = false; error.value = ''
+  cancelRead(); clearDetail(); mode.value = value; range.value = 'all'; curveAt = 0; confirmStop.value = false; error.value = ''
   if (value === 'history') history.value = null
   void refresh()
 }
 function changeRange(value: Range) {
   if (range.value === value) return
-  range.value = value; curveAt = 0; cancelRead(); void refresh()
+  range.value = value; curveAt = 0; cancelRead(); clearDetail(); void refresh()
 }
 function visibility() { if (active && document.visibilityState === 'visible' && mode.value === 'live') void refresh() }
 function activate() {
   if (active) return
   active = true; void refresh()
-  timer = setInterval(() => { now.value = Date.now(); if (document.visibilityState === 'visible' && mode.value === 'live') void refresh() }, 5000)
+  timer = setInterval(() => { now.value = Date.now(); if (document.visibilityState === 'visible' && mode.value === 'live' && (pollInterval.value === 5000 || now.value >= nextPollAt)) void refresh() }, 5000)
 }
-function deactivate() { active = false; if (timer) clearInterval(timer); timer = null; cancelRead() }
+function deactivate() { active = false; if (timer) clearInterval(timer); timer = null; cancelRead(); clearDetail() }
 onMounted(() => { document.addEventListener('visibilitychange', visibility); activate() })
 onActivated(activate)
 onDeactivated(deactivate)

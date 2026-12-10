@@ -7,6 +7,14 @@ import { browserSession } from './helpers/browserSession.mjs'
 let session
 const browser = async () => session ??= await browserSession()
 after(async () => { await session?.close() })
+// History now loads in the real Worker. Keep each test's synthetic fetch
+// responses at the network boundary rather than relying on the main realm.
+async function fixturePage(instance, context) {
+  const page = await instance.page(context)
+  for (const route of ['/api/v1/chart-workspace/bars','/api/v1/chart-workspace/replay/bars'])
+    instance.respond(route, request => page.evaluate(`return await (await window.fetch(input.url,{signal:new AbortController().signal})).json()`, {url:request.url}))
+  return page
+}
 const options = { timeout: 45_000, skip: process.env.OPENTRADING_TEST_COLLECT === '1' || !process.env.OPENTRADING_TEST_BROWSER }
 const prepare = `
   const { createApp, nextTick } = await import('/test/helpers/vuePage.ts');
@@ -21,7 +29,7 @@ const request = { script_id: 'progress', script_version: 1, script_source: '//@v
   symbol: 'binance:spot:BTCUSDT', timeframe: '1m', start: Date.UTC(2026, 0, 1), end: Date.UTC(2026, 0, 1) + 4001 * 60000, inputs: {}, props: {} }
 
 test('the real browser strategy worker honors daily trading-calendar coverage',options,async()=>{
-  const instance=await browser(),page=await instance.page(await instance.context())
+  const instance=await browser(),page=await fixturePage(instance,await instance.context())
   try{
     const result=await page.evaluate(`
       const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
@@ -40,7 +48,7 @@ test('the real browser strategy worker honors daily trading-calendar coverage',o
 })
 
 test('the browser Pine worker honors the close execution property with actual prices and bar indices',options,async()=>{
-  const instance=await browser(),page=await instance.page(await instance.context())
+  const instance=await browser(),page=await fixturePage(instance,await instance.context())
   try{
     const result=await page.evaluate(`
       const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
@@ -63,7 +71,7 @@ test('the browser Pine worker honors the close execution property with actual pr
 })
 
 test('the browser Pine worker applies OCA cancellation and records the extended adapter',options,async()=>{
-  const instance=await browser(),page=await instance.page(await instance.context())
+  const instance=await browser(),page=await fixturePage(instance,await instance.context())
   try{
     const result=await page.evaluate(`
       const pine=(await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
@@ -80,7 +88,7 @@ test('the browser Pine worker applies OCA cancellation and records the extended 
 })
 
 test('the tester account-currency control reaches the real browser worker and applies historical FX',options,async()=>{
-  const instance=await browser(),page=await instance.page(await instance.context())
+  const instance=await browser(),page=await fixturePage(instance,await instance.context())
   const start=Date.UTC(2026,0,5),day=86400000
   instance.respond('/api/v1/chart-workspace/currency-rates',{from_currency:'USDT',to_currency:'EUR',rates:[.5,.8,.9,1].map((rate,index)=>({time:start+index*day,rate})),
     sources:[{symbol:'EUR/USD',provider:'fixture',snapshot_hash:'browser-fx',coverage:'complete'}],nominal_currencies:['USDT']})
@@ -118,7 +126,7 @@ test('the tester account-currency control reaches the real browser worker and ap
 })
 
 test('browser Pine freezes financial, economic and corporate series and reports their sources',options,async()=>{
-  const instance=await browser(),page=await instance.page(await instance.context()),start=Date.UTC(2026,0,5),day=86400000
+  const instance=await browser(),page=await fixturePage(instance,await instance.context()),start=Date.UTC(2026,0,5),day=86400000
   instance.respond('/api/v1/chart-workspace/pine-data',req=>{
     const query=new URL(req.url,'http://test').searchParams,kind=query.get('kind'),field=query.get('field')
     const value=index=>kind==='financial'?100*(index+1):kind==='economic'?4+index:kind==='dividends'?.25+index*.01:kind==='earnings'?(field==='earnings_actual'?2+index*.2:1.8+index*.2):field==='splits_numerator'?4:1
@@ -146,7 +154,7 @@ test('browser Pine freezes financial, economic and corporate series and reports 
 })
 
 test('browser Pine evaluates Seeds expressions in the source EOD context and stores provenance',options,async()=>{
-  const instance=await browser(),page=await instance.page(await instance.context()),start=Date.UTC(2026,0,5),day=86400000
+  const instance=await browser(),page=await fixturePage(instance,await instance.context()),start=Date.UTC(2026,0,5),day=86400000
   instance.respond('/api/v1/chart-workspace/pine-seeds',{source:'seed_test_metrics',symbol:'SCORE',metadata:{currency:'',mintick:.1,pricescale:10,pointvalue:1,timezone:'Etc/UTC',session:'24x7',type:'economic'},
     bars:[[-2,2],[-1,4],[0,6],[1,8],[3,10]].map(([offset,value])=>({time:start+offset*day,closeTime:start+(offset+1)*day,open:value,high:value,low:value,close:value,volume:0,closed:true})),
     sources:[{provider:'fixture',snapshot_hash:'browser-seeds'}],warnings:[]})
@@ -170,7 +178,7 @@ test('browser Pine evaluates Seeds expressions in the source EOD context and sto
 })
 
 test('browser Pine refuses missing first, middle and last candles before running a strategy', options, async () => {
-  const instance = await browser(), page = await instance.page(await instance.context())
+  const instance = await browser(), page = await fixturePage(instance,await instance.context())
   try {
     const results = await page.evaluate(`
       const pine = (await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
@@ -232,12 +240,14 @@ test('Pine admission releases failed writes and remote cancellation releases the
 })
 
 test('browser tester cancellation clears phase progress after the real fetch stops', options, async () => {
-  const instance = await browser(), page = await instance.page(await instance.context())
+  const instance = await browser(), page = await fixturePage(instance,await instance.context())
   try {
     const result = await page.evaluate(`
       ${prepare}
       const pine = (await import('/src/modules/chartWorkspace/browserPineRuns.ts')).browserPineRuns;
       window.stopped = false;
+      const NativeWorker=Worker;
+      window.Worker=class extends NativeWorker { terminate(){stopped=true;super.terminate()} };
       window.fetch = (_url, init) => new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => { stopped = true; reject(new DOMException('Cancelled', 'AbortError')) }));
       const run = await pine.run(input), app = mount();
       await waitFor(() => document.querySelector('.run-status progress'));
@@ -283,7 +293,7 @@ test('remote cancellation reaches a persisted Pine run before submission returns
 })
 
 test('actual browser Pine progress reaches the tester as phase work and ends with a usable report', options, async () => {
-  const instance = await browser(), page = await instance.page(await instance.context())
+  const instance = await browser(), page = await fixturePage(instance,await instance.context())
   try {
     const values = await page.evaluate(`
       ${prepare}

@@ -8,6 +8,7 @@ from app.services.market.liquidity import sync_liquidity_data
 from app.services.market.history.liquidity_view import LiquidityView
 from config import settings
 from config.market_data import MarketDataConfig
+import pytest
 
 
 def test_refresh_commits_available_sources_and_job_reports_partial_failures(installed_database_runtime, tmp_path, monkeypatch):
@@ -78,3 +79,161 @@ def test_fred_public_feed_uses_working_stdlib_transport_and_keeps_injection():
     transport = object()
     client = PublicLiquidityClient(transport)
     assert client.transport is client._fred.transport is transport
+
+
+def _liquidity_points(*, reserve_slope=1000.0, fed_slope=2000.0, onrrp=300.0, spread=-5.0):
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    rows = range(150)
+    points = {
+        "FED_BALANCE": [(now - timedelta(days=149-i), 6_000_000.0 + i*fed_slope) for i in rows],
+        "RESERVES": [(now - timedelta(days=149-i), 3_000_000.0 + i*reserve_slope) for i in rows],
+    }
+    for key, value in {"TGA": 500_000.0, "ONRRP": onrrp, "SOFR_IORB": spread,
+                       "IORB": 3.9, "SRF_USAGE": 0.005, "VIX": 20, "HY_SPREAD": 3.5, "US10Y_REAL": 2.5}.items():
+        points[key] = [(now - timedelta(days=149-i), value) for i in rows]
+    return now, points
+
+
+@pytest.mark.parametrize("new_rate", [3.65, 4.15])
+def test_spread_cannot_mix_old_sofr_with_new_policy_rate(new_rate):
+    from app.services.market.liquidity import LiquiditySeriesBuilder
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    def row(at, value):
+        return {"timestamp": at, "value": value}
+    common = now - timedelta(days=2)
+    result = LiquiditySeriesBuilder().with_derived_indicators({
+        "SOFR": [row(common, 3.91)],
+        "IORB": [row(common, 3.90), row(now, new_rate)],
+    })["SOFR_IORB"]
+    assert len(result) == 1
+    assert result[0]["timestamp"] == common
+    assert result[0]["value"] == pytest.approx(1.0)
+    assert result[0]["source_dates"] == {"SOFR": "2026-12-08", "IORB": "2026-12-08"}
+
+
+def test_net_proxy_retains_source_dates_and_stops_carrying_expired_sources():
+    from app.services.market.liquidity import LiquiditySeriesBuilder, LiquidityService
+    from app.domain.market.liquidity_definitions import DEFINITION_BY_ID
+    now = datetime(2026, 12, 10, tzinfo=timezone.utc)
+    def row(at, value):
+        return {"timestamp": at, "value": value}
+    history = LiquiditySeriesBuilder().with_derived_indicators({
+        "FED_BALANCE": [row(now-timedelta(days=8), 6_000_000)],
+        "TGA": [row(now, 800_000), row(now+timedelta(days=8), 850_000)],
+        "ONRRP": [row(now, 0.281), row(now+timedelta(days=8), 0.282)],
+    })["NET_LIQUIDITY"]
+    assert len(history) == 1
+    assert history[0]["value"] == pytest.approx(5_199_719)
+    assert history[0]["source_dates"]["FED_BALANCE"] == "2026-12-02"
+    payload = LiquidityService._indicator_payload(DEFINITION_BY_ID["NET_LIQUIDITY"], history, now+timedelta(days=3))
+    assert payload["is_stale"]  # Derived timestamp must not hide an expired Fed input.
+
+
+def test_onrrp_balance_cannot_generate_a_persistent_easing_score():
+    from app.domain.market.liquidity_definitions import DEFINITION_BY_ID, SCORED_IDS
+    from app.domain.market.liquidity_assessment import LiquidityAssessment
+    assert "ONRRP" not in SCORED_IDS
+    assert not DEFINITION_BY_ID["ONRRP"].is_scored
+    now, points = _liquidity_points(reserve_slope=0, fed_slope=0, onrrp=0.281)
+    assessment = LiquidityAssessment(points, now).build(change_days=30)
+    assert assessment["state_code"] == "thin_buffer"
+    assert assessment["metrics"]["onrrp"]["delta"] == 0
+    assert assessment["buffer_ratio_pct"] < 1
+    base = LiquidityScoreEngine().composite_at(now, points, change_days=30)
+    points["ONRRP"] = [(at, 1000.0) for at, _ in points["ONRRP"]]
+    assert LiquidityScoreEngine().composite_at(now, points, change_days=30)["score"] == base["score"]
+
+
+@pytest.mark.parametrize("rank", [0, 10, 19, 50, 99])
+def test_historical_rank_never_claims_a_liquidity_regime(rank):
+    label, _ = LiquidityScoreEngine.state(rank)
+    assert "历史压力" in label
+    assert "宽松" not in label and "收紧" not in label
+
+
+@pytest.mark.parametrize("spread,expected", [(-5, "improving"), (1, "mixed"), (12, "funding_pressure"), (30, "funding_pressure")])
+def test_environment_needs_agreeing_supply_and_funding_evidence(spread, expected):
+    from app.domain.market.liquidity_assessment import LiquidityAssessment
+    now, points = _liquidity_points(spread=spread)
+    assert LiquidityAssessment(points, now).build(change_days=30)["state_code"] == expected
+
+
+def test_short_term_improvement_does_not_erase_longer_term_contraction():
+    from app.domain.market.liquidity_assessment import LiquidityAssessment
+    now, points = _liquidity_points()
+    for key in ("RESERVES", "FED_BALANCE"):
+        points[key] = [(at, value+500_000 if at < now-timedelta(days=40) else value) for at, value in points[key]]
+    result = LiquidityAssessment(points, now).build(change_days=30)
+    assert result["metrics"]["reserves"]["delta"] > 0
+    assert result["metrics"]["reserves90"]["delta"] < 0
+    assert result["state_code"] == "mixed"
+
+
+def test_missing_baselines_or_expired_core_data_block_complete_assessment():
+    from app.domain.market.liquidity_assessment import LiquidityAssessment
+    now, points = _liquidity_points()
+    points["RESERVES"] = points["RESERVES"][-2:]
+    result = LiquidityAssessment(points, now).build(change_days=30)
+    assert result["state_code"] == "insufficient"
+    assert result["metrics"]["reserves"]["delta"] is None
+    points["RESERVES"] = [(now-timedelta(days=15), 3_000_000)]
+    assert LiquidityAssessment(points, now).build(change_days=30)["quality"] == "partial"
+
+
+@pytest.mark.parametrize("new_rate", [3.65, 4.15])
+def test_policy_change_requires_a_new_matching_funding_observation(new_rate):
+    from app.domain.market.liquidity_assessment import LiquidityAssessment
+    now, points = _liquidity_points()
+    points["SOFR_IORB"] = points["SOFR_IORB"][:-2]
+    points["IORB"][-1] = (now, new_rate)
+    result = LiquidityAssessment(points, now).build(change_days=30)
+    assert result["policy_transition"]
+    assert result["quality"] == "policy_transition"
+    assert result["state_code"] != "improving"
+    assert result["metrics"]["spread"]["date"] == "2026-12-08"
+    assert result["metrics"]["spread"]["change_pct"] is None
+
+
+def test_onrrp_flow_enters_the_net_proxy_once_and_does_not_prove_general_easing():
+    from app.domain.market.liquidity_assessment import LiquidityAssessment
+    now, points = _liquidity_points(reserve_slope=0, fed_slope=0)
+    points["ONRRP"] = [(at, 500.0-i) for i, (at, _) in enumerate(points["ONRRP"])]
+    result = LiquidityAssessment(points, now).build(change_days=30)
+    assert result["metrics"]["onrrp"]["delta"] == -30.0  # billions
+    assert result["metrics"]["net"]["delta"] == 30_000.0  # millions
+    assert result["metrics"]["reserves"]["delta"] == 0
+    assert result["state_code"] == "mixed"
+
+
+def test_future_observations_cannot_change_current_assessment_or_indicator_score():
+    from app.domain.market.liquidity_assessment import LiquidityAssessment
+    now, points = _liquidity_points()
+    before = LiquidityAssessment(points, now).build(change_days=30)
+    definition = next(item for item in SCORED_DEFINITIONS if item.indicator_id == "FED_BALANCE")
+    engine = LiquidityScoreEngine()
+    score = engine._indicator_score(definition, points["FED_BALANCE"], now, change_days=30)
+    for rows in points.values():
+        rows.append((now+timedelta(days=1), 99_999_999))
+    assert LiquidityAssessment(points, now).build(change_days=30) == before
+    assert engine._indicator_score(definition, points["FED_BALANCE"], now, change_days=30) == score
+
+
+def test_overview_contract_carries_assessment_and_same_date_spread(installed_database_runtime, tmp_path):
+    from app.contracts.dto.market_data import SignalLabLiquidityResponse
+    from app.services.market.liquidity import LiquidityService, liquidity_definitions
+    now, points = _liquidity_points()
+    points["SOFR"] = [(at, 3.85) for at, _ in points["IORB"]]
+    points["RPONTSYD"] = points["SRF_USAGE"]
+    database = MarketHistoryDatabase(tmp_path, engine=installed_database_runtime.engine)
+    repository = IndicatorRepository(database)
+    repository.upsert_indicator_series(liquidity_definitions())
+    for definition in SOURCE_DEFINITIONS:
+        repository.upsert_indicator_observations(definition.indicator_id, [
+            {"observation_date": at.date(), "value": value} for at, value in points.get(definition.indicator_id, [])
+        ], source="fixture", retrieved_at=now, snapshot_hash="fixture")
+    raw = LiquidityService(database).build(as_of=now)
+    response = SignalLabLiquidityResponse.model_validate(raw).model_dump()
+    assert response["assessment"]["state_code"] == "improving"
+    assert response["state"] == "供给改善，融资平稳"
+    assert not any(c["indicator_id"] == "ONRRP" for c in response["components"])
+    assert next(i for i in response["indicators"] if i["indicator_id"] == "SOFR_IORB")["source_dates"] == {"SOFR": "2026-12-10", "IORB": "2026-12-10"}

@@ -17,6 +17,32 @@ function load(name, modules = {}) {
 }
 const { createMarketStream } = load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } })
 const bar = time => ({ time, open: 100, high: 102, low: 99, close: 101, volume: 10 })
+
+test('live cache replaces and appends without traversing history; old observations and global eviction stay correct', () => {
+  const { MarketSeriesCache } = load('marketSeriesCache')
+  const cache = new MarketSeriesCache(32000)
+  cache.merge('a', Array.from({ length: 32000 }, (_, i) => bar(i)), 1, 100)
+  cache.markExhausted('a')
+  const entry = cache.entries.get('a'), previous = entry.bars
+  previous.map = previous.sort = previous.slice = () => { throw new Error('live update traversed history') }
+  const update = { ...bar(31999), close: 110 }
+  assert.equal(cache.publish('a', update, 200).close, 110)
+  update.close = 120
+  assert.equal(cache.get('a', 31999).close, 110)
+  assert.equal(cache.publish('a', bar(31999), 150).close, 110)
+  assert.equal(cache.publish('a', bar(32000), 201).time, 32000)
+  assert.equal(cache.get('a', 0), undefined)
+  assert.equal(cache.exhausted('a'), false)
+  delete previous.map; delete previous.sort; delete previous.slice
+  for (let i = 32001; i < 36200; i++) cache.publish('a', bar(i), i)
+  assert.equal(cache.read('a').length, 32000)
+  assert.equal(cache.read('a')[0].time, 4200)
+  cache.merge('a', [{ ...bar(36000), close: 1 }], 0, 101)
+  assert.equal(cache.get('a', 36000).close, 101)
+  cache.merge('b', [bar(1)])
+  assert.equal(cache.read('a').length, 0)
+  assert.equal(cache.read('b').length, 1)
+})
 function sockets(t) {
   const originalSocket = globalThis.WebSocket, originalLocation = globalThis.location, result = []
   class Socket {

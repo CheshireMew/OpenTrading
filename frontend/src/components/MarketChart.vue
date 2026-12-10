@@ -168,6 +168,7 @@ onMounted(async () => {
     current.drawings.select(null)
   }))
   const renderer = WorkspaceRenderer.forHost(cell.host)
+  if (renderer) disposers.push(renderer.onPresentationChange(feature => { if (feature === 'defaultCandleSpacing') savePreferences() }))
   renderer?.bindIndicatorInteraction({ activate: () => {}, enabled: () => !current.drawings.getTool() && !current.drawings.getMode() })
   cell.resetView = () => { current.renderer.set('autoScale', true); renderer?.frameRecentCandles() }
   locale = localizeChart(host.value, () => provider?.catalog ?? [])

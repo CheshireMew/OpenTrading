@@ -1,5 +1,5 @@
 <template>
-  <section class="paper-journal" :aria-label="cw('paperJournal')">
+  <section class="paper-journal" :aria-label="cw('paperJournal')" :aria-busy="queryLoading">
     <header class="paper-tools">
       <select v-model="mode" :aria-label="cw('paperMode')"><option value="">{{ cw('paperAllModes') }}</option><option value="paper">{{ cw('paperTrading') }}</option><option value="replay">{{ cw('replay') }}</option></select>
       <select v-model="symbol" :aria-label="cw('selectSymbol')"><option value="">{{ cw('paperAllSymbols') }}</option><option v-for="info in symbols" :key="info.id" :value="info.id">{{ symbolName(info) }} · {{ workspaceMarketLabel(info.id) }}</option></select>
@@ -23,7 +23,7 @@
       <div v-else class="paper-content" :class="{'paper-has-detail':!!selected}">
         <div class="paper-list">
           <div class="paper-table-scroll"><table><thead><tr><th>{{ cw('selectSymbol') }}</th><th>{{ cw('paperMode') }}</th><th>{{ cw('paperState') }}</th><th>{{ cw('replaySide') }}</th><th>{{ cw('paperOpenedAt') }}</th><th>{{ cw('replayEntry') }}</th><th>{{ cw('replayQuantity') }}</th><th>{{ cw('replayRealized') }}</th><th>{{ cw('paperNote') }}</th></tr></thead>
-            <tbody><tr v-for="row in pageRows" :key="row.id" :class="{selected:row.id===selectedId}"><td><button type="button" :aria-expanded="selectedId===row.id" :title="cw('paperViewDetails')" @click="selectedId=selectedId===row.id?'':row.id">{{ symbolName(row.symbol) }} <small>{{ workspaceMarketLabel(row.symbol.id) }}</small></button></td><td>{{ cw(row.mode==='paper'?'paperTrading':'replay') }}</td><td>{{ cw('paperState_'+row.state) }}</td><td :class="row.placed.side===1?'paper-profit':'paper-loss'">{{ cw(row.placed.side===1?'replayBuy':'replaySell') }}</td><td>{{ formatDateTime(entryTime(row)) }}</td><td>{{ formatNumber(entryPrice(row),8) }}</td><td>{{ formatQuantity(recordQuantity(row)) }}</td><td :class="profitClass(recordProfit(row))">{{ formatNumber(recordProfit(row)) }} {{ unitLabel(paperUnit(row)) }}</td><td class="paper-note-preview" :title="row.note">{{ row.note || '—' }}</td></tr></tbody>
+            <tbody><tr v-for="row in pageRows" :key="row.id" :class="{selected:row.id===selectedId}"><td><button type="button" :aria-expanded="selectedId===row.id" :title="cw('paperViewDetails')" @click="selectedId=selectedId===row.id?'':row.id">{{ symbolName(row.symbol) }} <small>{{ workspaceMarketLabel(row.symbol.id) }}</small></button></td><td>{{ cw(row.mode==='paper'?'paperTrading':'replay') }}</td><td>{{ cw('paperState_'+row.state) }}</td><td :class="row.side===1?'paper-profit':'paper-loss'">{{ cw(row.side===1?'replayBuy':'replaySell') }}</td><td>{{ formatDateTime(entryTime(row)) }}</td><td>{{ formatNumber(entryPrice(row),8) }}</td><td>{{ formatQuantity(row.quantity) }}</td><td :class="profitClass(row.profit)">{{ formatNumber(row.profit) }} {{ unitLabel(row.unit) }}</td><td class="paper-note-preview" :title="row.note">{{ row.note || '—' }}</td></tr></tbody>
           </table></div>
           <footer class="paper-pagination"><button type="button" :disabled="page===0" @click="page--">{{ cw('previous') }}</button><span>{{ filtered.length ? page*pageSize+1 : 0 }}–{{ Math.min((page+1)*pageSize,filtered.length) }} / {{ filtered.length }}</span><button type="button" :disabled="(page+1)*pageSize>=filtered.length" @click="page++">{{ cw('next') }}</button></footer>
         </div>
@@ -48,7 +48,7 @@
 <script setup lang="ts">
 import AppFeedback from '@/components/AppFeedback.vue'
 import BookFillDetails from './BookFillDetails.vue'
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { PaperJournal } from '@/modules/chartWorkspace/paperJournal'
 import { paperJournalExport, paperSummary, paperUnit, recordProfit, recordEntries, recordQuantity,recordPriceCosts, type PaperRecord, type PaperState } from '@/modules/chartWorkspace/paperJournalModel'
 import { cw, formatNumber, messageText, symbolName, workspaceMarketLabel } from '@/modules/chartWorkspace/locale'
@@ -56,6 +56,8 @@ import { replayDateTime } from '@/modules/chartWorkspace/replayModel'
 import { formatQuantity } from '@/modules/chartWorkspace/replayQuantity'
 import { useDateTime } from '@/composables/useDateTime'
 import { rememberPreferences } from '@/composables/rememberPreferences'
+import { paperStore } from '@/modules/personal/browserPaperStore'
+import type { PaperHistoryRow } from '@/modules/personal/paperHistory'
 
 const props = defineProps<{ journal: PaperJournal }>()
 const journal = props.journal, { timezone, formatDateTime } = useDateTime()
@@ -65,29 +67,46 @@ const busy = ref(false), error = ref(''), status = ref(''), imported = ref(false
 const fileInput = ref<HTMLInputElement>(), reviewArea = ref<HTMLTextAreaElement>(), reviewText = ref('')
 const drafts = reactive<Record<string,string>>({})
 const states: PaperState[] = ['pending', 'open', 'closed', 'cancelled', 'interrupted', 'rejected']
-const symbols = computed(() => [...new Map(journal.records.value.map(row => [row.symbol.id, row.symbol])).values()])
-const entryTime = (row: PaperRecord) => row.fills[0]?.enteredAt ?? row.position?.enteredAt ?? row.placed.createdAt
-function entryPrice(row: PaperRecord) {
-  if (row.position) return row.position.price
-  const entries = recordEntries(row), quantity = entries.reduce((sum, entry) => sum + entry.quantity, 0)
-  return quantity ? entries.reduce((sum, entry) => sum + entry.price * entry.quantity, 0) / quantity : row.pending?.price ?? row.placed.price
-}
-const filtered = computed(() => {
-  const start = from.value ? replayDateTime(from.value+'T00:00',timezone.value) : -Infinity
-  const end = to.value ? replayDateTime(to.value+'T23:59',timezone.value)+60_000 : Infinity
-  return journal.records.value.filter(row => (!mode.value || row.mode===mode.value) && (!symbol.value || row.symbol.id===symbol.value)
-    && (!state.value || row.state===state.value) && entryTime(row)>=start && entryTime(row)<end)
+const history = ref<Awaited<ReturnType<typeof paperStore.history>>>()
+const queryLoading = ref(false)
+const symbols = computed(() => history.value?.symbols ?? [])
+const entryTime = (row: PaperHistoryRow) => row.entryAt
+const entryPrice = (row: PaperHistoryRow) => row.entryPrice
+const filter = computed(() => ({ mode: mode.value, symbolId: symbol.value, state: state.value,
+  from: from.value ? replayDateTime(from.value+'T00:00',timezone.value) : undefined,
+  to: to.value ? replayDateTime(to.value+'T23:59',timezone.value)+60_000 : undefined }))
+const filtered = computed(() => ({ length: history.value?.count ?? 0 }))
+const pageRows = computed(() => history.value?.rows ?? [])
+const summary = computed(() => history.value?.summary ?? [])
+const selected = ref<PaperRecord>()
+let queryVersion = 0, detailVersion = 0
+watch([filter, page, journal.historyVersion, journal.available], async () => {
+  const version = ++queryVersion
+  queryLoading.value = true
+  try {
+    await journal.ready
+    const result = await paperStore.history(filter.value, page.value*pageSize, pageSize)
+    if (version === queryVersion) history.value = result
+  } catch (cause) { if (version === queryVersion) error.value = String(cause) }
+  finally { if (version === queryVersion) queryLoading.value = false }
+}, { immediate: true })
+watch([selectedId, journal.historyVersion], async () => {
+  const version = ++detailVersion, id = selectedId.value
+  if (!id) { selected.value = undefined; return }
+  try {
+    const row = await paperStore.get(id)
+    if (version !== detailVersion) return
+    selected.value = row
+    if (row && !(id in drafts)) drafts[id] = row.note
+  } catch (cause) { if (version === detailVersion) error.value = String(cause) }
 })
-const pageRows = computed(() => filtered.value.slice(page.value*pageSize,(page.value+1)*pageSize))
-const summary = computed(() => paperSummary(filtered.value))
-const selected = computed(() => filtered.value.find(row => row.id===selectedId.value))
+onBeforeUnmount(() => { queryVersion++; detailVersion++ })
 const priceCosts=computed(()=>selected.value?recordPriceCosts(selected.value):{spread:0,slippage:0,impact:0})
 const profitClass = (value: number) => value>0?'paper-profit':value<0?'paper-loss':''
 const unitLabel = (unit: string) => unit.startsWith('points:') ? (symbols.value.find(info => info.id===unit.slice(7))?.name ?? '')+' '+cw('points') : unit
 const reload = () => window.location.reload()
-watch([mode,symbol,state,from,to], () => { page.value=0; status.value=''; reviewText.value='' })
+watch([mode,symbol,state,from,to], () => { page.value=0; selectedId.value=''; status.value=''; reviewText.value='' })
 watch(() => filtered.value.length, count => { page.value=Math.min(page.value,Math.max(0,Math.ceil(count/pageSize)-1)) })
-watch(selectedId, id => { const row=journal.records.value.find(row=>row.id===id); if(row && !(id in drafts))drafts[id]=row.note })
 async function act(work: () => Promise<void>) {
   busy.value=true; error.value=''; status.value=''
   try { await work() } catch(cause) { error.value=cause instanceof Error?cause.message:String(cause) }
@@ -96,13 +115,14 @@ async function act(work: () => Promise<void>) {
 function saveNote() { return act(async () => { if(selected.value) { await journal.saveNote(selected.value.id,drafts[selected.value.id] ?? ''); status.value=cw('saved') } }) }
 function download() { return act(async () => {
   await journal.flush().catch(() => {})
-  const url=URL.createObjectURL(new Blob([JSON.stringify(paperJournalExport(filtered.value),null,2)],{type:'application/json'})), link=document.createElement('a')
+  const rows = await paperStore.filtered(filter.value)
+  const url=URL.createObjectURL(new Blob([JSON.stringify(paperJournalExport(rows),null,2)],{type:'application/json'})), link=document.createElement('a')
   link.href=url; link.download='opentrading-paper-journal-'+new Date().toISOString().slice(0,10)+'.json'; link.click(); setTimeout(()=>URL.revokeObjectURL(url),1000)
   status.value=cw('paperExported',{count:filtered.value.length})
 }) }
 function copyReview() { return act(async () => {
   await journal.flush().catch(() => {})
-  const text=cw('paperReviewRequest')+'\n\n'+JSON.stringify(paperJournalExport(filtered.value),null,2)
+  const text=cw('paperReviewRequest')+'\n\n'+JSON.stringify(paperJournalExport(await paperStore.filtered(filter.value)),null,2)
   try { if(!navigator.clipboard?.writeText)throw new Error(); await navigator.clipboard.writeText(text); status.value=cw('paperCopied'); reviewText.value='' }
   catch { reviewText.value=text; await nextTick(); reviewArea.value?.focus(); reviewArea.value?.select() }
 }) }

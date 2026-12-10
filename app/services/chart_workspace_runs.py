@@ -25,6 +25,7 @@ from app.services.chart_workspace_engine import freeze_engine, engine_worker
 from config import settings
 from app.infra.persistence.pine_record_repository import PineRecordStore
 from app.services.chart_history_validation import validate_chart_history_page
+from app.services.pine_input import PineInputSpool, check_range
 
 
 class PineCapacityError(ValueError):
@@ -212,20 +213,29 @@ class ChartPineRuns:
                 original = await run_workspace(lambda: self.folder(frozen_from))
                 if not (original / "input.json").exists():
                     raise ValueError("上次未完成数据快照，请新建运行")
+                if (original / 'input.json').stat().st_size > settings.PINE_RUN_MAX_INPUT_BYTES:
+                    raise ValueError('旧回测输入超过当前内存预算，请缩短日期区间或使用更长周期新建运行')
                 payload = await asyncio.to_thread(
                     lambda: json.loads((original / "input.json").read_text(encoding="utf-8"))
                 )
                 if not payload.get("engine_snapshot"):
                     raise ValueError("此旧记录未保存引擎文件快照，请新建运行；旧结果仍可查看")
                 if (original / "series.json").exists():
-                    payload["series"] = await asyncio.to_thread(
-                        lambda: json.loads((original / "series.json").read_text(encoding="utf-8"))
-                    )
+                    if (original / 'series.json').stat().st_size > settings.PINE_RUN_MAX_INPUT_BYTES:
+                        raise ValueError('旧回测关联行情超过当前输入预算，请缩短区间新建运行')
+                    if payload.get('bars_file'):
+                        await asyncio.to_thread(shutil.copyfile, original / 'series.json', folder / 'series.json')
+                        payload['series_file'] = 'series.json'
+                    else:
+                        payload["series"] = await asyncio.to_thread(
+                            lambda: json.loads((original / "series.json").read_text(encoding="utf-8")))
                 if (original / "libraries.json").exists():
                     payload["libraries"] = await asyncio.to_thread(
                         lambda: json.loads((original / "libraries.json").read_text(encoding="utf-8"))
                     )
                 payload.update(frozen=True, api=api)
+                if payload.get('bars_file'):
+                    await asyncio.to_thread(shutil.copyfile, original / 'bars.ndjson', folder / 'bars.ndjson')
             else:
                 info = await self.market.resolve(request.symbol)
                 from app.services.chart_custom_intervals import supports_timeframe
@@ -233,51 +243,53 @@ class ChartPineRuns:
 
                 if not supports_timeframe(info, request.timeframe) or info.close_only:
                     raise ValueError("该品种或周期不提供完整 OHLC，不能用于成交模拟")
-                bars, cursor = [], request.start
+                spool, cursor = PineInputSpool(folder), request.start
                 session_market = has_trading_sessions(info)
                 sparse = info.market in {"alpha", "web3"}
+                check_range(request, continuous=not session_market and not sparse)
                 while cursor <= request.end:
                     loader = self.market.replay_bars if session_market or sparse else self.market.bars
                     data = await loader(request.symbol, request.timeframe, limit=1000, start=cursor, end=request.end)
                     coverage = data.replay_coverage
                     info = data.symbol
-                    batch = validate_chart_history_page(data, cursor, request.end, bars[-1] if bars else None)
+                    batch = validate_chart_history_page(data, cursor, request.end, spool.last)
                     if not batch:
                         if coverage and coverage.next_start is not None and cursor < coverage.next_start < request.end:
                             cursor = coverage.next_start
                             continue
                         break
-                    bars.extend(batch)
+                    await asyncio.to_thread(spool.append, batch)
                     cursor = batch[-1].closeTime
                     await self._update(
                         key,
                         progress={
                             "phase": "loading",
                             "mode": "indeterminate",
-                            "completed": len(bars),
+                            "completed": spool.count,
                             "unit": "candles",
                         },
                     )
-                if len(bars) < 2:
+                if spool.count < 2:
                     raise ValueError("运行区间不足两根已收盘 K 线")
                 if (
                     not session_market
                     and not sparse
-                    and bars[0].time >= close_boundary(request.start, request.timeframe)
+                    and spool.first.time >= close_boundary(request.start, request.timeframe)
                 ):
                     raise ValueError("开始区间数据不完整，请补齐行情或调整区间")
                 if (
                     not session_market
                     and not sparse
-                    and bars[-1].closeTime < request.end
-                    and close_boundary(bars[-1].closeTime, request.timeframe) <= request.end
+                    and spool.last.closeTime < request.end
+                    and close_boundary(spool.last.closeTime, request.timeframe) <= request.end
                 ):
                     raise ValueError("结束区间数据不完整，未生成收益结果")
                 payload = {
                     "source": script.data["source"],
                     "request": request.model_dump(),
                     "symbol": info.model_dump(),
-                    "bars": [b.model_dump() for b in bars],
+                    "bars_file": "bars.ndjson",
+                    "input_budget": {"bars": settings.PINE_RUN_MAX_BARS, "bytes": settings.PINE_RUN_MAX_INPUT_BYTES},
                     "api": api,
                     "libraries": request.libraries,
                 }
@@ -298,16 +310,17 @@ class ChartPineRuns:
 
             def spawn():
                 with (folder / "worker.log").open("wb") as log:
-                    command = [node, str(worker), str(folder)]
+                    command = [node, f'--max-old-space-size={max(128, settings.PINE_RUN_MEMORY_MB * 3 // 4)}', str(worker), str(folder)]
                     if report_only:
                         return start_worker(
                             [*command, "--report"],
                             input_payload=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                            memory_limit_bytes=settings.PINE_RUN_MEMORY_MB * 1024**2,
                             stdout=subprocess.PIPE,
                             stderr=log,
                             cwd=ROOT,
                         )
-                    return start_worker(command, stdout=log, stderr=log, cwd=ROOT)
+                    return start_worker(command, stdout=log, stderr=log, cwd=ROOT, memory_limit_bytes=settings.PINE_RUN_MEMORY_MB * 1024**2)
 
             spawning = asyncio.create_task(run_workspace(spawn))
             try:

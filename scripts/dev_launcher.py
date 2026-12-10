@@ -105,7 +105,7 @@ def port_open(host, port):
 
 
 class Launcher:
-    def __init__(self, *, root, settings, log, job, stop_event, timeout=120):
+    def __init__(self, *, root, settings, log, job, stop_event, timeout=120, reload=False):
         self.root, self.settings, self.log = root, settings, log
         self.job, self.external_stop = job, stop_event
         self.stop_requested = threading.Event()
@@ -113,6 +113,7 @@ class Launcher:
         self.startup_complete = threading.Event()
         self.children = []
         self.timeout = timeout
+        self.reload = reload
         self.api_port = int(os.getenv('OPENTRADING_API_PORT', settings.API_PORT))
         self.frontend_port = int(os.getenv('OPENTRADING_FRONTEND_PORT', settings.FRONTEND_DEV_PORT))
         self.api_url = f'http://127.0.0.1:{self.api_port}'
@@ -156,7 +157,7 @@ class Launcher:
 
     def start_api(self):
         return self.start_child('API', [sys.executable, str(Path(__file__).with_name('run_api.py')),
-            '--port',str(self.api_port), '--launcher-pid',str(os.getpid())],
+            '--port',str(self.api_port), '--launcher-pid',str(os.getpid()), *(['--reload'] if self.reload else [])],
             env={'APP_RUNTIME_ROLE':'api'}, isolated_console=True)
 
     def handle_signal(self, signum, _frame):
@@ -211,6 +212,9 @@ class Launcher:
                                '-File', str(self.root / 'scripts/start_local_dependencies.ps1')])
         self.log.write('缓存', '使用有容量上限的进程内存缓存。')
         self.run_step('数据库', [sys.executable, '-m', 'scripts.prepare_db'])
+        if self.settings.uses_remote_data:
+            self.log.write('数据', f'策略跟踪与公共行情读取 {self.settings.REMOTE_DATA_SERVER_URL}，'
+                           f'每 {self.settings.REMOTE_DATA_REFRESH_SECONDS // 60} 分钟更新，本地保留最近结果。')
         self.start_api()
         self.wait_ready('API', self.api_url + '/health/live')
         self.start_child('后台', [sys.executable, '-m', 'scripts.run_background_runtime', '--report-ready'], env={'APP_RUNTIME_ROLE':'background'})
@@ -263,6 +267,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='OpenTrading 单窗口启动器')
     parser.add_argument('--stop', action='store_true', help='停止当前项目的启动器及其服务')
     parser.add_argument('--startup-timeout', type=int, default=120)
+    parser.add_argument('--reload', action='store_true', help='启用 API 开发热重载')
     parser.add_argument('--pause', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--no-pause', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -283,7 +288,7 @@ def main(argv=None):
     try:
         stop_event, job = StopEvent(ROOT), ProcessJob()
         log = SessionLog(settings.RUNTIME_ROOT_DIR / 'launcher')
-        launcher = Launcher(root=ROOT, settings=settings, log=log, job=job, stop_event=stop_event, timeout=max(args.startup_timeout,1))
+        launcher = Launcher(root=ROOT, settings=settings, log=log, job=job, stop_event=stop_event, timeout=max(args.startup_timeout,1), reload=args.reload)
         for name in ('SIGINT','SIGTERM','SIGBREAK'):
             if hasattr(signal,name):
                 signal.signal(getattr(signal,name), launcher.handle_signal)

@@ -1,6 +1,33 @@
 // This file is generated from backend FastAPI route contracts.
 // Do not edit manually.
 
+export interface ChartDerivatives {
+  schema_version: "chart.derivatives.v1"
+  exchange: "binance"
+  market: "usdm"
+  symbol: string
+  base_asset: string
+  quote_asset: string
+  interval: "1h"
+  window_hours: number
+  as_of: number
+  fetched_at: number
+  window_start: number
+  history_start: number
+  sources: Array<DerivativesSource>
+  points: Array<DerivativesPoint>
+  funding: Array<DerivativesFunding>
+  metrics: Array<DerivativesMetric>
+  collection: DerivativesCollection
+}
+
+export interface DerivativesCollection {
+  enabled?: boolean
+  last_attempt?: number | null
+  last_success?: number | null
+  state?: string
+}
+
 export interface ChartIntervalWindow {
   time: number
   closeTime: number
@@ -376,6 +403,60 @@ export interface CurrencyRateSource {
   coverage: string
 }
 
+export interface DerivativesFunding {
+  time: number
+  rate_pct: number
+  interval_hours?: number | null
+}
+
+export interface DerivativesMetric {
+  id: string
+  value?: number | null
+  unit: string
+  change_pct?: number | null
+  percentile?: number | null
+  samples?: number
+  complete?: boolean
+}
+
+export interface DerivativesPoint {
+  time: number
+  spot_price?: number | null
+  perp_price?: number | null
+  oi?: number | null
+  oi_notional?: number | null
+  spot_volume?: number | null
+  perp_volume?: number | null
+  spot_delta?: number | null
+  perp_delta?: number | null
+  spot_cvd?: number | null
+  perp_cvd?: number | null
+  premium_pct?: number | null
+  basis_pct?: number | null
+  index_basis_pct?: number | null
+  official_basis_pct?: number | null
+  global_ratio?: number | null
+  top_accounts?: number | null
+  top_positions?: number | null
+  taker_ratio?: number | null
+  perp_taker_ratio?: number | null
+  spot_buy?: number | null
+  spot_sell?: number | null
+  perp_buy?: number | null
+  perp_sell?: number | null
+}
+
+export interface DerivativesSource {
+  id: string
+  endpoint: string
+  state: "ok" | "stored" | "partial" | "unavailable"
+  records?: number
+  first_time?: number | null
+  last_time?: number | null
+  stored_first_time?: number | null
+  stored_last_time?: number | null
+}
+
 export interface FootprintLevel {
   price: number
   buyVolume: number
@@ -715,6 +796,16 @@ export interface ChartCurrencyRatesQueryParams {
   to_currency: string
   start: number
   end: number
+}
+
+export interface ChartDerivativesQueryParams {
+  symbol: string
+  hours?: number
+  at?: number | null
+}
+
+export interface ChartDerivativesTrackQueryParams {
+  symbol: string
 }
 
 export interface ChartDocumentQueryParams {

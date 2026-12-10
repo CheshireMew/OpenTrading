@@ -21,7 +21,7 @@ from app.rate_limit import limiter
 from app.product import APP_VERSION
 from app.infra.market_requests import MarketReadMiddleware
 from app.runtime import RuntimeRole
-from app.web import register_app_routes
+from app.web import register_app_routes, remote_data_routes
 from config import settings
 
 
@@ -46,6 +46,17 @@ def create_app(role: RuntimeRole | None = None) -> FastAPI:
     app.add_exception_handler(InvalidRequestError, invalid_request_handler)
     app.add_exception_handler(RequestValidationError, request_validation_error_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
+    app.state.remote_data = None
+    if settings.uses_remote_data and resolved_role in {"api", "all"}:
+        from app.infra.remote_data import RemoteDataGateway, RemoteDataMiddleware
+        from app.infra.persistence.remote_data_cache import RemoteDataCache
+
+        app.state.remote_data = RemoteDataGateway(
+            settings.REMOTE_DATA_SERVER_URL,
+            RemoteDataCache(settings.RUNTIME_ROOT_DIR / "remote-data" / "cache.sqlite3"),
+            refresh_seconds=settings.REMOTE_DATA_REFRESH_SECONDS,
+        )
+        app.add_middleware(RemoteDataMiddleware, gateway=app.state.remote_data, routes=remote_data_routes())
     app.add_middleware(MarketReadMiddleware, timeout_seconds=settings.MARKET_REQUEST_TIMEOUT_SECONDS)
     app.add_middleware(
         CORSMiddleware,

@@ -167,15 +167,18 @@ class AppRuntimeServices:
                     market_data=self.infra.market_data,
                 )
             )
-            await self.api.market.binance_intel.start()
+            if not settings.uses_remote_data:
+                await self.api.market.binance_intel.start()
             from app.infra.persistence.strategy_comparison_repository import StrategyComparisonRepository
             from app.services.strategy_comparison_runtime import StrategyComparisonRuntime
 
-            self.api.strategy_comparison = StrategyComparisonRuntime(
-                StrategyComparisonRepository(self.infra.database_runtime), self.api.chart_workspace.market,
-                autostart=settings.STRATEGY_COMPARISON_AUTOSTART,
-            )
-            await self.api.strategy_comparison.start()
+            self.api.strategy_comparison = None
+            if not settings.uses_remote_data:
+                self.api.strategy_comparison = StrategyComparisonRuntime(
+                    StrategyComparisonRepository(self.infra.database_runtime), self.api.chart_workspace.market,
+                    autostart=settings.STRATEGY_COMPARISON_AUTOSTART,
+                )
+                await self.api.strategy_comparison.start()
             if not settings.PUBLIC_SITE and self.api.research_alerts is not None:
                 self.api.chart_workspace.push.local_source=getattr(self.api.research_alerts,'notification_source',None)
             await self.api.chart_workspace.push.start()
@@ -446,12 +449,16 @@ def build_app_runtime_services(role: RuntimeRole | None = None) -> AppRuntimeSer
     if runtime_role_has_target(resolved_role, "background"):
         from app.infra.persistence.data_retention import cleanup_old_data
         from app.services.market_scheduler_runtime import MarketSchedulerRuntime
+        from app.infra.persistence.market.binance_market_research_store import BinanceMarketResearchStore
+        from app.services.binance_derivatives_collector import BinanceDerivativesCollector
 
         background_runtime = BackgroundRuntimeServices(
             market_scheduler=MarketSchedulerRuntime(
                 indicator_repository=indicator_repository,
                 cleanup_old_data=lambda: cleanup_old_data(database_runtime),
                 runtime_status_repository=runtime_status,
+                derivatives_collector=BinanceDerivativesCollector(
+                    BinanceMarketResearchStore(database_runtime=database_runtime), cache_service),
             )
         )
 

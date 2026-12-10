@@ -1,12 +1,42 @@
 import { idbValue, personalTransaction } from './browserDatabase'
 import { sameStoredValue } from './browserPersistence'
 import { PAPER_TRADES_STORE, validatePaperRecords, type PaperRecord } from '@/modules/chartWorkspace/paperJournalModel'
+import { PAPER_HISTORY, PAPER_STATS, historyPage, saveHistory, type PaperHistoryFilter, type PaperHistoryRow } from './paperHistory'
 
 type StoredRecord = PaperRecord & { activePaperSymbol?: string }
 const storedRecord = (row: PaperRecord): StoredRecord => ({ ...row,
   activePaperSymbol: row.mode === 'paper' && ['open', 'pending'].includes(row.state) ? row.symbol.id : undefined })
 const publicRecord = ({ activePaperSymbol: _key, ...row }: StoredRecord): PaperRecord => row
 export const paperStore = {
+  accounts: () => personalTransaction([PAPER_HISTORY, PAPER_STATS, PAPER_TRADES_STORE], 'readonly', async tx => {
+    const cells = await idbValue<any[]>(tx.objectStore(PAPER_STATS).getAll())
+    const pending = await idbValue<PaperHistoryRow[]>(tx.objectStore(PAPER_HISTORY).index('funding-pending').getAll('paper'))
+    const records = await Promise.all(pending.map(row => idbValue<StoredRecord>(tx.objectStore(PAPER_TRADES_STORE).get(row.id)).then(publicRecord)))
+    return {cells:cells.filter(cell => cell.mode === 'paper'), records}
+  }),
+  fundingChecked: (symbolId: string, through: number) => personalTransaction([PAPER_HISTORY], 'readwrite', async tx => {
+    const store = tx.objectStore(PAPER_HISTORY)
+    const pending = await idbValue<PaperHistoryRow[]>(store.index('funding-pending').getAll('paper'))
+    for (const row of pending) if (row.symbolId === symbolId) {
+      row.fundingThrough = Math.max(row.fundingThrough, through)
+      if (row.fundingEnd + 86_400_000 <= through) row.fundingPending = undefined
+      store.put(row)
+    }
+  }),
+  active: () => personalTransaction([PAPER_TRADES_STORE], 'readonly', async tx => {
+    const index = tx.objectStore(PAPER_TRADES_STORE).index('state')
+    return (await Promise.all(['open', 'pending'].map(state => idbValue<StoredRecord[]>(index.getAll(state))))).flat().map(publicRecord)
+  }),
+  history: (filter: PaperHistoryFilter = {}, offset = 0, limit = 50) => personalTransaction([PAPER_HISTORY, PAPER_STATS], 'readonly', tx => historyPage(tx, filter, offset, limit)),
+  forBook: (book: string) => personalTransaction([PAPER_HISTORY, PAPER_TRADES_STORE], 'readonly', async tx => {
+    const row = await idbValue<PaperHistoryRow | undefined>(tx.objectStore(PAPER_HISTORY).index('book').get(book))
+    const record = row && await idbValue<StoredRecord>(tx.objectStore(PAPER_TRADES_STORE).get(row.id))
+    return record && publicRecord(record)
+  }),
+  filtered: (filter: PaperHistoryFilter) => personalTransaction([PAPER_HISTORY, PAPER_STATS, PAPER_TRADES_STORE], 'readonly', async tx => {
+    const page = await historyPage(tx, filter, 0, Infinity)
+    return Promise.all(page.ids.map(id => idbValue<StoredRecord>(tx.objectStore(PAPER_TRADES_STORE).get(id)).then(publicRecord)))
+  }),
   list: () => personalTransaction([PAPER_TRADES_STORE], 'readonly', async tx => (await idbValue<StoredRecord[]>(tx.objectStore(PAPER_TRADES_STORE).getAll())).map(publicRecord)),
   get: (id: string) => personalTransaction([PAPER_TRADES_STORE], 'readonly', async tx => {
     const row: StoredRecord | undefined = await idbValue(tx.objectStore(PAPER_TRADES_STORE).get(id))
@@ -21,12 +51,14 @@ export const paperStore = {
     }
     const saved = { ...record, note: old?.note ?? record.note, noteUpdatedAt: old?.noteUpdatedAt ?? record.noteUpdatedAt }
     store.put(storedRecord(saved))
+    await saveHistory(tx, saved)
     return saved
   }),
   note: (id: string, note: string) => personalTransaction([PAPER_TRADES_STORE], 'readwrite', async tx => {
     const store = tx.objectStore(PAPER_TRADES_STORE), row: PaperRecord | undefined = await idbValue(store.get(id))
     if (!row) throw new Error('Paper trading record not found')
     row.note = note; row.noteUpdatedAt = Date.now(); store.put(row)
+    await saveHistory(tx, row)
     return row
   }),
 }
@@ -42,5 +74,5 @@ export async function restorePaperRecords(tx: IDBTransaction, records: PaperReco
     merged.set(record.id, record)
   }
   validatePaperRecords([...merged.values()])
-  for (const record of records) if (!all.some(old => old.id === record.id)) store.put(storedRecord(record))
+  for (const record of records) if (!all.some(old => old.id === record.id)) { store.put(storedRecord(record)); await saveHistory(tx, record) }
 }

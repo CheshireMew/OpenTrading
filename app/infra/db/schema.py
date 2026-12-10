@@ -419,6 +419,22 @@ class StrategyComparisonPoint(Base):
     ema20_5m = Column(Float, nullable=True)
     neutral = Column(Float, nullable=True)
 
+    __table_args__ = (Index("ix_strategy_comparison_points_time", "run_id", "time"),)
+
+
+class StrategyComparisonCurveState(Base):
+    __tablename__ = "strategy_comparison_curve_state"
+    run_id = Column(String(40), ForeignKey("strategy_comparison_runs.id"), primary_key=True)
+    version = Column(Integer, nullable=False)
+
+
+class StrategyComparisonCurveSummary(Base):
+    __tablename__ = "strategy_comparison_curve_summaries"
+    run_id = Column(String(40), ForeignKey("strategy_comparison_runs.id"), primary_key=True)
+    level = Column(Integer, primary_key=True)
+    bucket = Column(BigInteger, primary_key=True)
+    points = Column(JSON, nullable=False)
+
 
 class StrategyComparisonFill(Base):
     __tablename__ = "strategy_comparison_fills"

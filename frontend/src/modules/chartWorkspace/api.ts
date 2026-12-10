@@ -63,6 +63,8 @@ const symbols = createSymbolRequests((symbol, wait) => {
 })
 
 export const chartApi = {
+  derivatives:(symbol:string,hours:1|4|24|168=24,at?:number,signal?:AbortSignal)=>request<import('./generatedContracts').ChartDerivatives>('/derivatives?'+new URLSearchParams({symbol,hours:String(hours),...(at===undefined?{}:{at:String(at)})}),{signal},180_000),
+  trackDerivatives:(symbol:string,signal?:AbortSignal)=>request<import('./generatedContracts').DerivativesCollection>('/derivatives/track?'+new URLSearchParams({symbol}),{method:'POST',signal}),
   intervalWindow:(symbol:string,timeframe:string,time:number,signal?:AbortSignal)=>request<{time:number;closeTime:number}>('/interval-window?'+new URLSearchParams({symbol,timeframe,time:String(time)}),{signal}),
   previewTechnical: (symbol:string,spec:TechnicalSpec,signal?:AbortSignal) => PUBLIC_SITE ? computeBrowserTechnical(symbol,spec,{signal,adopt:true}) : request<TechnicalResult>('/technical-alerts/preview',{method:'POST',body:JSON.stringify({symbol,spec}),signal},300_000),
   startPatternSearch: (body: PatternSearchRequest, signal?: AbortSignal) => request<PatternSearchJob>('/pattern-searches', { method: 'POST', body: JSON.stringify(body), signal }, 90_000),

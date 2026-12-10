@@ -152,6 +152,8 @@ class BinanceMarketSnapshotService:
 
     async def get_ready_snapshot(self, sources=("spot_ticker", "usdm_ticker", "usdm_mark")) -> dict[str, Any]:
         """Business computations require observed data, unlike a pending UI page."""
+        if settings.uses_remote_data and not self._running:
+            await self.start()
         if not all(self._store.source_fresh(source) for source in sources):
             await self.seed()
         if not all(self._store.source_fresh(source) for source in sources):

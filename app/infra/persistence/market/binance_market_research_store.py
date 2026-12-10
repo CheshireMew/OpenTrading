@@ -122,6 +122,15 @@ class BinanceMarketResearchStore:
     def _market_key(market: str) -> str:
         return market.strip().lower()
 
+    def describe(self, *, market: str, series: str, symbol: str, period: str = "", contract_type: str = "") -> dict:
+        from sqlalchemy import func
+        with self.database_runtime.session_scope() as session:
+            first, last, count = session.query(func.min(BinanceMarketResearchSeries.timestamp),
+                func.max(BinanceMarketResearchSeries.timestamp), func.count()).filter_by(
+                    market=self._market_key(market), series=series, symbol=self._symbol_key(symbol),
+                    period=period, contract_type=contract_type).one()
+            return {"first_time": first, "last_time": last, "records": count}
+
     @staticmethod
     def _symbol_key(symbol: str) -> str:
         return symbol.strip().upper()

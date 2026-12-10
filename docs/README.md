@@ -19,6 +19,7 @@
 | --- | --- |
 | [Pine 策略测试器](CHART_WORKSPACE.md#策略测试器) | 脚本、时间区间、资金与费用、曲线和交易记录 |
 | [Pine 编写规范](PINE_CODE_STANDARD.md) | 项目内 Pine 代码的编写与检查约定 |
+| [策略优化考核](STRATEGY_EVALUATION.md) | 等笔数随机对照、同入场退出、成本压力与历史验证边界 |
 
 Python 回测、参数扫描和研究诊断已退出页面、API、后台任务及 CLI，原实现仅保存在本地归档中，不随仓库发布。研究记录、信号复盘和数据检查的命令可通过 `python -m scripts.research_cli --help` 查询。
 

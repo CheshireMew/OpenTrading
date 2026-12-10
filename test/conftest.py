@@ -33,6 +33,13 @@ from test.regression_support import (
 
 
 def pytest_configure(config):
+    # Build the shared test app after disabling a developer's optional remote
+    # source. Changing settings in a per-test fixture is too late for middleware
+    # created while importing app.main.
+    from config import settings
+
+    settings.REMOTE_DATA_SERVER_URL = ""
+    main_module.app = main_module.create_app("api")
     if config.option.basetemp:
         folder = Path(config.option.basetemp)
         if not folder.is_absolute():
@@ -87,6 +94,7 @@ class StubLlmConfigService:
 def installed_database_runtime(tmp_path, monkeypatch):
     from config import settings
 
+    monkeypatch.setattr(settings, "REMOTE_DATA_SERVER_URL", "")
     isolated = AppSettings(_env_file=None, RUNTIME_ROOT_DIR=tmp_path / "runtime")
     for name in ("RUNTIME_ROOT_DIR", "LOG_DIR", "TEMP_DIR", "CHART_WORKSPACE_DIR", "MARKET_DATA_DIR",
                  "KLINE_ARCHIVE_DIR", "BACKGROUND_RUNTIME_LOCK_PATH", "LLM_CONFIG_PATH"):

@@ -41,6 +41,38 @@ traceback.log
 /.tox/
 /.nox/
 
+# Local strategy research, backtests and drafts. Existing tracked application
+# assets remain tracked; publishing a new built-in is an explicit promotion.
+/strategies/research/
+/strategies/pine/
+/docs/STRATEGY_EVALUATION*.md
+/frontend/test/ema20*.test.mjs
+/scripts/research_*.py
+/scripts/backtest_*.py
+/scripts/analyze_*.py
+/scripts/audit_*_5m.py
+/scripts/audit_strategy_research.py
+/scripts/report_*.py
+/scripts/optimize_*.py
+/scripts/compare_*.py
+/scripts/diagnose_*.py
+/scripts/ema20_*.py
+/scripts/export_ema20*.py
+/scripts/refine_*.py
+/scripts/review_*.py
+/scripts/select_*.py
+/scripts/summarize_*.py
+/scripts/replay_*.py
+/scripts/retest_*.py
+/scripts/rescreen_*.py
+/scripts/fit_tsmom*.py
+/test/test_*_5m.py
+/test/test_ema20_*.py
+/test/test_turtle*.py
+/test/test_neutral_*.py
+/test/test_btc_spot_grid.py
+/test/test_strategy_research_audit.py
+
 # Local development tools, drafts, and historical verification artifacts
 /.agents/
 /.impeccable/
@@ -95,3 +127,34 @@ logs/
 # OS
 .DS_Store
 nul
+
+# Other local research helpers.
+/scripts/acquire_new_mechanism_oi_5m.py
+/scripts/active_combination_cases_5m.py
+/scripts/adapt_selected_five_markets.py
+/scripts/audit_ema20_selected_125_trades.py
+/scripts/boundary_response_strategies_5m.py
+/scripts/btc_4h_robust_engine.py
+/scripts/check_bounded_combination_exclusions_5m.py
+/scripts/check_btc_hidden_divergence_asymmetry.py
+/scripts/check_ema_frequency_5m.py
+/scripts/check_ma_neighborhood_5m.py
+/scripts/check_sparse_short_repair_candidates_5m.py
+/scripts/complete_trade_hypotheses_5m.py
+/scripts/formation_active_protection_5m.py
+/scripts/formation_repair_cases_5m.py
+/scripts/formation_repair_engine_5m.py
+/scripts/initial_stop_repair_cases_5m.py
+/scripts/initial_stop_repair_engine_5m.py
+/scripts/large_move_precursors_5m.py
+/scripts/market_state_formations_5m.py
+/scripts/new_short_mechanism_features_5m.py
+/scripts/oco_bracket_replay_5m.py
+/scripts/preserve_long_hold_candidates_5m.py
+/scripts/short_payoff_campaigns_5m.py
+/scripts/structural_shape_geometry_5m.py
+/scripts/verify_ema20_partial_candidate.py
+/test/test_four_strategy_defense.py
+/test/test_four_strategy_joint.py
+/test/test_four_strategy_mechanisms.py
+/test/test_weighted_neutral_timeframes.py

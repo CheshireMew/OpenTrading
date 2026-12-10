@@ -150,7 +150,10 @@ def test_overlap_summary_bounds_file_fan_in_and_recovers_after_a_read_failure(in
             counters["active"] -= 1
 
     monkeypatch.setattr(KlineArchive, "_coverage_flags", tracked)
-    monkeypatch.setattr(KlineArchive, "read_segment", lambda *_args, **_kwargs: pytest.fail("No OHLCV payload needed"))
+    source_read = KlineArchive.read_segment
+    def no_payload(*_args, **_kwargs):
+        pytest.fail("No OHLCV payload needed")
+    monkeypatch.setattr(KlineArchive, "read_segment", no_payload)
     result = DataHealthRepository(runtime).snapshot()["klines"]
     assert result[0]["count"] == 1000
     assert counters == {"active": 0, "maximum": 1, "rows": 5000}
@@ -161,12 +164,27 @@ def test_overlap_summary_bounds_file_fan_in_and_recovers_after_a_read_failure(in
             raise RuntimeError("Controlled projected-read failure")
 
     monkeypatch.setattr(KlineArchive, "_coverage_flags", broken)
+    # The exact projection is reused while source versions are unchanged.
+    assert DataHealthRepository(runtime).snapshot()["klines"] == result
+    assert counters["rows"] == 5000
+    changed = [*rows[0]]
+    changed[4] += .01
+    monkeypatch.setattr(KlineArchive, "read_segment", source_read)
+    store.save("ETH/USDT", "1m", [changed])
+    assert archive_batch(runtime, cutoff_ts=rows[-1][0] + 1, batch_size=1000) == 1
+    monkeypatch.setattr(KlineArchive, "read_segment", no_payload)
     with pytest.raises(RuntimeError, match="Controlled projected-read failure"):
         DataHealthRepository(runtime).snapshot()
     monkeypatch.setattr(KlineArchive, "_coverage_flags", original)
     assert DataHealthRepository(runtime).snapshot()["klines"] == result
     with runtime.session_scope() as session:
         assert session.execute(text("SELECT name FROM sqlite_temp_master WHERE name='kline_health_coverage'")).first() is None
+
+
+def test_health_supports_windows_dates_before_1970_and_epoch():
+    assert DataHealthService._from_ms(-2322604800000).year == 1896
+    assert DataHealthService._from_ms(0) == datetime(1970, 1, 1)
+    assert DataHealthService._from_ms(None) is None
 
 
 class StubSnapshot:

@@ -46,6 +46,7 @@ from app.contracts.chart_alerts import TechnicalPreviewRequest, TechnicalPreview
 from app.contracts.chart_workspace import ChartIntervalWindow
 from app.contracts.chart_ticks import ChartTrades, ChartTickBars, TickTimeframe
 from app.contracts.chart_footprint import FootprintRequest, ChartFootprints
+from app.contracts.chart_derivatives import ChartDerivatives, DerivativesCollection
 from app.contracts.personal_sync import PersonalSyncLimits, PersonalSyncBlob, PersonalSyncCommit, PersonalSyncState
 from app.domain.personal_sync import PersonalSyncNotFound, PersonalSyncConflict, PersonalSyncLimit
 
@@ -60,6 +61,26 @@ async def services(connection: HTTPConnection):
     if runtime is None or runtime.closed:
         raise HTTPException(503, "图表工作台尚未就绪")
     return runtime
+
+
+@router.get("/derivatives", response_model=ChartDerivatives)
+async def chart_derivatives(response: Response, symbol: str, hours: int = Query(24, ge=1, le=168),
+                            at: int | None = Query(None, ge=1504224000000), service=Depends(services)):
+    response.headers["Cache-Control"] = "no-store"
+    if hours not in {1, 4, 24, 168}:
+        raise HTTPException(422, "观察窗口支持 1 小时、4 小时、24 小时和 7 天")
+    try:
+        return await service.market.derivatives.get(symbol, hours, at)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/derivatives/track", response_model=DerivativesCollection)
+async def chart_derivatives_track(symbol: str, service=Depends(services)):
+    try:
+        return await service.market.derivatives.track(symbol)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/interval-window", response_model=ChartIntervalWindow)

@@ -31,11 +31,28 @@ DATABASE_URL=postgresql://user:password@localhost:5432/opentrading
 
 完整变量见 [.env.example](../.env.example)。如需把运行数据放在其他磁盘，修改运行根目录；SQLite 数据库的位置仍由 `DATABASE_URL` 单独决定。
 
+## 本地读取服务器数据
+
+希望本地展示服务器的策略跟踪、历史 K 线和公共行情时，在本地 `.env` 添加：
+
+```dotenv
+REMOTE_DATA_SERVER_URL=https://trade.blacknico.com
+REMOTE_DATA_REFRESH_SECONDS=1800
+```
+
+启动时先读取服务器当前的策略跟踪、收益曲线和近期成交，之后每半小时更新本次使用过的公共数据。首次访问一种新的行情或历史区间会读取一次；重复访问使用本地保存的结果，不持续轮询服务器，也不建立服务器行情推送连接。图表原有的交易所实时连接继续按原方式运行。
+
+本地不会运行另一套策略跟踪，也不能通过本地入口开始或结束服务器的跟踪。公共行情、K 线、资金费率、市场指标及工具的公共计算读取服务器；个人设置、布局、自选、笔记、凭据和本地回测记录继续保存在本地。结果存放在 `RUNTIME_ROOT_DIR/remote-data/cache.sqlite3`，缓存内容上限为 64 MiB，不复制或替换本地业务数据库。服务器暂时不可用时继续显示最近成功的结果，策略跟踪会提示更新失败；尚无缓存的数据会明确报错。
+
+更新配置后重新启动本地应用即可生效。清空 `REMOTE_DATA_SERVER_URL` 后恢复原来的本地数据模式。公开服务器不需要改动，也应保持这个配置为空。
+
 ## Windows 启动器
 
 ```powershell
 .\dev_start.bat
 ```
+
+默认启动不运行 API 文件轮询。编辑代码时需要自动重载，可使用 `dev_start.bat --reload`；它优先使用可用的文件事件监听，未安装相应库时按每秒一次检查改动。
 
 启动器在一个终端中汇总 API、后台任务与前端日志。API 存活后会启动其余组件，等待首次采集与行情连接完成后显示完整就绪状态。完整日志位于 `.opentrading_runtime/launcher/`；覆盖运行根目录时随之迁移。
 

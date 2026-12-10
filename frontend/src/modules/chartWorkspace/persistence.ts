@@ -3,7 +3,7 @@ import { registerStatePersistence, type ExternalIndicatorEntry } from '@luxalgo/
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { checkPine } from './pineCompatibility.mjs'
 import {rememberPineLibraries,rememberedPineLibraries,type PineLibrarySources} from './pineLibraryCatalog'
-import { WorkspaceRenderer, type WorkspacePriceScale } from './chartPresentation'
+import { DEFAULT_CANDLE_SPACING, WorkspaceRenderer, type WorkspacePriceScale } from './chartPresentation'
 import { fromVela, velaSymbol } from './provider'
 import { createDrawingSync } from './drawingSync'
 import {isPriceChart,type PriceTimeline} from './priceChartTypes'
@@ -13,11 +13,16 @@ import { bindIndicatorPreferences, preferredPineSettings } from './indicatorPref
 const sources = new WeakMap<Vela,Map<string,{scriptId?:string;version?:number;libraries?:PineLibrarySources}>>()
 const VIEWPORT_VERSION = 5
 const renderers = new WeakMap<Vela, WorkspaceRenderer>()
+const pendingCandleSpacings = new WeakMap<Vela, unknown>()
 const priceScaleOwners = new WeakMap<Vela, string>()
 export function bindWorkspaceRenderer(chart: Vela, host: HTMLElement) {
   const renderer = WorkspaceRenderer.forHost(host)
   if (!renderer || renderers.has(chart)) return
   renderers.set(chart, renderer)
+  if (pendingCandleSpacings.has(chart)) {
+    renderer.setDefaultCandleSpacing(pendingCandleSpacings.get(chart), false)
+    pendingCandleSpacings.delete(chart)
+  }
   renderer.bindChartFeatures?.(chart)
   if (!priceScaleOwners.has(chart)) priceScaleOwners.set(chart, fromVela(chart.market.symbol ?? ''))
   renderer.onBeforeSetBars(() => {
@@ -54,16 +59,21 @@ registerStatePersistence({key:'opentrading.historyDepth',scope:'cell',serialize:
 }})
 registerStatePersistence({key:'opentrading.viewport',scope:'cell',serialize:ctx=>{
   const renderer=renderers.get(ctx.chart),range=renderer?.viewportRange()??ctx.chart.getVisibleRange()
+  const defaultSpacing=renderer?.defaultCandleSpacing??DEFAULT_CANDLE_SPACING
   const style=ctx.chart.renderer.get('priceStyle'),timeline=ctx.chart.renderer.get('opentrading.priceTimeline') as PriceTimeline|undefined
   if(timeline&&(isPriceChart(style)||isTickTimeframe(ctx.chart.market.timeframe)||renderer?.hasReadableViewport&&timeline.viewport.rightOffset>=0))
-    return {version:VIEWPORT_VERSION,range,style,timeframe:ctx.chart.market.timeframe,viewport:timeline.viewport}
+    return {version:VIEWPORT_VERSION,range,defaultSpacing,style,timeframe:ctx.chart.market.timeframe,viewport:timeline.viewport}
   // A renderer still alive during hot reload has not received the new default.
   // Do not mark its old wide viewport as migrated when that instance saves.
-  return renderer?.hasReadableViewport?{version:VIEWPORT_VERSION,range,...(timeline?{followLatest:false}:{})}:range
+  return renderer?.hasReadableViewport?{version:VIEWPORT_VERSION,range,defaultSpacing,...(timeline?{followLatest:false}:{})}:range
 },restore:(payload,ctx)=>{
   // Replace old, overly wide startup views once. Subsequent user zoom/pan
   // choices use the versioned payload and restore exactly as saved.
-  const saved=payload as {version?:number;range?:VisibleRange;style?:string;timeframe?:string;viewport?:PriceTimeline['viewport'];followLatest?:boolean}|null
+  const saved=payload as {version?:number;range?:VisibleRange;defaultSpacing?:number;style?:string;timeframe?:string;viewport?:PriceTimeline['viewport'];followLatest?:boolean}|null
+  const defaultSpacing=saved?.defaultSpacing??DEFAULT_CANDLE_SPACING,renderer=renderers.get(ctx.chart)
+  // Fresh cells restore extension state before their renderer is bound.
+  if(renderer)renderer.setDefaultCandleSpacing(defaultSpacing,false)
+  else pendingCandleSpacings.set(ctx.chart,defaultSpacing)
   if(saved?.version!==VIEWPORT_VERSION){
     const frame=()=>renderers.get(ctx.chart)?.frameRecentCandles()
     frame()

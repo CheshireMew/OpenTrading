@@ -126,7 +126,7 @@ def test_confirmed_signals_and_minute_fills_match_the_original_pine_reference():
 
 
 @pytest.mark.asyncio
-async def test_runtime_retires_ema_without_executing_or_exposing_it(installed_database_runtime):
+async def test_incomplete_recipe_upgrade_preserves_legacy_ema_ledger(installed_database_runtime):
     market = FakeMarket()
     repository = StrategyComparisonRepository(installed_database_runtime)
     engine = ForwardComparison.create(started_at=market.now, price=160., warmup=[])
@@ -134,10 +134,18 @@ async def test_runtime_retires_ema_without_executing_or_exposing_it(installed_da
     engine.state['accounts'][KEY] = empty_account()
     engine.state[KEY] = {'price': 160., 'trigger': {'side': 1}}
     repository.create(engine)
+    saved, fills = repository.read(), repository.fills()
     runtime = StrategyComparisonRuntime(repository, market, clock=lambda: market.now)
-    await runtime.tick()
-    assert KEY not in repository.read()['state']['accounts']
-    assert KEY not in repository.read()['state']
-    assert all(account['id'] != KEY for account in (await runtime.status())['accounts'])
-    assert all(KEY not in point for point in repository.curve())
-    assert len(repository.fills()) == 1
+    # The selected comparison now includes the confirmed EMA channel strategy.
+    # An incomplete replay must preserve the old ledger until replacement is
+    # ready, rather than retiring the account before its history is available.
+    with pytest.raises(ValueError, match="新策略重放尚未追上当前跟踪时刻"):
+        await runtime.tick()
+    after = repository.read()
+    assert after['state']['accounts'][KEY] == saved['state']['accounts'][KEY]
+    assert after['state'][KEY] == saved['state'][KEY]
+    assert after['started_at'] == saved['started_at']
+    assert after['last_error'] == '新策略重放尚未追上当前跟踪时刻'
+    assert [fill for fill in repository.fills() if fill['sleeve'] == KEY] == [
+        fill for fill in fills if fill['sleeve'] == KEY
+    ]

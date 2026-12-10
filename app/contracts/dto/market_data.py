@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class SignalLabPoint(BaseModel):
@@ -26,6 +26,7 @@ class SignalLabIndicator(BaseModel):
     is_scored: bool
     description: str
     history: list[SignalLabPoint]
+    source_dates: dict[str, str] = Field(default_factory=dict)
 
 
 class SignalLabPressureComponent(BaseModel):
@@ -35,6 +36,9 @@ class SignalLabPressureComponent(BaseModel):
     percentile: float | None
     effective_weight: float
     contribution: float | None
+    change_pct: float | None = None
+    change_value: float | None = None
+    missing_reason: str | None = None
 
 
 class SignalLabPressureThresholds(BaseModel):
@@ -42,6 +46,43 @@ class SignalLabPressureThresholds(BaseModel):
     p50: float
     p80: float
     sample_size: int
+
+
+class SignalLabLiquidityMessage(BaseModel):
+    code: str
+    params: dict[str, str | int | float]
+
+
+class SignalLabLiquidityMetric(BaseModel):
+    value: float | None
+    delta: float | None
+    change_pct: float | None
+    date: str | None
+    baseline_date: str | None
+    available: bool
+    source_dates: dict[str, str]
+
+
+class SignalLabLiquidityPanel(BaseModel):
+    id: Literal["supply", "funding", "buffer", "market"]
+    status: str
+    messages: list[SignalLabLiquidityMessage]
+    source_dates: dict[str, str]
+
+
+class SignalLabLiquidityAssessment(BaseModel):
+    state_code: str
+    state: str
+    tone: str
+    quality: Literal["observed", "partial", "policy_transition"]
+    change_days: int
+    metrics: dict[str, SignalLabLiquidityMetric]
+    panels: list[SignalLabLiquidityPanel]
+    issues: list[SignalLabLiquidityMessage]
+    funding_median_bp: float | None
+    policy_transition: bool
+    buffer_ratio_pct: float | None
+    rules: dict[str, float]
 
 
 class SignalLabLiquidityResponse(BaseModel):
@@ -60,6 +101,7 @@ class SignalLabLiquidityResponse(BaseModel):
     alerts: list[str]
     indicators: list[SignalLabIndicator]
     components: list[SignalLabPressureComponent]
+    assessment: SignalLabLiquidityAssessment
 
 
 class SignalLabRefreshRequest(BaseModel):

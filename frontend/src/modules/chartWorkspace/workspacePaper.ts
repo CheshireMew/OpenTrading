@@ -8,7 +8,8 @@ import { quantityForAmount,quantityForOrder } from './replayQuantity'
 import { cw } from './locale'
 import { freshObservation } from './quoteFreshness'
 import type { PaperJournal } from './paperJournal'
-import { recordEntries, type PaperContext, type PaperRecord } from './paperJournalModel'
+import { recordEntries, recordPriceCosts, type PaperContext, type PaperRecord } from './paperJournalModel'
+import {paperStore} from '@/modules/personal/browserPaperStore'
 import { capitalUnit, DEFAULT_PAPER_CAPITAL, paperCapital,crossMarginPortfolio,readPaperCapital, writePaperCapital } from './paperCapital'
 import { readCosts, writeCosts, validCosts, bookMarket, type ExecutionCosts } from './executionCosts'
 import {createBookLiquidity} from './bookLiquidity.mjs'
@@ -33,6 +34,7 @@ export function createWorkspacePaper(deps: {
   const observed = new Map<string, LiveQuote>()
   const books=new Map<string,{liquidity:ReturnType<typeof createBookLiquidity>;release:()=>void;state:BookState;waiters:Set<()=>void>}>()
   const contexts = new Map<string, PaperContext>(), trackers: ReturnType<PaperJournal['track']>[] = []
+  const storedHistory = new Map<string, {rows:PaperRecord[]; balance:ReplayAccount['history']}>()
   const balances = ref(readPaperCapital())
   const costError = ref(''), costs = computed(() => {
     const target=accounts.get(deps.symbolId.value),settings=target?.costs
@@ -82,13 +84,14 @@ export function createWorkspacePaper(deps: {
       target.availableFunds = () => capitalFor(unit,target.margin.mode==='cross').available
       target.marginPortfolio=()=>crossPortfolio(unit)
       target.onMarginCall=time=>settleCross(unit,time)
-      if (saved) {
-        const rows = deps.journal!.records.value.filter(row => row.mode === 'paper' && row.symbol.id === info.id).sort((a, b) => a.createdAt - b.createdAt)
-        target.restore({ pendingOrders: ['pending', 'open'].includes(saved.state) ? JSON.parse(JSON.stringify(saved.pendingOrders ?? (saved.pending ? [saved.pending] : []))) : [],
-          entries: recordEntries(saved), position: saved.state === 'open' ? JSON.parse(JSON.stringify(saved.position)) : undefined,
+      if (saved || storedHistory.has(info.id)) {
+        const history = storedHistory.get(info.id)
+        const rows = (history?.rows ?? deps.journal!.records.value.filter(row => row.mode === 'paper' && row.symbol.id === info.id)).sort((a, b) => a.createdAt - b.createdAt)
+        target.restore({ pendingOrders: saved && ['pending', 'open'].includes(saved.state) ? JSON.parse(JSON.stringify(saved.pendingOrders ?? (saved.pending ? [saved.pending] : []))) : [],
+          entries: saved ? recordEntries(saved) : [], position: saved?.state === 'open' ? JSON.parse(JSON.stringify(saved.position)) : undefined,
           trades: rows.flatMap(row => JSON.parse(JSON.stringify(row.fills))),
           entryLedger: rows.flatMap(row => JSON.parse(JSON.stringify(recordEntries(row)))),
-          funding: rows.flatMap(row => JSON.parse(JSON.stringify(row.funding ?? []))), price: saved.lastPrice,pointValue:saved.pointValue??1 })
+          funding: rows.flatMap(row => JSON.parse(JSON.stringify(row.funding ?? []))), price: saved?.lastPrice ?? 0,pointValue:saved?.pointValue??Number(info.metadata?.pointvalue??1), history:history?.balance })
       }
       if (deps.journal) trackers.push(deps.journal.track(target, () => contexts.get(info.id), saved))
     }
@@ -198,6 +201,7 @@ export function createWorkspacePaper(deps: {
       if (disposed) return
       for (const rate of rates) target.applyFunding(rate)
       await deps.journal?.flush()
+      await paperStore.fundingChecked(info.id, end)
       fundingChecked.set(info.id, end); costError.value = ''
     })()
     fundingRequests.set(info.id, operation)
@@ -224,14 +228,29 @@ export function createWorkspacePaper(deps: {
       try {
         await deps.journal!.ready
         if (disposed || !deps.journal!.available.value) return
-        const rows = deps.journal!.records.value.filter(row => row.mode === 'paper')
-        const ids = [...new Set(rows.map(row => row.symbol.id))]
+        const archive = await paperStore.accounts()
+        const rows = [...new Map([...archive.records, ...deps.journal!.records.value.filter(row => row.mode === 'paper')].map(row => [row.id,row])).values()]
+        const infos = new Map([...archive.cells.map(cell => [cell.symbol.id,cell.symbol] as const), ...rows.map(row => [row.symbol.id,row.symbol] as const)])
+        const ids = [...infos.keys()]
         for (const id of ids) {
           const history = rows.filter(row => row.symbol.id === id).sort((a, b) => a.createdAt - b.createdAt)
-          const saved = history.find(row => row.state === 'pending' || row.state === 'open') ?? history[history.length - 1]!
-          const info = deps.symbols.value.find(info => info.id === id) ?? saved.symbol
+          const balance:ReplayAccount['history'] = {profit:0,fees:0,funding:0,costs:{spread:0,slippage:0,impact:0}}
+          for (const cell of archive.cells.filter(cell => cell.symbol.id === id && !['open','pending'].includes(cell.state))) {
+            balance.profit += cell.grossProfit; balance.fees += cell.fees; balance.funding += cell.fundingPaid
+            for (const key of ['spread','slippage','impact'] as const) balance.costs[key] += cell.costs[key]
+          }
+          for (const row of history.filter(row => !['open','pending'].includes(row.state))) {
+            balance.profit -= row.fills.reduce((sum,fill)=>sum+fill.profit,0)
+            balance.fees -= row.fills.reduce((sum,fill)=>sum+(fill.entryFee??0)+(fill.exitFee??0),0)
+            balance.funding -= (row.funding??[]).reduce((sum,payment)=>sum+payment.payment,0)
+            const costs=recordPriceCosts(row)
+            for (const key of ['spread','slippage','impact'] as const) balance.costs[key] -= costs[key]
+          }
+          storedHistory.set(id,{rows:history,balance})
+          const saved = history.find(row => row.state === 'pending' || row.state === 'open') ?? history[history.length - 1]
+          const info = deps.symbols.value.find(info => info.id === id) ?? infos.get(id)!
           ensure(info, saved)
-          if (saved.state === 'pending' || saved.state === 'open') restored.value = true
+          if (saved && (saved.state === 'pending' || saved.state === 'open')) restored.value = true
         }
         await Promise.allSettled([...accounts].map(([id, target]) => syncFunding(contexts.get(id)!.symbol, target)))
         if (disposed) return

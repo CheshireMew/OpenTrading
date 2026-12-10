@@ -9,6 +9,7 @@
       <button type="button" class="cw-toolbar-action" :aria-expanded="alertsController.open.value" @click="alertsController.show()"><BellIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('priceAlerts') }}</span></button>
       <button type="button" class="cw-toolbar-action" :aria-pressed="chart.replay.open.value" :disabled="isTickTimeframe(activeTimeframe)" :title="isTickTimeframe(activeTimeframe)?cw('tickReplayUnavailable'):undefined" @click="chart.replay.open.value?chart.replay.exit():chart.replay.open.value=true"><BackwardIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('replay') }}</span></button>
       <button v-if="patternsController.available.value" type="button" class="cw-toolbar-action" :aria-expanded="patternsController.open.value" :disabled="!workspace" @click="patternsController.show()"><IconChartLine class="cw-icon" :stroke-width="1.5" aria-hidden="true" /><span>{{ cw('patternSearch') }}</span></button>
+      <button v-if="activeSymbol?.exchange==='binance' && ['spot','usdm'].includes(activeSymbol.market)" type="button" class="cw-toolbar-action" :aria-expanded="derivativesOpen" :disabled="!workspace||chart.replay.active.value||!!snapshotRun" @click="derivativesOpen=!derivativesOpen"><IconChartLine class="cw-icon" :stroke-width="1.5" aria-hidden="true" /><span>{{ dt('title') }}</span></button>
       <WorkspaceLayoutMenu :layout="layout" :sync="sync" @layout="setLayout" @sync="setSync" />
       <button type="button" class="cw-toolbar-action cw-floating-toggle" :class="{active:floating.active.value}" :aria-pressed="floating.active.value" :disabled="!floating.supported || floating.opening.value" :title="cw(!floating.supported?'floatingUnsupported':floating.active.value?'restoreChart':'floatingHint')" @click="floating.active.value?floating.close():floating.open()"><IconPictureInPicture class="cw-icon" :stroke-width="1.5" aria-hidden="true" /><span>{{ cw('floatingWindow') }}</span></button>
       <div ref="nativeToolsHost" class="cw-native-tools vela-ui" />
@@ -54,6 +55,7 @@
       </div>
       <div v-if="rightOpen && !compactWorkspace" class="cw-vertical-resizer" role="separator" aria-orientation="vertical" tabindex="0" :aria-valuenow="rightWidth" :aria-valuemin="320" :aria-valuemax="520" :aria-label="cw('resizeWatchlist')" @keydown.left.prevent="rightWidth=Math.min(520,rightWidth+20)" @keydown.right.prevent="rightWidth=Math.max(320,rightWidth-20)" @pointerdown="resizeRight" />
       <WorkspacePatternSearch :controller="patternsController" />
+      <WorkspaceDerivatives v-model:open="derivativesOpen" :symbol="activeSymbol" :replay="chart.replay.active.value||chart.replay.loading.value||!!snapshotRun" />
       <WorkspaceSidebar :visible="watchlistVisible" :compact="compactWorkspace" :width="rightWidth" :initializing="!workspace" :trading="tradingVisible" @close="compactWorkspace ? watchlistDrawerOpen=false : rightOpen=false">
         <WorkspaceWatchlist :controller="listsController" :symbols="symbols" :active-symbol-id="activeSymbolId" embedded closable
           :visible="true" :compact="false" :width="rightWidth"
@@ -122,6 +124,8 @@ import WorkspacePeriods from '@/components/chartWorkspace/WorkspacePeriods.vue'
 import WorkspaceReplay from '@/components/chartWorkspace/WorkspaceReplay.vue'
 import WorkspacePaperJournal from '@/components/chartWorkspace/WorkspacePaperJournal.vue'
 import WorkspacePatternSearch from '@/components/chartWorkspace/WorkspacePatternSearch.vue'
+import WorkspaceDerivatives from '@/components/chartWorkspace/WorkspaceDerivatives.vue'
+import {dt} from '@/modules/chartWorkspace/derivativesLocale'
 import { createWorkspacePatterns } from '@/modules/chartWorkspace/workspacePatterns'
 import WorkspaceCursorMenu from '@/components/chartWorkspace/WorkspaceCursorMenu.vue'
 import WorkspaceExport from '@/components/chartWorkspace/WorkspaceExport.vue'
@@ -164,6 +168,7 @@ function pineProfileContext():PineProfileContext|undefined{
 }
 const alertsController = createWorkspaceAlerts({ workspace, symbols, activeCell, replay: chart.replay })
 const patternsController = createWorkspacePatterns({ workspace, symbols, activeCell, replay: chart.replay })
+const derivativesOpen=ref(false)
 const panels = useWorkspacePanels({ dirty: () => layoutsController.dirty(), resizeChart: () => workspace.value?.resize() })
 const { rightOpen, rightWidth, bottomHeight, bottomTab, tradingOpen, bookOpen, bookGrouping, bookQuote, editorMounted, testerMounted, compactWorkspace, watchlistDrawerOpen, maxBottomHeight, watchlistVisible, toggleWatchlist, toggleTrading, toggleBook, toggleBottom, resizeRight, resizeBottom } = panels
 const tradingVisible = computed(() => tradingOpen.value && watchlistVisible.value && !chart.replay.open.value)

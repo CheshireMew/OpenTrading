@@ -93,31 +93,6 @@ async function patch(id: string, values: Partial<PineRun>, result?: Record<strin
 }
 async function compute(id: string, request: PineRunRequest, control: RunControl) {
   try {
-    const bars: ChartBars['bars'] = []
-    let symbol: ChartBars['symbol'] | undefined, cursor = request.start
-    while (cursor <= request.end) {
-      if (!active.has(id) || control.closing) return
-      const query = new URLSearchParams({ symbol: request.symbol, timeframe: request.timeframe, start: String(cursor), end: String(request.end), limit: '1000' })
-      const response = await fetch('/api/v1/chart-workspace/bars?' + query, { signal: control.abort.signal })
-      if (!response.ok) throw new Error(`Market history unavailable (${response.status})`)
-      let data: ChartBars = await response.json()
-      if(hasTradingSessions(data.symbol)&&!data.replay_coverage){
-        const verified=await fetch('/api/v1/chart-workspace/replay/bars?'+query,{signal:control.abort.signal})
-        if(!verified.ok)throw new Error(`Market history unavailable (${verified.status})`)
-        data=await verified.json()
-      }
-      symbol = data.symbol
-      const {bars:batch,nextStart}=validatePineHistoryPage(data,{start:cursor,end:request.end,previous:bars[bars.length-1]})
-      if (!batch.length){if(nextStart!=null&&nextStart>cursor&&nextStart<request.end){cursor=nextStart;continue}break}
-      bars.push(...batch)
-      cursor = batch[batch.length - 1]!.closeTime
-      await patch(id, { progress: { phase: 'loading', mode: 'indeterminate', completed: bars.length, total: null, unit: 'candles' } })
-    }
-    if (!active.has(id) || control.closing) return
-    if (!symbol || bars.length < 2) throw new Error('At least two closed candles are required')
-    const nextBoundary = (time:number)=>periodEnd(time,request.timeframe)
-    if (!hasTradingSessions(symbol)&&!['alpha','web3'].includes(symbol.market)&&(bars[0]!.time >= nextBoundary(request.start) || nextBoundary(bars[bars.length - 1]!.closeTime) <= request.end)) throw new Error('The requested history is incomplete')
-    await patch(id, { status: 'running', progress: { phase: 'computing', mode: 'indeterminate', completed: null, total: null, unit: null } })
     const worker = control.worker = new Worker(new URL('./backtest.worker.ts', import.meta.url), { type: 'module' })
     await new Promise<void>((resolve, reject) => {
       control.stop = resolve
@@ -125,14 +100,14 @@ async function compute(id: string, request: PineRunRequest, control: RunControl)
       worker.onmessage = async ({ data }) => {
         try {
           if (!active.has(id) || control.closing) return resolve()
-          if (data.type === 'progress' && data.value.runId === id) await patch(id, { progress: data.value.progress })
+          if (data.type === 'progress' && data.value.runId === id) await patch(id, { status: data.value.progress.phase === 'computing' ? 'running' : 'loading', progress: data.value.progress })
           else if (data.type === 'completed') {
             await patch(id, { status: 'completed', progress: null, summary: data.result.summary, provenance: { ...data.result.provenance, recording: 'report' } }, data.result)
             resolve()
           } else if (data.type === 'error') reject(new Error(data.message))
         } catch (error) { reject(error) }
       }
-      worker.postMessage({ runId: id, source: request.script_source, request, symbol, bars, api: location.origin + '/api/v1/chart-workspace' })
+      worker.postMessage({ runId: id, source: request.script_source, request, loadHistory: true, api: location.origin + '/api/v1/chart-workspace' })
     })
   } catch (error) {
     if (active.has(id) && !control.closing) await patch(id, { status: 'failed', error: error instanceof Error ? error.message : String(error) })

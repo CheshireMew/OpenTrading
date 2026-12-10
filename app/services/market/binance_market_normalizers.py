@@ -56,6 +56,8 @@ def normalize_kline_response(market: str, symbol: str, interval: str, rows: list
                 "close_time": to_int(row[6]),
                 "quote_volume": to_float(row[7]) if len(row) > 7 else None,
                 "trade_count": to_int(row[8]) if len(row) > 8 else None,
+                "taker_buy_base_volume": to_float(row[9]) if len(row) > 9 else None,
+                "taker_buy_quote_volume": to_float(row[10]) if len(row) > 10 else None,
             }
             for row in rows
         ],

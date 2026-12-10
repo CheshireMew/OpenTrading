@@ -26,14 +26,17 @@ class MarketSchedulerRuntime:
         indicator_repository: IndicatorRepositoryPort,
         cleanup_old_data: DataRetentionCleanup,
         runtime_status_repository: RuntimeStatusRepository | None = None,
+        derivatives_collector=None,
     ) -> None:
         self._cleanup_old_data_callback = cleanup_old_data
         self.scheduler = AsyncIOScheduler()
         self._runtime_status = runtime_status_repository
         self._owner_id = ""
+        self.derivatives_collector = derivatives_collector
         self._indicator_lock = asyncio.Lock()
         self._bootstrap_task: asyncio.Task[None] | None = None
-        self._job = MarketIndicatorCronJob(
+        self._indicator_repository = indicator_repository
+        self._job = None if settings.uses_remote_data else MarketIndicatorCronJob(
             repository=indicator_repository,
             providers=_build_indicator_providers(),
         )
@@ -46,15 +49,16 @@ class MarketSchedulerRuntime:
             return
 
         self._owner_id = owner_id
-        self.scheduler.add_job(
-            self._run_market_indicator_job,
-            'interval',
-            hours=settings.MARKET_CRON_INTERVAL_HOURS,
-            id='fetch_market_indicators',
-            replace_existing=True,
-            coalesce=True,
-            max_instances=1,
-        )
+        if not settings.uses_remote_data:
+            self.scheduler.add_job(
+                self._run_market_indicator_job,
+                'interval',
+                hours=settings.MARKET_CRON_INTERVAL_HOURS,
+                id='fetch_market_indicators',
+                replace_existing=True,
+                coalesce=True,
+                max_instances=1,
+            )
 
         self.scheduler.add_job(
             self._cleanup_old_data,
@@ -79,15 +83,23 @@ class MarketSchedulerRuntime:
             )
 
         self.scheduler.start()
-        self._bootstrap_task = asyncio.create_task(
-            self._run_first_collection(),
-            name="market-indicators-first-collection",
-        )
-        await self._bootstrap_task
-        logger.info(f"Market Indicator Scheduler Started. Fetching every {settings.MARKET_CRON_INTERVAL_HOURS} hours.")
+        if self.derivatives_collector is not None:
+            await self.derivatives_collector.start()
+        if not settings.uses_remote_data:
+            self._bootstrap_task = asyncio.create_task(
+                self._run_first_collection(),
+                name="market-indicators-first-collection",
+            )
+            await self._bootstrap_task
+        if settings.uses_remote_data:
+            logger.info('Remote market data enabled; local indicator collection is on demand.')
+        else:
+            logger.info(f"Market Indicator Scheduler Started. Fetching every {settings.MARKET_CRON_INTERVAL_HOURS} hours.")
 
     async def _run_market_indicator_job(self) -> None:
         async with self._indicator_lock:
+            if self._job is None:
+                self._job = MarketIndicatorCronJob(repository=self._indicator_repository, providers=_build_indicator_providers())
             next_run_at = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(
                 hours=settings.MARKET_CRON_INTERVAL_HOURS
             )
@@ -141,6 +153,8 @@ class MarketSchedulerRuntime:
         await run_background(self._cleanup_old_data_callback)
 
     async def shutdown(self) -> None:
+        if self.derivatives_collector is not None:
+            await self.derivatives_collector.shutdown()
         if self.scheduler.running:
             self.scheduler.shutdown(wait=False)
         if self._bootstrap_task is not None:

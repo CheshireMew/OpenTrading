@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Callable
 
 from app.application.data_health_ports import DataHealthRepositoryPort
@@ -13,7 +14,8 @@ from app.contracts.data_health import (
     DataRepairResponse,
     DataSourceHealthResponse,
 )
-from app.infra.executor import run_database
+from app.infra.executor import run_database, run_compute, check_external_cancellation
+from app.infra.persistence.runtime_status_repository import MARKET_INDICATORS_COMPONENT
 from app.infra.market_calendar import session_dates
 from app.domain.market.candles import candle_count_between
 from app.domain.market.constants import timeframe_to_milliseconds
@@ -50,7 +52,7 @@ class DataHealthService:
         snapshot = await run_database(self._repository.snapshot)
         sources = [
             self._database_source(snapshot),
-            self._kline_source(snapshot, checked_at),
+            await run_compute(lambda: self._kline_source(snapshot, checked_at)),
             self._indicator_source(snapshot, checked_at),
             self._research_series_source(snapshot, checked_at),
         ]
@@ -179,28 +181,28 @@ class DataHealthService:
     def _kline_source(cls, snapshot, now) -> DataSourceHealthResponse:
         rows = snapshot["klines"]
         count = sum(row["count"] for row in rows)
-        latest = max((row["last"] for row in rows if row["last"]), default=None)
-        first = min((row["first"] for row in rows if row["first"]), default=None)
+        latest = max((row["last"] for row in rows if row["last"] is not None), default=None)
+        first = min((row["first"] for row in rows if row["first"] is not None), default=None)
         end = cls._from_ms(latest)
         age = (now - end).total_seconds() if end else None
         series = []
         total_gaps = 0
         coverage_errors = 0
         for row in rows:
+            check_external_cancellation()
             interval_ms = timeframe_to_milliseconds(row["timeframe"])
             expected, calendar_error = row["count"], None
             if interval_ms > 0 and row["first"] is not None and row["last"] is not None:
                 instrument = get_stored_index_instrument(row["symbol"])
                 try:
                     if instrument and row["timeframe"] == "1d":
-                        _, sessions, _ = session_dates(
+                        expected = cls._session_count(
                             instrument.calendar or instrument.market,
                             cls._from_ms(row["first"]).date(), cls._from_ms(row["last"]).date(),
                         )
-                        expected = len(sessions)
                     else:
                         expected = candle_count_between(row["first"], row["last"], row["timeframe"])
-                except (KeyError, ValueError) as exc:
+                except (KeyError, ValueError, OSError) as exc:
                     expected, calendar_error = None, str(exc)
                     coverage_errors += 1
             gaps = max(expected - row["count"], 0) if expected is not None else None
@@ -292,6 +294,9 @@ class DataHealthService:
             age = max((now - row["heartbeatAt"]).total_seconds(), 0)
             status = row["status"] if row["status"] in {"ready", "failed", "stopped", "starting"} else "ready"
             status = "stale" if age > 120 and status == "ready" else status
+            on_demand = settings.uses_remote_data and row['component'] == MARKET_INDICATORS_COMPONENT
+            if on_demand:
+                status = 'empty'
             result.append(
                 DataSourceHealthResponse(
                     id=f"runtime:{row['component']}",
@@ -303,7 +308,7 @@ class DataHealthService:
                     lastSuccessAt=row["lastSuccessAt"],
                     lastFailureAt=row["lastFailureAt"],
                     nextRunAt=row["nextRunAt"],
-                    detail=row["errorDetail"] or row["errorCode"] or "心跳正常",
+                    detail='服务器数据模式，本地指标采集按需启用' if on_demand else row["errorDetail"] or row["errorCode"] or "心跳正常",
                     metadata={},
                     repairActions=[],
                 )
@@ -336,6 +341,9 @@ class DataHealthService:
         age = (now - end).total_seconds() if end else None
         raw = health.get("status")
         status = raw if raw in {"ready", "failed", "stopped", "starting"} else "failed"
+        on_demand = settings.uses_remote_data and raw == 'stopped'
+        if on_demand:
+            status = 'empty'
         return DataSourceHealthResponse(
             id="binance_live_snapshot",
             name="币安实时市场快照",
@@ -343,7 +351,7 @@ class DataHealthService:
             recordCount=count,
             coverageEnd=end,
             ageSeconds=max(age, 0) if age is not None else None,
-            detail=health.get("error") or f"{health.get('activeStreams', 0)} 条活动流",
+            detail='服务器数据模式，本地快照按需启用' if on_demand else health.get("error") or f"{health.get('activeStreams', 0)} 条活动流",
             metadata={
                 "activeStreams": health.get("activeStreams", 0),
                 "seedSuccessCount": health.get("seedSuccessCount", 0),
@@ -353,4 +361,11 @@ class DataHealthService:
 
     @staticmethod
     def _from_ms(value):
-        return datetime.fromtimestamp(int(value) / 1000, tz=timezone.utc).replace(tzinfo=None) if value else None
+        # Windows' C runtime rejects dates before 1970. Arithmetic also handles
+        # the epoch itself and retains millisecond precision.
+        return datetime(1970, 1, 1) + timedelta(milliseconds=int(value)) if value is not None else None
+
+    @staticmethod
+    @lru_cache(maxsize=512)
+    def _session_count(calendar, first, last):
+        return len(session_dates(calendar, first, last)[1])

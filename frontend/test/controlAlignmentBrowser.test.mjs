@@ -10,6 +10,27 @@ let session
 after(async () => { await session?.close() })
 const options = { timeout: 90_000, skip: !process.env.OPENTRADING_TEST_BROWSER }
 
+test('control alignment waits for moving labels without waiting for unrelated paused animations', options, async () => {
+  session ??= await browserSession({ publicSite: false })
+  const page = await session.page(await session.context(), { evaluateTimeout: 1500 })
+  try {
+    await page.evaluate(`
+      document.querySelector('#app').innerHTML='<div id="alignment-fixture"><div id="decoration"></div><button type="button"><span>Centered label</span></button></div>';
+      const button=document.querySelector('button');
+      button.style.cssText='display:inline-flex;align-items:center;justify-content:center;width:180px;height:50px;padding:0;border:1px solid;font:14px/20px Arial';
+      const decoration=document.querySelector('#decoration').animate([{opacity:0},{opacity:1}],{duration:60000});
+      decoration.pause();
+      document.querySelector('button span').animate([{transform:'translateY(12px)'},{transform:'translateY(0)'}],{duration:240,fill:'forwards'});
+    `)
+    const aligned = await auditControlAlignment(page, '#alignment-fixture')
+    assert.equal(aligned.buttonsChecked, 1)
+    assert.deepEqual(aligned.issues, [])
+    await page.evaluate(`document.querySelector('button span').getAnimations().forEach(animation=>animation.cancel());document.querySelector('button span').style.transform='translateY(8px)'`)
+    const shifted = await auditControlAlignment(page, '#alignment-fixture')
+    assert.equal(shifted.issues.length, 1, 'a stable but misaligned label must still fail the audit')
+  } finally { await page.close() }
+})
+
 for (const [width, language] of [[1440, 'zh-CN'], [390, 'zh-CN'], [1440, 'en']]) {
   test(`selected text stays centered in workspace panels and settings at ${width}px ${language}`, options, async () => {
     session ??= await browserSession({ publicSite: false })

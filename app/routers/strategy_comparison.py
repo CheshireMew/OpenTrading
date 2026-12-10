@@ -25,14 +25,16 @@ async def get_strategy_comparison(response: Response, runtime=Depends(service)):
 
 
 @router.get("/curve", response_model=ComparisonCurve)
-async def get_strategy_comparison_curve(since: int | None = Query(None, ge=0), runtime=Depends(service)):
-    return await runtime.curve(since)
+async def get_strategy_comparison_curve(since: int | None = Query(None, ge=0),
+        until: int | None = Query(None, ge=0), limit: int = Query(1800, ge=100, le=4000), runtime=Depends(service)):
+    return await runtime.curve(since, until=until, limit=limit)
 
 
 @router.get("/history", response_model=ComparisonHistory)
-async def get_strategy_comparison_history(since: int | None = Query(None, ge=0)):
+async def get_strategy_comparison_history(since: int | None = Query(None, ge=0),
+        until: int | None = Query(None, ge=0), limit: int = Query(1800, ge=100, le=4000)):
     try:
-        return await run_workspace(lambda: comparison_history(since))
+        return await run_workspace(lambda: comparison_history(since, until=until, limit=limit))
     except (OSError, ValueError) as exc:
         raise HTTPException(503, "历史回测结果暂不可用") from exc
 

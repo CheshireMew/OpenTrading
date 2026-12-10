@@ -75,10 +75,11 @@ test('native market previews share live feeds, keep interactive tools and releas
       chart.renderer.set('autoScale',false);await settle();const frozen=renderer.priceScaleRange();
       previewProps.timeframe='1h';await settle();await wait(()=>preview().isReady()&&chart.market.timeframe==='60');
       const count=requests.length;await new Promise(r=>setTimeout(r,5200));
-      return {same:preview().chart===chart,frozen,restoredScale:renderer.priceScaleRange(),feed:stream.inspect(),polls:requests.length-count,identity:chart.market.symbol,requests:requests.map(q=>[q.symbol,q.timeframe]),span:chart.getVisibleRange().to-chart.getVisibleRange().from,errors};
+      return {same:preview().chart===chart,frozen,restoredScale:renderer.priceScaleRange(),feed:stream.inspect(),polls:requests.length-count,identity:chart.market.symbol,requests:requests.map(q=>[q.symbol,q.timeframe]),span:chart.getVisibleRange().to-chart.getVisibleRange().from,
+        viewport:renderer.readFeature('opentrading.priceTimeline').viewport,spacing:renderer.defaultCandleSpacing,errors};
     `)
     assert.ok(periods.frozen);assert.deepEqual(periods.restoredScale,periods.frozen)
-    assert.equal(periods.same,true);assert.ok(periods.span<100*3600000);assert.equal(periods.polls,0);assert.equal(periods.feed.channels,1);assert.ok(periods.requests.some(row=>row[1]==='1h'));assert.deepEqual(periods.errors,[])
+    assert.equal(periods.same,true);assert.equal(periods.viewport.barSpacing,periods.spacing);assert.equal(periods.viewport.rightOffset,6);assert.ok(periods.span<1000*3600000);assert.equal(periods.polls,0);assert.equal(periods.feed.channels,1);assert.ok(periods.requests.some(row=>row[1]==='1h'));assert.deepEqual(periods.errors,[])
     const hidden=await page.evaluate(`
       state.active=false;await settle();const paused=stream.inspect(),count=requests.length;
       await new Promise(r=>setTimeout(r,250));const background=requests.length-count;

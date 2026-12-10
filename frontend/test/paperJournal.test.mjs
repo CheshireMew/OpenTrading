@@ -113,7 +113,7 @@ test('compact order ticket handles all three orders, scaling, partial exits and 
     window.orders=createWorkspaceTradingOrders({target:vue.computed(()=>paper),replay:r,paper:()=>paper,beforeChange(){}});
     const component=(await import('/src/components/chartWorkspace/WorkspaceReplayControls.vue')).default;
     window.app=vue.createApp(component,{controller:r,paper,orders,host,geometry:{right:1280,top:0,bottom:720,labelLeft:8,labelRight:1272,lines:[]},timeZone:'UTC',dateOpen:false,orderError:'',visible:true});
-    app.config.errorHandler=error=>errors.push(String(error));app.use(i18n);app.mount('#app');await vue.nextTick();
+    app.config.errorHandler=error=>errors.push(String(error));app.use(i18n);app.mount('#app');await vue.nextTick();for(let i=0;i<100&&!document.querySelector('tbody button');i++)await new Promise(resolve=>setTimeout(resolve,20));
     if(errors.length)throw Error(errors.join('; '));
     window.setInput=(selector,value)=>{const input=document.querySelector(selector);input.value=String(value);input.dispatchEvent(new Event('input',{bubbles:true}));};
     window.setKind=async kind=>{const select=document.querySelector('.cw-ticket-kind');select.value=kind;select.dispatchEvent(new Event('change',{bubbles:true}));await vue.nextTick();};
@@ -191,7 +191,7 @@ test('journal records live orders, partial exits and notes across reload, backup
     tick(symbols[0].id,121);tick(symbols[0].id,89);
     symbolId.value=symbols[1].id;paper.amount.value=100;await paper.place(-1,'market',100);tick(symbols[1].id,90);await paper.close();
     await journal.flush(); journalModel.validatePaperRecords(journal.records.value);
-    const exported=journalModel.paperJournalExport(journal.records.value);
+    const exported=journalModel.paperJournalExport(await store.list());
     return {before,exported,realized:paper.account.realized};
   `)
   assert.equal(restored.before.quantity, 1.5)
@@ -226,8 +226,8 @@ test('journal records live orders, partial exits and notes across reload, backup
     const component=(await import('/src/components/chartWorkspace/WorkspacePaperJournal.vue')).default;
     document.documentElement.style.cssText='--cw-text:var(--ui-text);--cw-muted:var(--ui-muted);--cw-border:var(--ui-border);--cw-hover:var(--ui-hover);--cw-input:var(--ui-toolbar);';
     document.getElementById('app').style.cssText='height:760px;display:flex;background:var(--ui-panel);';
-    window.app=vue.createApp(component,{journal});app.use(i18n);app.mount('#app');await vue.nextTick();
-    if(!document.querySelector('.paper-detail'))document.querySelector('tbody button').click();await vue.nextTick();
+    window.app=vue.createApp(component,{journal});app.use(i18n);app.mount('#app');await vue.nextTick();for(let i=0;i<100&&!document.querySelector('tbody button');i++)await new Promise(resolve=>setTimeout(resolve,20));
+    if(!document.querySelector('.paper-detail'))document.querySelector('tbody button').click();await vue.nextTick();for(let i=0;i<100&&!document.querySelector('.paper-detail');i++)await new Promise(resolve=>setTimeout(resolve,20));
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{window.copied=text}}});
     [...document.querySelectorAll('button')].find(button=>button.textContent==='复制 AI 复盘').click();
     while(!window.copied)await new Promise(resolve=>setTimeout(resolve,0));
@@ -240,9 +240,10 @@ test('journal records live orders, partial exits and notes across reload, backup
   if (evidence) { await mkdir(evidence, { recursive: true }); await writeFile(path.join(evidence, 'journal-desktop.png'), await reloaded.screenshot()) }
   const ui = await reloaded.evaluate(`
     const filters=document.querySelectorAll('.paper-tools select');filters[2].value='cancelled';filters[2].dispatchEvent(new Event('change',{bubbles:true}));await vue.nextTick();
+    for(let i=0;i<100&&document.querySelector('.paper-journal').getAttribute('aria-busy')==='true';i++)await new Promise(resolve=>setTimeout(resolve,20));
     const cancelled=document.querySelectorAll('tbody tr').length;
-    filters[2].value='';filters[2].dispatchEvent(new Event('change',{bubbles:true}));await vue.nextTick();
-    if(!document.querySelector('.paper-detail'))document.querySelector('tbody button').click();await vue.nextTick();
+    filters[2].value='';filters[2].dispatchEvent(new Event('change',{bubbles:true}));await vue.nextTick();for(let i=0;i<100&&document.querySelector('.paper-journal').getAttribute('aria-busy')==='true';i++)await new Promise(resolve=>setTimeout(resolve,20));
+    if(!document.querySelector('.paper-detail'))document.querySelector('tbody button').click();await vue.nextTick();for(let i=0;i<100&&!document.querySelector('.paper-detail');i++)await new Promise(resolve=>setTimeout(resolve,20));
     const note=document.querySelector('.paper-note-label textarea');note.value='补充复盘';note.dispatchEvent(new Event('input',{bubbles:true}));await vue.nextTick();
     [...document.querySelectorAll('.paper-detail button')].find(button=>button.textContent==='保存').click();
     while(!journal.records.value.some(row=>row.note==='补充复盘'))await new Promise(resolve=>setTimeout(resolve,0));
@@ -316,7 +317,7 @@ test('replay journal preserves completed and unfinished entries after restart wi
   await page.close()
   const reopened = await instance.page(context)
   await prepare(reopened)
-  assert.deepEqual(await reopened.evaluate(`return journal.records.value.map(row=>row.state).sort()`), ['closed', 'interrupted', 'interrupted'])
+  assert.deepEqual(await reopened.evaluate(`return (await store.list()).map(row=>row.state).sort()`), ['closed', 'interrupted', 'interrupted'])
   await reopened.close()
 })
 
@@ -339,10 +340,10 @@ test('storage failures retain unsaved history for retry; competing tabs and inva
     paper.account.addExit(130,clock);try{await journal.flush()}catch{}
     const rescueNote=journalModel.paperJournalExport(journal.records.value).records[0].note;
     store.save=save;await journal.retry();
-    const list=store.list;store.list=async()=>{throw new Error('Browser storage is unavailable')};
+    const list=store.active;store.active=async()=>{throw new Error('Browser storage is unavailable')};
     const unavailable=createJournal();await unavailable.ready;let rejected=false;
     try{await unavailable.flush()}catch{rejected=true}
-    const error=unavailable.error.value;store.list=list;await unavailable.retry();unavailable.dispose();
+    const error=unavailable.error.value;store.active=list;await unavailable.retry();unavailable.dispose();
     return {rescueNote,rejected,error};
   `)
   assert.equal(recovery.rescueNote, '已保存的开仓理由')
@@ -430,7 +431,7 @@ test('fees and late funding retain their original book through close, reload and
     const restored=await instance.page(context)
     try{
       await prepare(restored)
-      const state=await restored.evaluate(`journalModel.validatePaperRecords(journal.records.value);return {balance:paper.account.balance,fees:paper.account.fees,funding:paper.account.funding.length}`)
+      const state=await restored.evaluate(`journalModel.validatePaperRecords(journal.records.value);return {balance:paper.account.balance,fees:paper.account.fees,funding:(await store.list()).flatMap(row=>row.funding??[]).length}`)
       assert.equal(state.balance,first.balance);assert.equal(state.funding,1);assert.ok(state.fees>0)
       await restored.evaluate(`paper.dispose();journal.dispose()`)
     }finally{await restored.close()}

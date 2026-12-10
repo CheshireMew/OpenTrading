@@ -1,6 +1,8 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import readline from 'node:readline'
+import {inputBudget} from '../src/modules/chartWorkspace/pineInput.mjs'
 import { runPineComputation } from '../src/modules/chartWorkspace/pineComputation.mjs'
 
 const folder = process.argv[2]
@@ -22,6 +24,16 @@ const write = (name, value) => {
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex')
 try {
   const input = pipedInput ?? JSON.parse(fs.readFileSync(path.join(folder, 'input.json'), 'utf8'))
+  if (input.series_file) input.series = JSON.parse(fs.readFileSync(path.join(folder, 'series.json'), 'utf8'))
+  if (input.bars_file) {
+    const budget = inputBudget(input.input_budget), bars = []
+    const lines = readline.createInterface({input:fs.createReadStream(path.join(folder, 'bars.ndjson')),crlfDelay:Infinity})
+    for await (const line of lines) {
+      if (!line) continue
+      const bar=JSON.parse(line); budget.add([bar],Buffer.byteLength(line)+1); bars.push(bar)
+    }
+    input.bars=bars
+  }
   const result = await runPineComputation(input, { write, hash, runtimeVersion: process.version, reportOnly })
   if (input.prepareOnly) process.exit(0)
   const { summary, provenance } = result

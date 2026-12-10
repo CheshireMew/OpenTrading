@@ -61,7 +61,7 @@ def probe(folder, stop_mode):
     os.environ['OPENTRADING_API_PORT'] = str(port)
     log, job, stop_event = SessionLog(folder / 'logs'), ProcessJob(), StopEvent(folder)
     launcher = Launcher(root=folder, settings=SimpleNamespace(API_PORT=port, FRONTEND_DEV_PORT=4173),
-                        log=log, job=job, stop_event=stop_event)
+                          log=log, job=job, stop_event=stop_event, reload=True)
     for name in ('SIGINT', 'SIGTERM', 'SIGBREAK'):
         signal.signal(getattr(signal, name), launcher.handle_signal)
     opener = build_opener(ProxyHandler({}))

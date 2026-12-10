@@ -47,6 +47,7 @@ from app.services.chart_gold_reference import ChartGoldReference, GOLD_REFERENCE
 from app.services.market.stream_metrics import StreamMetrics
 from app.services.chart_tick_market import ChartTickMarket
 from app.services.chart_order_book import ChartOrderBookMarket
+from app.services.chart_derivatives_market import ChartDerivativesMarket
 from app.services.chart_equity_market import ChartEquityMarket, equity_key
 from app.services.chart_cross_asset_market import ChartCrossAssetMarket
 from app.domain.market.web3_chains import WEB3_CHAIN_BY_PLATFORM, is_web3_address
@@ -81,6 +82,7 @@ class ChartWorkspaceMarket:
         self.kline_store = kline_store
         self.http = ChartMarketClient()
         self.order_books = ChartOrderBookMarket(self.resolve, self.http.websocket)
+        self.derivatives = ChartDerivativesMarket(self.resolve, binance)
         self.icons = SymbolIconClient()
         self.history_ranges = HistoryRangeCoordinator(kline_store, storage_runner=run_database) if kline_store else None
         self.catalog: dict[str, ChartSymbol] = {}
@@ -990,6 +992,7 @@ class ChartWorkspaceMarket:
     async def close(self):
         self._closed = True
         await self.order_books.close()
+        await self.derivatives.close()
         await self.ticks.close()
         tasks = (
             [task for task, _ in self.channels.values()]

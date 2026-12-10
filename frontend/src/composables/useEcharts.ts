@@ -6,7 +6,7 @@ import { readPreferences, writePreferences } from './rememberPreferences'
 
 echarts.use([DataZoomComponent,ToolboxComponent])
 
-export function useEcharts(buildOption: () => Record<string, unknown>, options: { externalTimeRange?: boolean; dataKey?: () => string | undefined; preferenceKey?: () => string | undefined } = {}) {
+export function useEcharts(buildOption: () => Record<string, unknown>, options: { externalTimeRange?: boolean; dataKey?: () => string | undefined; preferenceKey?: () => string | undefined; onTimeRangeChange?: (value: [number, number]) => void } = {}) {
   const chartContainer = ref<HTMLElement | null>(null)
   let chartInstance: echarts.ECharts | null = null
   let resizeObserver: ResizeObserver | null = null
@@ -15,6 +15,7 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
   const range=ref('all'),selecting=ref(false),enabled=ref(false)
   let start=0,end=100
   let timeValues: number[] = []
+  let timeScale = false
   const timeDomain = ref<[number, number]>([0, 0]), visibleTimeRange = ref<[number, number]>([0, 0])
   const timePoints = shallowRef<{ time: number; value: number | null }[]>([])
   function saveRange() {
@@ -32,6 +33,7 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
     }
   }
   function timeAt(percent: number) {
+    if (timeScale) return (timeValues[0] ?? 0) + ((timeValues[timeValues.length - 1] ?? 0) - (timeValues[0] ?? 0)) * percent / 100
     const index = Math.max(0, Math.min(timeValues.length - 1, percent / 100 * (timeValues.length - 1)))
     const lower = Math.floor(index), upper = Math.ceil(index)
     return (timeValues[lower] ?? 0) + ((timeValues[upper] ?? 0) - (timeValues[lower] ?? 0)) * (index - lower)
@@ -39,6 +41,7 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
   function syncTimeRange() { if (options.externalTimeRange) visibleTimeRange.value = [timeAt(start), timeAt(end)] }
   function percentAt(time: number) {
     if (timeValues.length < 2 || time <= timeValues[0]!) return 0
+    if (timeScale) return Math.min(100, (time - timeValues[0]!) / (timeValues[timeValues.length - 1]! - timeValues[0]!) * 100)
     const index = timeValues.findIndex(value => value >= time)
     if (index < 0) return 100
     const previous = timeValues[index - 1]!, span = timeValues[index]! - previous
@@ -65,7 +68,7 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
     if (disposed||!chartContainer.value) return
     if (!chartInstance) {
       chartInstance = echarts.init(chartContainer.value)
-      chartInstance.on('datazoom',()=>{const current=(chartInstance?.getOption() as any)?.dataZoom?.[0];if(current){start=current.start??0;end=current.end??100;range.value=start===0&&end===100?'all':'custom';syncTimeRange();saveRange()}})
+      chartInstance.on('datazoom',()=>{const current=(chartInstance?.getOption() as any)?.dataZoom?.[0];if(current){start=current.start??0;end=current.end??100;range.value=start===0&&end===100?'all':'custom';syncTimeRange();saveRange();options.onTimeRangeChange?.([timeAt(start),timeAt(end)])}})
       chartInstance.getZr().on('dblclick',reset)
     }
     const option=buildOption() as any,xAxes=Array.isArray(option.xAxis)?option.xAxis:option.xAxis?[option.xAxis]:[]
@@ -73,6 +76,7 @@ export function useEcharts(buildOption: () => Record<string, unknown>, options: 
     enabled.value=data.length>1
     if(!xAxes.length){chartInstance.clear();return}
     const previousFrom=timeAt(start),previousTo=timeAt(end),hadDates=timeValues.length>1
+    timeScale = xAxes[0]?.type === 'time'
     const nextTimes = data.map((value: unknown) => parseUtcDate(String(value))?.getTime() ?? NaN)
     const valid = nextTimes.length > 1 && nextTimes.every((value: number, index: number) => Number.isFinite(value) && (!index || value > nextTimes[index - 1]!))
     timeValues = valid ? nextTimes : []

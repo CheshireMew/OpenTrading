@@ -18,7 +18,7 @@ import type {FootprintData} from './footprintEngine'
 import {TPO_STATS} from './tpoChart'
 import type {TpoData} from './tpoEngine'
 import {installTpoInteraction} from './tpoInteraction'
-import {isPriceChart,type PriceChartStatus,type PriceTimeline} from './priceChartTypes'
+import {type PriceChartStatus,type PriceTimeline} from './priceChartTypes'
 import {cw,messageText} from './locale'
 
 // The library permits a visible project link in place of its expanding logo.
@@ -26,9 +26,11 @@ registerRendererDefaults({ attribution: '<a class="cw-chart-attribution" href="h
 
 export const CHART_FONT = 'Arial, "Microsoft YaHei", sans-serif'
 export const TRADING_SETTINGS_SECTION = 'Paper trading'
-// Keep the visible time range stable; fuller native bodies occupy about 85%
-// of this pitch before physical-pixel alignment.
-export const DEFAULT_CANDLE_SPACING = 14
+// Match the reference TradingView density for both startup and reset views.
+// Native bodies occupy about 85% of this pitch before physical-pixel alignment.
+export const DEFAULT_CANDLE_SPACING = 6
+export const MIN_CANDLE_SPACING = 2
+export const MAX_CANDLE_SPACING = 40
 const RIGHT_MARGIN_BARS = 6
 const DARK_WORKSPACE_PALETTE = Object.freeze({ ...DARK_PALETTE, panel: '#0f0f0f', grid: '#171717' })
 export const chartPalette = (mode: 'light' | 'dark') => mode === 'dark' ? DARK_WORKSPACE_PALETTE : LIGHT_PALETTE
@@ -78,9 +80,9 @@ export function gridStep(span: number, target: number): number {
     Math.abs(Math.log(value * magnitude / raw)) < Math.abs(Math.log(best * magnitude / raw)) ? value : best) * magnitude
 }
 
-export function readableCandleRange(bars: readonly OHLCV[], width: number) {
+export function readableCandleRange(bars: readonly OHLCV[], width: number, spacing = DEFAULT_CANDLE_SPACING) {
   if (bars.length < 2 || !Number.isFinite(width) || width <= 0) return null
-  const count = Math.min(bars.length, Math.max(2, Math.floor(width / DEFAULT_CANDLE_SPACING) - RIGHT_MARGIN_BARS + 1))
+  const count = Math.min(bars.length, Math.max(2, Math.floor(width / spacing) - RIGHT_MARGIN_BARS + 1))
   const last = bars[bars.length - 1].time
   const interval = last - bars[bars.length - 2].time
   if (interval <= 0) return null
@@ -178,12 +180,29 @@ registerRendererLayer({
 export class WorkspaceRenderer extends NativeRenderer {
   private workspaceSettingsSections: Parameters<NativeRenderer['setSettingsSections']>[0] = []
   private tradingSettingsEnabled = false
+  private candleSpacing = DEFAULT_CANDLE_SPACING
+  get defaultCandleSpacing() { return this.candleSpacing }
+  setDefaultCandleSpacing(value: unknown, reframe = true) {
+    this.candleSpacing = typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(MIN_CANDLE_SPACING, Math.min(MAX_CANDLE_SPACING, Math.round(value * 2) / 2)) : DEFAULT_CANDLE_SPACING
+    if (reframe) {
+      this.frameRecentCandles()
+      this.presentationChanged.forEach(listener => listener('defaultCandleSpacing'))
+    }
+  }
   override setSettingsSections(sections: Parameters<NativeRenderer['setSettingsSections']>[0]) {
     this.workspaceSettingsSections = sections
-    super.setSettingsSections(this.tradingSettingsEnabled ? [...sections, {
+    const withSpacing: typeof sections = [...sections, {
+      id: 'default-view', title: 'Default view', placement: 'symbol',
+      rows: [{ kind: 'number-slider', id: 'candle-spacing', label: 'Default candle spacing (px)',
+        min: MIN_CANDLE_SPACING, max: MAX_CANDLE_SPACING, step: 0.5,
+        get: () => this.defaultCandleSpacing, set: value => this.setDefaultCandleSpacing(value),
+        reset: () => this.setDefaultCandleSpacing(DEFAULT_CANDLE_SPACING) }],
+    }]
+    super.setSettingsSections(this.tradingSettingsEnabled ? [...withSpacing, {
       id: 'paper-trading', title: TRADING_SETTINGS_SECTION,
       rows: [{ kind: 'heading', label: '', id: 'account' }],
-    }] : sections)
+    }] : withSpacing)
   }
   enableTradingSettings() {
     if (this.tradingSettingsEnabled) return
@@ -464,13 +483,15 @@ export class WorkspaceRenderer extends NativeRenderer {
     const width = this.chartHost.clientWidth - (parseFloat(style.getPropertyValue('--vela-toolbar-gutter')) || 0)
       - (parseFloat(style.getPropertyValue('--vela-scale-gutter')) || 0)
     if (width <= 0) return
-    if((isPriceChart(this.readFeature('priceStyle'))||String((this.priceBars[0] as OHLCV&{key?:string})?.key??'').startsWith('tick:'))&&this.priceBars.length){
-      const timeline=this.readFeature('opentrading.priceTimeline') as PriceTimeline|undefined
-      timeline?.frame(Math.min(this.priceBars.length,Math.max(2,Math.floor(width/DEFAULT_CANDLE_SPACING)-RIGHT_MARGIN_BARS)))
-      this.framed=true
+    const timeline = this.readFeature('opentrading.priceTimeline') as PriceTimeline | undefined
+    if (timeline && this.priceBars.length) {
+      // Apply the requested pixel pitch directly, including on narrow split
+      // charts and keyed timelines, rather than rounding to whole candle counts.
+      timeline.restore({ barSpacing: this.defaultCandleSpacing, rightOffset: RIGHT_MARGIN_BARS })
+      this.framed = true
       return
     }
-    const range = readableCandleRange(this.priceBars, width)
+    const range = readableCandleRange(this.priceBars, width, this.defaultCandleSpacing)
     if (!range) return
     this.framed = true
     this.setVisibleRange(range)

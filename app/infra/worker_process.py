@@ -8,7 +8,7 @@ import subprocess
 
 
 class WindowsWorkerJob:
-    def __init__(self):
+    def __init__(self, memory_limit_bytes=None):
         class BasicLimits(ctypes.Structure):
             _fields_ = [("process_time", ctypes.c_int64), ("job_time", ctypes.c_int64),
                         ("flags", wintypes.DWORD), ("min_working_set", ctypes.c_size_t),
@@ -40,6 +40,9 @@ class WindowsWorkerJob:
             raise ctypes.WinError(ctypes.get_last_error())
         limits = ExtendedLimits()
         limits.basic.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if memory_limit_bytes:
+            limits.basic.flags |= 0x100  # JOB_OBJECT_LIMIT_PROCESS_MEMORY
+            limits.process_memory = memory_limit_bytes
         if not self.api.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
             error = ctypes.WinError(ctypes.get_last_error())
             self.close()
@@ -55,8 +58,8 @@ class WindowsWorkerJob:
             self.handle = None
 
 
-def start_worker(command, *, input_payload: bytes = b"", **kwargs):
-    job = WindowsWorkerJob() if os.name == "nt" else None
+def start_worker(command, *, input_payload: bytes = b"", memory_limit_bytes=None, **kwargs):
+    job = WindowsWorkerJob(memory_limit_bytes) if os.name == "nt" else None
     process = None
     try:
         process = subprocess.Popen([*command, "--managed"], stdin=subprocess.PIPE,

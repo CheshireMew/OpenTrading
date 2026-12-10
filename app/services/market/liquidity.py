@@ -28,6 +28,7 @@ from app.domain.market.liquidity_definitions import (
     LiquidityIndicatorDefinition,
 )
 from app.domain.market.liquidity_scoring import LiquidityScoreEngine
+from app.domain.market.liquidity_assessment import LiquidityAssessment
 
 
 _SYNC_LOCK = Lock()
@@ -270,7 +271,7 @@ class LiquidityService:
         now = (as_of or datetime.now(timezone.utc)).astimezone(timezone.utc)
         revision = self._projection.indicator_revision(SOURCE_IDS)
         key = (
-            self._database.cache_key, revision, display_days, change_window_days,
+            self._database.cache_key, "liquidity-v4:" + revision, display_days, change_window_days,
             now.isoformat() if as_of is not None else now.date().isoformat(),
         )
         return _cached_liquidity_build(
@@ -301,7 +302,8 @@ class LiquidityService:
         thresholds = self.score_engine.thresholds(raw_history)
         raw_score = current["score"]
         score_percentile = self.score_engine.score_percentile_sorted(raw_score, raw_values)
-        state, tone = self.score_engine.state(score_percentile)
+        assessment = LiquidityAssessment(points_map, now).build(change_days=change_window_days)
+        state, tone = assessment["state"], assessment["tone"]
         display_history = []
         for item in raw_history:
             if item["date"] < display_cutoff:
@@ -323,9 +325,10 @@ class LiquidityService:
             "score_percentile": None if score_percentile is None else round(score_percentile, 2),
             "state": state,
             "tone": tone,
-            "updated_at": self.series_builder.latest_update(history_map),
+            "updated_at": self.series_builder.latest_update(history_map, as_of=now),
             "coverage": current["coverage"],
-            "methodology": "pressure_z_composite_percentile_v3",
+            "methodology": "observed_liquidity_and_historical_pressure_v4",
+            "assessment": assessment,
             "data_scope": "latest_revised_monitoring",
             "data_scope_note": "历史曲线使用当前可获得的最新修订值，只用于状态监控，不得直接作为点时回测输入。",
             "thresholds": thresholds,
@@ -345,7 +348,7 @@ class LiquidityService:
         for definition in DISPLAY_DEFINITIONS:
             rows = [
                 item for item in history_map.get(definition.indicator_id, [])
-                if item["timestamp"] >= display_cutoff
+                if display_cutoff <= item["timestamp"] <= as_of
             ][-50:]
             output.append(LiquidityService._indicator_payload(definition, rows, as_of))
         return output
@@ -358,6 +361,12 @@ class LiquidityService:
         last_timestamp = rows[-1]["timestamp"] if rows else None
         data_lag_days = None if last_timestamp is None else max(0, (as_of.date() - last_timestamp.date()).days)
         freshness_days = FRESHNESS_DAYS_BY_FREQUENCY[definition.frequency]
+        source_dates = rows[-1].get("source_dates", {definition.indicator_id: history[-1]["date"]}) if rows else {}
+        definitions = {item.indicator_id: item for item in (*DISPLAY_DEFINITIONS, *RAW_SOURCE_DEFINITIONS)}
+        stale = data_lag_days is not None and data_lag_days > freshness_days
+        for key, observed in source_dates.items():
+            source = definitions.get(key, definition)
+            stale = stale or (as_of.date() - date.fromisoformat(observed[:10])).days > FRESHNESS_DAYS_BY_FREQUENCY[source.frequency]
         return {
             "indicator_id": definition.indicator_id,
             "name": definition.name,
@@ -375,7 +384,8 @@ class LiquidityService:
             "current_value": history[-1]["value"] if history else None,
             "last_updated": history[-1]["date"] if history else None,
             "data_lag_days": data_lag_days,
-            "is_stale": data_lag_days is not None and data_lag_days > freshness_days,
+            "is_stale": stale,
+            "source_dates": source_dates,
             "history": history,
         }
 
@@ -447,29 +457,27 @@ class LiquiditySeriesBuilder:
         return output
 
     @staticmethod
-    def latest_update(history_map: dict[str, list[dict[str, Any]]]) -> str | None:
+    def latest_update(history_map: dict[str, list[dict[str, Any]]], *, as_of: datetime | None = None) -> str | None:
         values = [
             item["timestamp"]
             for rows in history_map.values()
             for item in rows
-            if item.get("timestamp") is not None
+            if item.get("timestamp") is not None and (as_of is None or item["timestamp"] <= as_of)
         ]
         return max(values).isoformat() if values else None
 
     def _derive_pair_spread(self, left_rows: list[dict[str, Any]], right_rows: list[dict[str, Any]], *, scale: float) -> list[dict[str, Any]]:
         left_raw = self._values_by_date(left_rows)
         right_raw = self._values_by_date(right_rows)
-        dates = sorted(set(left_raw) | set(right_raw))
-        left = self._carry_forward(left_raw, dates)
-        right = self._carry_forward(right_raw, dates)
-        return [self._derived_row(item, (left[item] - right[item]) * scale) for item in dates if item in left and item in right]
+        dates = sorted(set(left_raw) & set(right_raw))
+        return [dict(self._derived_row(item, (left_raw[item] - right_raw[item]) * scale),
+                     source_dates={"SOFR": item.date().isoformat(), "IORB": item.date().isoformat()}) for item in dates]
 
     def _derive_ratio_percent(self, numerator_rows: list[dict[str, Any]], denominator_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         numerator_raw = self._values_by_date(numerator_rows)
         denominator_raw = self._values_by_date(denominator_rows)
-        dates = sorted(set(numerator_raw) | set(denominator_raw))
-        numerator = self._carry_forward(numerator_raw, dates)
-        denominator = self._carry_forward(denominator_raw, dates)
+        dates = sorted(set(numerator_raw) & set(denominator_raw))
+        numerator, denominator = numerator_raw, denominator_raw
         return [
             self._derived_row(item, numerator[item] / denominator[item] * 100.0)
             for item in dates
@@ -481,14 +489,19 @@ class LiquiditySeriesBuilder:
         tga_raw = self._values_by_date(tga_rows)
         onrrp_raw = self._values_by_date(onrrp_rows)
         dates = sorted(set(fed_raw) | set(tga_raw) | set(onrrp_raw))
-        fed = self._carry_forward(fed_raw, dates)
-        tga = self._carry_forward(tga_raw, dates)
-        onrrp = self._carry_forward(onrrp_raw, dates)
-        return [
-            self._derived_row(item, fed[item] - tga[item] - onrrp[item] * 1000.0)
-            for item in dates
-            if item in fed and item in tga and item in onrrp
-        ]
+        fed = self._carry_forward(fed_raw, dates, max_age_days=FRESHNESS_DAYS_BY_FREQUENCY["weekly"])
+        tga = self._carry_forward(tga_raw, dates, max_age_days=FRESHNESS_DAYS_BY_FREQUENCY["daily"])
+        onrrp = self._carry_forward(onrrp_raw, dates, max_age_days=FRESHNESS_DAYS_BY_FREQUENCY["daily"])
+        output = []
+        source_dates = {}
+        for item in dates:
+            for key, raw in (("FED_BALANCE", fed_raw), ("TGA", tga_raw), ("ONRRP", onrrp_raw)):
+                if item in raw:
+                    source_dates[key] = item.date().isoformat()
+            if item in fed and item in tga and item in onrrp:
+                output.append(dict(self._derived_row(item, fed[item] - tga[item] - onrrp[item] * 1000.0),
+                                   source_dates=dict(source_dates)))
+        return output
 
     @staticmethod
     def _values_by_date(rows: list[dict[str, Any]]) -> dict[datetime, float]:
@@ -499,13 +512,15 @@ class LiquiditySeriesBuilder:
         }
 
     @staticmethod
-    def _carry_forward(values: dict[datetime, float], dates: list[datetime]) -> dict[datetime, float]:
+    def _carry_forward(values: dict[datetime, float], dates: list[datetime], *, max_age_days: int | None = None) -> dict[datetime, float]:
         output: dict[datetime, float] = {}
         latest = None
+        latest_date = None
         for item in dates:
             if item in values:
                 latest = values[item]
-            if latest is not None:
+                latest_date = item
+            if latest is not None and (max_age_days is None or (item - latest_date).days <= max_age_days):
                 output[item] = latest
         return output
 

@@ -11,6 +11,8 @@ export async function waitForPaperWrites() { await Promise.all([...journals].map
 
 export function createPaperJournal() {
   const records = shallowRef<PaperRecord[]>([]), error = ref(''), saving = ref(false), available = ref(false)
+  const historyVersion = ref(0)
+  const fundingReads = new Set<Promise<void>>()
   const pending = new Map<string, PaperRecord>(), revisions = new Map<string, number>()
   const replayLeases = new Map<string, () => void>(), endingReplays = new Set<string>()
   const replayLeaseTasks=new Map<string,Promise<unknown>>()
@@ -26,9 +28,13 @@ export function createPaperJournal() {
   let writing: Promise<void> | undefined
   const report = (cause: unknown) => { error.value = browserStorageError(cause).message }
   function publish(record: PaperRecord) {
+    let terminal = 0
     records.value = [record, ...records.value.filter(row => row.id !== record.id)].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id))
+      .filter(row => ['open', 'pending'].includes(row.state) || pending.has(row.id) || terminal++ < 100)
+    for (const id of revisions.keys()) if (!pending.has(id) && !records.value.some(row => row.id === id)) revisions.delete(id)
   }
   async function flush() {
+    await Promise.all(fundingReads)
     if (!available.value) {
       await ready
       if (!available.value) throw new Error(error.value || cw('browserStorageUnavailable'))
@@ -40,6 +46,7 @@ export function createPaperJournal() {
         while(pending.size){
           const record = pending.values().next().value!
           const saved = await paperStore.save(record, revisions.get(record.id) ?? 0)
+          historyVersion.value++
           revisions.set(record.id, saved.revision)
           if (pending.get(record.id) === record) pending.delete(record.id)
           const current = records.value.find(row => row.id === record.id)
@@ -72,7 +79,7 @@ export function createPaperJournal() {
   }
   async function load() {
     try {
-      const rows = await paperStore.list()
+      const rows = await paperStore.active()
       validatePaperRecords(rows)
       records.value = rows.sort((a, b) => b.updatedAt - a.updatedAt)
       for (const row of rows) revisions.set(row.id, row.revision)
@@ -103,13 +110,18 @@ export function createPaperJournal() {
       if (change.type === 'funding' && change.funding) {
         // Settlements may arrive after this book closed and another one opened.
         const payment = change.funding
-        const saved = records.value.find(row => row.sessionId === info.sessionId && row.entries?.some(entry => entry.bookId === payment.bookId))
-        if (!saved || saved.funding?.some(row => row.id === payment.id)) return
-        const updated = paperCopy(saved)
-        updated.funding = [...(updated.funding ?? []), payment]; updated.revision++; updated.updatedAt = recordedAt
-        updated.events.push({ type: 'funding', time: change.time, recordedAt, fills: [], funding: payment })
-        if (current?.id === updated.id) current = updated
-        enqueue(updated); return
+        const task = (async () => {
+          const saved = records.value.find(row => row.sessionId === info.sessionId && row.entries?.some(entry => entry.bookId === payment.bookId))
+            ?? await paperStore.forBook(payment.bookId)
+          if (!saved || saved.sessionId !== info.sessionId || saved.funding?.some(row => row.id === payment.id)) return
+          if (!revisions.has(saved.id)) revisions.set(saved.id, saved.revision)
+          const updated = paperCopy(saved)
+          updated.funding = [...(updated.funding ?? []), payment]; updated.revision++; updated.updatedAt = recordedAt
+          updated.events.push({ type: 'funding', time: change.time, recordedAt, fills: [], funding: payment })
+          if (current?.id === updated.id) current = updated
+          enqueue(updated)
+        })()
+        fundingReads.add(task); void task.catch(report).finally(() => fundingReads.delete(task)); return
       }
       if (change.type === 'rejected' && change.order && (!current || !['open', 'pending'].includes(current.state))) {
         enqueue({ ...paperCopy(info), id: crypto.randomUUID(), revision: 1, createdAt: recordedAt, updatedAt: recordedAt,
@@ -163,6 +175,7 @@ export function createPaperJournal() {
     await flush()
     const saved = await paperStore.note(id, note), current = records.value.find(row => row.id === id)
     if (current) publish({ ...current, note: saved.note, noteUpdatedAt: saved.noteUpdatedAt })
+    historyVersion.value++
   }
   async function importRecords(text: string) {
     let backup: ReturnType<typeof paperJournalExport>
@@ -173,10 +186,11 @@ export function createPaperJournal() {
     } catch { throw new Error(cw('paperImportInvalid')) }
     await flush()
     await personalTransaction([PAPER_TRADES_STORE], 'readwrite', tx => restorePaperRecords(tx, backup.records))
+    historyVersion.value++
     return backup.records.length
   }
   async function retry() { if (!available.value) await load(); else await flush() }
-  const journal = { records, error, saving, available, ready, track, flush, saveNote, importRecords, retry,
+  const journal = { records, error, saving, available, ready, historyVersion, track, flush, saveNote, importRecords, retry,
     dispose() { void flush().then(() => journals.delete(journal)).catch(() => {}) } }
   journals.add(journal)
   return journal

@@ -12,11 +12,11 @@ import struct
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from sqlalchemy import BigInteger, Boolean, Column, MetaData, Table, delete, func, select
-from sqlalchemy.dialects.postgresql import insert as postgres_insert
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy import func, select
 
 from app.infra.db.schema import Kline, KlineArchiveSegment
+from app.infra.persistence.market.kline_coverage_cache import cold_coverage
+from app.infra.executor import check_external_cancellation
 
 FIELDS = ("timestamp", "open", "high", "low", "close", "volume", "finalized")
 ARCHIVE_LOCK_KEY = 485374620219
@@ -136,6 +136,7 @@ class KlineArchive:
             if file.schema_arrow.remove_metadata() != SCHEMA:
                 raise RuntimeError(f"Unsupported K-line archive schema: {segment.relative_path}")
             for batch in file.iter_batches(batch_size=4096, columns=["timestamp", "finalized"]):
+                check_external_cancellation()
                 for timestamp, finalized in zip(batch.column(0).to_pylist(), batch.column(1).to_pylist()):
                     yield int(timestamp), bool(finalized)
         finally:
@@ -156,39 +157,13 @@ class KlineArchive:
                 self._segment_path(segments[0])
                 return segments[0].finalized_count, first, last
 
-        # Corrections can overlap arbitrarily many segments. Stage only the two
-        # visibility columns in connection-local temporary storage: opening one
-        # Parquet file at a time avoids fan-in multiplying buffers and handles.
-        # Nothing is committed to the application's durable schema or cache.
-        coverage = Table("kline_health_coverage", MetaData(),
-                         Column("timestamp", BigInteger, primary_key=True), Column("finalized", Boolean, nullable=False),
-                         prefixes=["TEMPORARY"])
-        connection = session.connection()
-        coverage.create(connection)
+        hot_overlap = bool(hot_bounds and hot_bounds[0] <= last and hot_bounds[1] >= first)
+        hot_times = session.scalars(hot_query.execution_options(yield_per=512)) if hot_overlap else iter(())
         try:
-            insert = sqlite_insert if connection.dialect.name == "sqlite" else postgres_insert
-            statement = insert(coverage)
-            statement = statement.on_conflict_do_update(index_elements=[coverage.c.timestamp], set_={"finalized": statement.excluded.finalized})
-            for segment in sorted(segments, key=lambda item: (item.archived_at, item.id)):
-                stream, batch = self._coverage_flags(segment), []
-                try:
-                    for timestamp, finalized in stream:
-                        batch.append({"timestamp": timestamp, "finalized": finalized})
-                        if len(batch) == 4096:
-                            session.execute(statement, batch)
-                            batch = []
-                    if batch:
-                        session.execute(statement, batch)
-                finally:
-                    stream.close()
-            # Finalized hot rows are already counted by the SQL aggregate.
-            if hot_bounds:
-                session.execute(delete(coverage).where(coverage.c.timestamp.in_(hot_query)))
-            row = session.execute(select(func.count(), func.min(coverage.c.timestamp), func.max(coverage.c.timestamp))
-                                  .where(coverage.c.finalized.is_(True))).one()
-            return int(row[0]), row[1], row[2]
+            return cold_coverage(self, segments, iter(hot_times))
         finally:
-            coverage.drop(connection)
+            if hot_overlap:
+                hot_times.close()
 
     def coverage_summary(self, session) -> list[dict]:
         """Exact hot/cold counts without materializing historical OHLCV rows.

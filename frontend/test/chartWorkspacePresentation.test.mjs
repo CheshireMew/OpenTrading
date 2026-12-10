@@ -25,7 +25,7 @@ const load = (path, modules) => {
   return exports
 }
 
-test('default candle spacing remains about 14px across chart widths and history depths', () => {
+test('default candle spacing remains about 6px across chart widths and history depths', () => {
   const { readableCandleRange } = load('chartPresentation.ts', {
     '@luxalgo/vela': { NativeRenderer: class {} }, '@luxalgo/vela/plugin': { registerRendererLayer() {}, registerRendererDefaults() {} },
     '@/theme/palette.mjs': {}, './priceAlertLayer': {}, './canvasLocale': {},
@@ -35,7 +35,7 @@ test('default candle spacing remains about 14px across chart widths and history 
   for (const width of [360, 800, 1600, 2400]) {
     const range = readableCandleRange(bars, width)
     const spacing = width / ((range.to - range.from) / interval)
-    assert.ok(spacing >= 14 && spacing <= 14.5, `width ${width}: ${spacing}`)
+    assert.ok(spacing >= 6 && spacing <= 6.2, `width ${width}: ${spacing}`)
     assert.equal(range.to, bars.at(-1).time + 6 * interval)
     assert.equal(range.to - range.from, readableCandleRange(bars.slice(-500), width).to - readableCandleRange(bars.slice(-500), width).from)
   }
@@ -66,11 +66,11 @@ test('viewport migration binds the native renderer through the cell host, then p
   const handlers = new Map(), host = {}, moves = [], events = new Map()
   let frames = 0
   const fullRange = { from: 5, to: 80 }
-  const native = { hasReadableViewport: true, frameRecentCandles: () => frames++,
+  const native = { hasReadableViewport: true, defaultCandleSpacing: 6, setDefaultCandleSpacing(value) { this.defaultCandleSpacing = value }, frameRecentCandles: () => frames++,
     viewportRange: () => fullRange, restoreViewport: range => moves.push(range), onBeforeSetBars() {} }
   const { bindWorkspaceRenderer } = load('persistence.ts', {
     '@luxalgo/vela/plugin': { registerStatePersistence(handler) { handlers.set(handler.key, handler) } },
-    './pineCompatibility.mjs': {}, './chartPresentation': { WorkspaceRenderer: { forHost: element => element === host ? native : undefined } },
+    './pineCompatibility.mjs': {}, './chartPresentation': { DEFAULT_CANDLE_SPACING: 6, WorkspaceRenderer: { forHost: element => element === host ? native : undefined } },
     './provider': { fromVela: symbol => symbol },
     './priceChartTypes': { isPriceChart: () => false },
     './intervals.mjs': { isTickTimeframe: () => false },
@@ -87,7 +87,7 @@ test('viewport migration binds the native renderer through the cell host, then p
   assert.equal(frames, 2)
   assert.equal(events.has('load:end'), false)
   const saved = handler.serialize(ctx)
-  assert.deepEqual(saved, { version: 5, range: fullRange }, 'save the full viewport, including right padding beyond the last loaded candle')
+  assert.deepEqual(saved, { version: 5, range: fullRange, defaultSpacing: 6 }, 'save the full viewport, including right padding beyond the last loaded candle')
   handler.restore(saved, ctx)
   events.get('load:end')()
   assert.equal(frames, 2)
@@ -232,6 +232,80 @@ async function withCharts(body, viewport) {
     `)
   } finally { await page.close() }
 }
+
+test('default candle spacing inputs stay synchronized and persist per chart through reset and reopening', browserOptions, async () => {
+  const result = await withCharts(`
+    const { WorkspaceRenderer } = await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const cell = workspace.active, chart = cell.chart, renderer = WorkspaceRenderer.forHost(cell.host);
+    cell.resetView(); await settle();
+    chart.renderer.openSettings('Symbol'); await settle();
+    const controls = () => host.querySelector('.cw-number-slider');
+    await waitFor(() => controls());
+    const number = controls().querySelector('input[type=number]'), slider = controls().querySelector('input[type=range]');
+    const read = () => ({ number: Number(number.value), slider: Number(slider.value),
+      preferred: renderer.defaultCandleSpacing, actual: renderer.coords.getViewport().barSpacing });
+    const initial = read(), beforeDirty = dirtyCount;
+    slider.value = '10.5'; slider.dispatchEvent(new Event('input', { bubbles: true })); await settle();
+    const dragged = read(), savedImmediately = dirtyCount > beforeDirty;
+    number.value = '18'; number.dispatchEvent(new Event('input', { bubbles: true })); await settle();
+    const typed = read();
+    number.value = ''; number.dispatchEvent(new Event('input', { bubbles: true }));
+    const empty = renderer.defaultCandleSpacing;
+    number.dispatchEvent(new Event('blur')); const blurred = read();
+    number.value = '1'; number.dispatchEvent(new Event('input', { bubbles: true })); number.dispatchEvent(new Event('change'));
+    const minimum = read();
+    number.value = '99'; number.dispatchEvent(new Event('input', { bubbles: true })); number.dispatchEvent(new Event('blur'));
+    const maximum = read();
+    number.value = '12.5'; number.dispatchEvent(new Event('input', { bubbles: true })); await settle();
+    const configured = read(), saved = JSON.parse(JSON.stringify(controller.snapshot()));
+    const independent = workspace.cells().filter(item => item.id !== cell.id)
+      .every(item => WorkspaceRenderer.forHost(item.host).defaultCandleSpacing === 6);
+    const rows = renderer.barsSnapshot;
+    chart.setVisibleRange({ from: rows.at(-12).time, to: rows.at(-1).time }); await settle();
+    const zoomed = renderer.coords.getViewport().barSpacing;
+    cell.resetView(); await settle(); const reset = read();
+    i18n.global.locale.value = 'en'; await settle(); const english = number.getAttribute('aria-label');
+    host.querySelector('.vela-dialog--settings .vela-dialog-close').click(); await settle();
+    workspace.setActiveCell(cell.id); await controller.setPeriod('15'); await chart.historyComplete();
+    cell.resetView(); await settle(); const period = renderer.defaultCandleSpacing;
+    const reopenedHost = document.createElement('div'); reopenedHost.className = 'cw-chart';
+    reopenedHost.style.cssText = 'width:1280px;height:700px'; shell.append(reopenedHost);
+    const reopened = createWorkspaceChart({ host: shallowRef(reopenedHost), theme: ref('dark'),
+      dirty() {}, refreshQuotes() {}, log() {}, onError: error => errors.push(String(error)) });
+    let fresh;
+    try {
+      reopened.pause(); reopened.initialize(catalog); reopened.restore({ state: saved });
+      const active = reopened.workspace.value.active;
+      await waitFor(() => active.chart.getVisibleRange()); await active.chart.historyComplete(); await settle();
+      const native = WorkspaceRenderer.forHost(active.host);
+      active.resetView(); await settle();
+      fresh = { preferred: native.defaultCandleSpacing, actual: native.coords.getViewport().barSpacing,
+        saved: reopened.snapshot().charts.find(item => item.id === active.id).ext['opentrading.viewport'].defaultSpacing };
+      active.chart.renderer.openSettings('Symbol'); await settle();
+      const defaults = [...reopenedHost.querySelectorAll('.vela-dialog--settings button')]
+        .find(button => button.textContent.trim() === 'Reset defaults');
+      defaults.click(); await settle(); fresh.factoryDefault = native.defaultCandleSpacing;
+    } finally { reopened.dispose(); reopenedHost.remove(); }
+    return { initial, dragged, typed, empty, blurred, minimum, maximum, configured, independent, savedImmediately,
+      zoomed, reset, period, english, fresh, errors };
+  `, [1440, 900])
+  const matches = (state, expected) => {
+    assert.equal(state.preferred, expected)
+    assert.equal(state.number, expected)
+    assert.equal(state.slider, expected)
+    assert.ok(Math.abs(state.actual - expected) < 1, JSON.stringify(state))
+  }
+  matches(result.initial, 6); matches(result.dragged, 10.5); matches(result.typed, 18)
+  assert.equal(result.empty, 18); matches(result.blurred, 18)
+  matches(result.minimum, 2); matches(result.maximum, 40); matches(result.configured, 12.5)
+  assert.equal(result.independent, true); assert.equal(result.savedImmediately, true)
+  assert.ok(result.zoomed > result.reset.actual * 2); matches(result.reset, 12.5)
+  assert.equal(result.period, 12.5); assert.equal(result.english, 'Default candle spacing (px)')
+  assert.equal(result.fresh.preferred, 12.5); assert.equal(result.fresh.saved, 12.5)
+  assert.ok(Math.abs(result.fresh.actual - 12.5) < 1, JSON.stringify(result.fresh))
+  assert.equal(result.fresh.factoryDefault, 6)
+  assert.deepEqual(result.errors, [])
+})
 
 test('chart body inversion turns a W into an M, toggles back and saves the selected chart scale', browserOptions, async () => {
   const result = await withCharts(`

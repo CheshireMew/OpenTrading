@@ -37,6 +37,7 @@ class ComparisonStatus(BaseModel):
     last_error: str | None
     can_start: bool
     can_stop: bool
+    refresh_interval_seconds: float | None = None
     accounts: list[ComparisonAccount]
 
 

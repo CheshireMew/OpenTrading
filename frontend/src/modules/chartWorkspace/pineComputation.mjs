@@ -11,6 +11,7 @@ import {setPineLibrarySources,linkPineLibraries} from './pineLibraries.mjs'
 import {analyzeStrategy} from './strategyAnalysis.mjs'
 import {validatePineHistoryPage} from './pineHistory.mjs'
 import {createPineProfiler} from './pineProfiler.mjs'
+import {inputBudget} from './pineInput.mjs'
 import {backendTimeframe,periodEnd,periodDuration,hasTradingSessions,isTickTimeframe} from './intervals.mjs'
 import {loadPineTickBars} from './tickData.mjs'
 import {normalizeChartSeries,chartSeriesForStyle,chartSeriesBars,syntheticChartTypes} from './chartSeriesContext.mjs'
@@ -38,6 +39,8 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
   const allSeries = input.series ?? {}
   const primaryKey = `${input.request.symbol}|${input.request.timeframe}`
   allSeries[primaryKey] = {symbol:input.symbol, bars:input.rawBars??input.bars}
+  const budget = inputBudget(input.input_budget)
+  for (const item of Object.values(allSeries)) if (item.bars) budget.add(item.bars)
   const syncSymbols = () => setPineSymbolCatalog(Object.values(allSeries).filter(item=>item.symbol).map(item => item.symbol))
   syncSymbols()
   const chart=normalizeChartSeries(input.chart),chartStyle=chart?.type??input.chartStyle
@@ -95,6 +98,7 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
           if(!response.ok)throw Object.assign(new Error(`无法加载 ${key}: ${response.status}`),{invalidSymbol:response.status===422,status:response.status})
           const data=await response.json();info=data.symbol;return data
         },symbol,tf,{...(existing.length?{beforeKey:existing[0].key}:{to:input.request.end-1}),limit:needed})
+        budget.add(older)
         bars.push(...older,...existing);info??=previous?.symbol
         if(older.length<needed)exhaustedTicks.add(key)
       }else while (cursor <= input.request.end) {
@@ -110,6 +114,7 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
         }
         info = data.symbol
         const {bars:next,nextStart}=validatePineHistoryPage(data,{start:cursor,end:input.request.end,previous:bars.at(-1),requireOhlc:indexMagnifier})
+        budget.add(next)
         bars.push(...next)
         if (indicator.prop.use_bar_magnifier && bars.length > 200000) throw new Error('Bar Magnifier 更细周期数据超过 200000 根，请缩短日期区间')
         if (!next.length && nextStart > cursor && nextStart <= input.request.end) { cursor=nextStart; continue }

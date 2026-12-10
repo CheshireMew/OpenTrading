@@ -68,6 +68,8 @@ async def lifespan(app):
     app.state.background_services_task = None
     try:
         await _init_db_async(app)
+        if getattr(app.state, "remote_data", None) is not None:
+            await app.state.remote_data.start()
         await app.state.runtime_services.start()
         app.state.background_services_task = (
             asyncio.create_task(_start_background_services(app, app.state.runtime_services))
@@ -79,6 +81,9 @@ async def lifespan(app):
         await _cancel_task(getattr(app.state, "background_services_task", None))
         await _shutdown_background_services(app)
         await _shutdown_runtime_services(app)
+        remote_data = getattr(app.state, "remote_data", None)
+        if remote_data is not None:
+            await remote_data.close()
 
 
 def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[str, object], int]:
@@ -161,14 +166,18 @@ def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[
             }
         if worker.status != "ready" or age_seconds > settings.BACKGROUND_HEARTBEAT_STALE_SECONDS:
             return response("unhealthy", 503, "Background worker is not ready or its heartbeat is stale")
-        if (
+        if not settings.uses_remote_data and (
             indicators is None
             or indicators.last_success_at is None
             or indicators.status not in {"ready", "running"}
         ):
             return response("unhealthy", 503, "Initial market indicator collection has not succeeded")
 
-    if binance_health is not None and binance_health["status"] != "ready":
+    if settings.uses_remote_data:
+        components['market_indicators'] = {'status':'remote', 'refreshSeconds':settings.REMOTE_DATA_REFRESH_SECONDS}
+        if binance_health is not None and binance_health['status'] == 'stopped':
+            components['binance_market_snapshot'] = {**binance_health,'status':'on_demand'}
+    if not settings.uses_remote_data and binance_health is not None and binance_health["status"] != "ready":
         return response("unhealthy", 503, "Binance market snapshot is not ready")
 
     if background_services_error is not None:

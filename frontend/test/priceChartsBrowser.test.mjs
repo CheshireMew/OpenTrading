@@ -53,7 +53,10 @@ test('native type menu renders every keyed price chart and aligns Pine, drawings
     assert.deepEqual(indices.points.map(p=>p.value),result.bars.map((_,i)=>i))
     assert.equal(result.series.find(s=>s.title.endsWith('/ Raw')).points.at(-1).value,result.rawClose);assert.notEqual(result.rawClose,result.bars.at(-1).close)
     for(let i=2;i<result.bars.length;i++)assert.ok(Math.abs(sma.points[i].value-result.bars.slice(i-2,i+1).reduce((sum,b)=>sum+b.close,0)/3)<1e-8)
-    assert.equal(result.time[0],result.time[1]);assert.deepEqual(result.logical,[0,1]);assert.ok(result.geometry[2]>result.geometry[0])
+    assert.equal(result.time[0],result.time[1]);assert.equal(result.logical.length,2)
+    // Drawing anchors round-trip through pixels, so allow floating-point noise in logical positions.
+    result.logical.forEach((value,index)=>assert.ok(Math.abs(value-index)<1e-9,`anchor ${index}: ${value}`))
+    assert.ok(result.geometry[2]>result.geometry[0])
     const rows=result.csv.replace(/^\uFEFF/,'').split('\r\n').map(row=>row.split(',')),header=rows[0],column=header.findIndex(c=>c.endsWith('/ Index'))
     assert.ok(header.includes('bar_key'));assert.deepEqual(rows.slice(1).map(row=>Number(row[column])),result.bars.map((_,i)=>i));assert.ok(result.note.includes('原始行情'))
     assert.deepEqual(result.errors,[]);assert.deepEqual(result.failures,[])

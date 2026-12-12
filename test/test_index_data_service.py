@@ -136,6 +136,26 @@ def test_benchmark_currency_history_remains_available_without_fred(monkeypatch):
     assert requests == [("https://api.frankfurter.app/2024-01-01..2024-01-05", {"from": "HKD", "to": "USD"})]
 
 
+def test_benchmark_currency_history_falls_back_to_second_host(monkeypatch):
+    import requests as http
+
+    urls = []
+
+    def fetch_rates(url, **kwargs):
+        urls.append(url)
+        if len(urls) == 1:
+            raise http.ConnectionError("frankfurter unreachable")
+        return FakeResponse(payload={"rates": {"2024-01-02": {"USD": 0.128}}})
+
+    monkeypatch.setattr("app.infra.market_data.index_history_fx.requests.get", fetch_rates)
+    rates = IndexHistorySources().fetch_usd_fx_rates("HKD", datetime(2024, 1, 1), datetime(2024, 1, 5))
+    assert rates == {"2024-01-02": 0.128}
+    assert urls == [
+        "https://api.frankfurter.app/2024-01-01..2024-01-05",
+        "https://allratestoday.com/api/compat/frankfurter/2024-01-01..2024-01-05",
+    ]
+
+
 def test_index_catalog_contains_core_us_cn_hk_indexes():
     assert get_supported_index_symbols() == [
         "DE_DAX",

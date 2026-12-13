@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 
 FxRateFetcher = Callable[[str, datetime, datetime], dict[str, float]]
+MAX_FX_AGE = timedelta(days=7)
 
 
 def convert_ohlcv_rows_to_usd(
@@ -15,18 +17,19 @@ def convert_ohlcv_rows_to_usd(
     fetch_rates: FxRateFetcher,
 ) -> list[list[float]]:
     currency = str(native_currency or "").upper()
-    if currency in {"", "USD", "USDT"}:
+    if not rows or currency in {"", "USD", "USDT"}:
         return rows
 
-    fx_rates = fetch_rates(currency, start_at, end_at)
+    # An ETF can trade on an ECB holiday, including the first day of a cache gap.
+    fx_rates = fetch_rates(currency, start_at - MAX_FX_AGE, end_at)
+    fixing_dates = sorted(date.fromisoformat(day) for day in fx_rates)
     converted: list[list[float]] = []
-    last_rate: float | None = None
     for row in rows:
-        row_date = datetime.fromtimestamp(int(row[0]) / 1000, tz=timezone.utc).strftime("%Y-%m-%d")
-        rate = fx_rates.get(row_date) or last_rate
-        if not rate:
+        row_date = datetime.fromtimestamp(int(row[0]) / 1000, tz=timezone.utc).date()
+        index = bisect_right(fixing_dates, row_date) - 1
+        if index < 0 or row_date - fixing_dates[index] > MAX_FX_AGE:
             continue
-        last_rate = rate
+        rate = fx_rates[fixing_dates[index].isoformat()]
         converted.append([
             row[0],
             row[1] * rate,

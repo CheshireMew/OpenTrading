@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import sys
 import types
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
-from datetime import date
+import requests as http
+
 from app.domain.market.session_history import daily_session_prices, SessionHistoryCoverage
 
 from app.domain.market.constants import KLINE_SYMBOL_MAX_LENGTH
 from app.domain.market.index_catalog import INDEX_CATALOG, get_index_instrument, get_supported_index_symbols
 from app.domain.market.index_fetch import IndexFetchResult
+from app.services.market.index_currency_conversion import convert_ohlcv_rows_to_usd
 from app.services.market.index_data_service import IndexDataService
 from app.services.market.index_history_sources import IndexHistorySources
 from app.infra.market_data.index_source_catalog import get_index_source_binding
@@ -133,7 +136,124 @@ def test_benchmark_currency_history_remains_available_without_fred(monkeypatch):
     monkeypatch.setattr("app.infra.market_data.index_history_fx.requests.get", fetch_rates)
     rates = IndexHistorySources().fetch_usd_fx_rates("HKD", datetime(2024, 1, 1), datetime(2024, 1, 5))
     assert rates == {"2024-01-02": 0.128, "2024-01-03": 0.129}
-    assert requests == [("https://api.frankfurter.app/2024-01-01..2024-01-05", {"from": "HKD", "to": "USD"})]
+    assert requests == [("https://api.frankfurter.dev/v1/2024-01-01..2024-01-05", {"base": "HKD", "symbols": "USD"})]
+
+
+def test_benchmark_currency_history_falls_back_to_second_host(monkeypatch):
+    urls = []
+
+    def fetch_rates(url, **kwargs):
+        urls.append(url)
+        if len(urls) == 1:
+            raise http.ConnectionError("frankfurter unreachable")
+        assert kwargs["params"] == {"from": "HKD", "to": "USD"}
+        return FakeResponse(payload={"rates": {"2024-01-02": {"USD": 0.128}}})
+
+    monkeypatch.setattr("app.infra.market_data.index_history_fx.requests.get", fetch_rates)
+    rates = IndexHistorySources().fetch_usd_fx_rates("HKD", datetime(2024, 1, 1), datetime(2024, 1, 5))
+    assert rates == {"2024-01-02": 0.128}
+    assert urls == [
+        "https://api.frankfurter.dev/v1/2024-01-01..2024-01-05",
+        "https://allratestoday.com/api/compat/frankfurter/2024-01-01..2024-01-05",
+    ]
+
+
+@pytest.mark.parametrize("payload", [
+    [], {}, {"rates": {}}, {"rates": []},
+    {"rates": {"2024-01-02": {"EUR": 1}}},
+    {"rates": {"2024-01-02": []}},
+    {"rates": {"bad-date": {"USD": 1}}},
+    {"rates": {"2023-12-29": {"USD": 1}}},
+    {"base": "EUR", "rates": {"2024-01-02": {"USD": 1}}},
+    *[{"rates": {"2024-01-02": {"USD": 0.14}, "2024-01-03": {"USD": value}}}
+      for value in ("N/A", "NaN", "inf", 0, -1, True, None, {})],
+])
+def test_benchmark_fx_retries_unusable_success_response(monkeypatch, payload):
+    get = Mock(side_effect=[
+        FakeResponse(payload),
+        FakeResponse({"base": "CNY", "rates": {"2024-01-02": {"USD": "0.13999"}}}),
+    ])
+    monkeypatch.setattr("app.infra.market_data.index_history_fx.requests.get", get)
+    rates = IndexHistorySources().fetch_usd_fx_rates("CNY", datetime(2024, 1, 1), datetime(2024, 1, 5))
+    assert rates == {"2024-01-02": 0.13999}
+    assert get.call_count == 2
+
+
+@pytest.mark.parametrize("days, expected_calls", [(366, 1), (367, 2), (1075, 3)])
+def test_benchmark_fx_splits_only_fallback_without_date_gaps(monkeypatch, days, expected_calls):
+    start = datetime(2024, 1, 1)
+    end = start + timedelta(days=days - 1)
+    windows = []
+
+    def fetch_rates(url, **kwargs):
+        if url.startswith("https://api.frankfurter.dev/"):
+            assert url.endswith(f"/{start.date()}..{end.date()}")
+            raise http.Timeout()
+        first, last = map(date.fromisoformat, url.rsplit("/", 1)[1].split(".."))
+        windows.append((first, last))
+        return FakeResponse({"rates": {first.isoformat(): {"USD": 1.09}}})
+
+    monkeypatch.setattr("app.infra.market_data.index_history_fx.requests.get", fetch_rates)
+    rates = IndexHistorySources().fetch_usd_fx_rates("EUR", start, end)
+    assert len(windows) == expected_calls
+    assert windows[0][0] == start.date() and windows[-1][1] == end.date()
+    assert all(7 <= (last - first).days + 1 <= 366 for first, last in windows)
+    assert all(prev[1] + timedelta(days=1) == nxt[0] for prev, nxt in zip(windows, windows[1:]))
+    assert rates == {first.isoformat(): 1.09 for first, _ in windows}
+
+
+def test_benchmark_fx_failed_fallback_window_does_not_return_partial_history(monkeypatch):
+    bad_json = Mock()
+    bad_json.json.side_effect = ValueError("invalid JSON")
+    get = Mock(side_effect=[
+        bad_json,
+        FakeResponse({"rates": {"2024-01-02": {"USD": 0.128}}}),
+        FakeResponse({"rates": {}}),
+    ])
+    monkeypatch.setattr("app.infra.market_data.index_history_fx.requests.get", get)
+    with pytest.raises(ValueError, match="没有可用汇率"):
+        IndexHistorySources().fetch_usd_fx_rates("HKD", datetime(2024, 1, 1), datetime(2025, 1, 1))
+    assert get.call_count == 3
+
+
+def test_benchmark_fx_propagates_last_error_when_both_hosts_fail(monkeypatch):
+    primary = Mock()
+    primary.raise_for_status.side_effect = http.HTTPError("503")
+    get = Mock(side_effect=[primary, http.Timeout("fallback timeout")])
+    monkeypatch.setattr("app.infra.market_data.index_history_fx.requests.get", get)
+    with pytest.raises(http.Timeout, match="fallback timeout"):
+        IndexHistorySources().fetch_usd_fx_rates("HKD", datetime(2024, 1, 1), datetime(2024, 1, 5))
+    primary.raise_for_status.assert_called_once()
+
+
+def test_pricing_history_uses_prior_fixing_for_first_trading_day_on_ecb_holiday(monkeypatch):
+    service = IndexDataService(kline_store=FakeKlineStore())
+    stamp = int(datetime(2025, 4, 18, tzinfo=timezone.utc).timestamp() * 1000)
+    pricing = IndexFetchResult(data=[[stamp, 10, 12, 9, 11, 300]], source="sina_cn_etf")
+    monkeypatch.setattr(service.history_sources, "fetch_pricing_history", Mock(return_value=pricing))
+    get = Mock(side_effect=[
+        FakeResponse({"rates": {}}),
+        FakeResponse({"rates": {"2025-04-17": {"USD": 0.137}, "2025-04-16": {"USD": 0.136}}}),
+    ])
+    monkeypatch.setattr("app.infra.market_data.index_history_fx.requests.get", get)
+    result = service.get_pricing_history(
+        symbol="CN_CSI300", timeframe="1d", start_date="2025-04-18", end_date="2025-04-18",
+    )
+    assert get.call_args.args[0].endswith("/2025-04-11..2025-04-18")
+    assert result.coverage.complete
+    assert ohlcv_row(result.data[0]) == pytest.approx([stamp, 1.37, 1.644, 1.233, 1.507, 300])
+    assert len(service.kline_store.saved[0][2]) == 1
+
+
+def test_benchmark_fx_uses_latest_known_fixing_even_between_etf_sessions():
+    start = datetime(2025, 4, 14, tzinfo=timezone.utc)
+    days = [start + timedelta(days=n) for n in (0, 1, 4, 10, 11)]
+    rows = [[int(day.timestamp() * 1000), 100, 100, 100, 100, 1] for day in days]
+    rates = {"2025-04-17": 0.14, "2025-04-15": 0.13}
+    result = convert_ohlcv_rows_to_usd(rows, "CNY", start, days[-1], lambda *_: rates)
+    # No future fixing for April 14, and the April 17 fixing expires after April 24.
+    assert [row[0] for row in result] == [row[0] for row in rows[1:4]]
+    assert [row[4] for row in result] == pytest.approx([13, 14, 14])
 
 
 def test_index_catalog_contains_core_us_cn_hk_indexes():

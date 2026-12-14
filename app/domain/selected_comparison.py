@@ -44,6 +44,7 @@ _WEIGHT_SUM = sum(_WEIGHTS)
 
 class _Leg(ForwardComparison):
     tracking_exits = False
+    signal_exit_only = False
 
     @property
     def key(self):
@@ -184,7 +185,7 @@ class _Leg(ForwardComparison):
             step = .5 if key == "momentum" else 1 if key in ("aroon_v2", "supertrend") else None
             allowed = step is None or a["trail_anchor"] is None or side * (a["extreme"] - a["trail_anchor"]) > step * atr
             eligible = gain >= activation * a["initial_distance"] if activation else True
-            if eligible and allowed and not (self.tracking_exits and key in NO_TRAIL):
+            if eligible and allowed and not self.signal_exit_only and not (self.tracking_exits and key in NO_TRAIL):
                 multiple = 4 if key in ("momentum", "neutral") else 3
                 vol = atr
                 if key == "momentum":
@@ -222,6 +223,8 @@ class _Leg(ForwardComparison):
             a["exit_detail"] = None
             if leave:
                 a["pending"] = dict(kind="exit", effective_from=b["closeTime"])
+            elif self.signal_exit_only:
+                return
             elif key in ("momentum", "neutral") and i["previous_signal_close"] is not None and side * (close - i["previous_signal_close"]) <= -2 * atr:
                 a["pending"] = dict(kind="exit", effective_from=b["closeTime"])
                 a["exit_detail"] = "impulse"
@@ -405,6 +408,9 @@ class SelectedComparison(ForwardComparison):
 
 
 def restore_comparison(state):
+    from app.domain.comparison_seven import SevenComparison, VERSION
+    if state["recipe_version"] == VERSION:
+        return SevenComparison(state)
     return SelectedComparison(state) if state["recipe_version"] in (FIVE_VERSION, RECIPE_VERSION, TRACKING_VERSION) else ForwardComparison(state)
 
 

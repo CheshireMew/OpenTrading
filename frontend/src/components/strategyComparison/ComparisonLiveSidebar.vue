@@ -10,7 +10,7 @@
         <li v-for="position in positions" :key="position.id" class="comparison-position" :data-strategy="position.id">
           <div class="comparison-row-heading">
             <div class="comparison-strategy-label">
-              <span class="comparison-strategy-name" :title="t(`strategyComparison.names.${position.id}`)"><i :style="{ background: colors[position.id] }" />{{ t(`strategyComparison.names.${position.id}`) }}</span>
+              <span class="comparison-strategy-name" :title="(position.id === 'supertrend' && status?.accounts.some(a => a.id === 'structure_1h') ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${position.id}`))"><i :style="{ background: colors[position.id] }" />{{ (position.id === 'supertrend' && status?.accounts.some(a => a.id === 'structure_1h') ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${position.id}`)) }}</span>
               <span class="comparison-direction" :class="position.position">{{ t(`strategyComparison.positions.${position.position}`) }}</span>
             </div>
             <div class="comparison-position-pnl" :class="sign(position.pnl)" :title="t('strategyComparison.unrealizedBasis')">
@@ -31,7 +31,7 @@
         <li v-for="fill in recentClosed" :key="fill.sequence" class="comparison-closed-trade" :data-sequence="fill.sequence">
           <div class="comparison-row-heading">
             <div class="comparison-strategy-label">
-              <span class="comparison-strategy-name" :title="t(`strategyComparison.names.${fill.sleeve}`)"><i :style="{ background: colors[fill.sleeve] }" />{{ t(`strategyComparison.names.${fill.sleeve}`) }}</span>
+              <span class="comparison-strategy-name" :title="(fill.sleeve === 'supertrend' && status?.accounts.some(a => a.id === 'structure_1h') ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${fill.sleeve}`))"><i :style="{ background: colors[fill.sleeve] }" />{{ (fill.sleeve === 'supertrend' && status?.accounts.some(a => a.id === 'structure_1h') ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${fill.sleeve}`)) }}</span>
               <span class="comparison-direction" :class="fill.side === 'sell' ? 'long' : 'short'">{{ t(fill.side === 'sell' ? 'strategyComparison.closeLong' : 'strategyComparison.closeShort') }}</span>
             </div>
             <div class="comparison-closed-pnl" :class="sign(fill.realized_pnl)" :title="t('strategyComparison.realized')"><strong>{{ fill.realized_pnl === null ? '—' : signed(fill.realized_pnl) }} <small>USDT</small></strong></div>

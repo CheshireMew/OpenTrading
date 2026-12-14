@@ -2,7 +2,7 @@
 from typing import Literal
 from pydantic import BaseModel
 
-Sleeve = Literal["donchian", "momentum", "neutral", "aroon_v2", "supertrend", "ema20_5m", "buy_hold"]
+Sleeve = Literal["donchian", "momentum", "neutral", "aroon_v2", "supertrend", "ema20_5m", "structure_1h", "buy_hold"]
 
 
 class ComparisonAccount(BaseModel):
@@ -20,13 +20,14 @@ class ComparisonAccount(BaseModel):
     stop: float | None
     pending: Literal["entry", "exit"] | None
     annualized_return_pct: float | None = None
-    timeframe: Literal["4h", "5m"] = "4h"
+    timeframe: Literal["4h", "5m", "1h"] = "4h"
+    initial_equity: float = 100000.0
 
 
 class ComparisonStatus(BaseModel):
     status: Literal["not_started", "running", "stopped"]
     symbol: str
-    timeframe: Literal["4h"] = "4h"
+    timeframe: Literal["4h", "1m"] = "4h"
     initial_equity: float
     commission_pct: float
     recipe_version: str
@@ -50,6 +51,7 @@ class ComparisonCurvePoint(BaseModel):
     supertrend: float | None
     neutral: float | None = None
     ema20_5m: float | None = None
+    structure_1h: float | None = None
 
 
 class ComparisonCurve(BaseModel):
@@ -65,7 +67,7 @@ class ComparisonFill(BaseModel):
     price: float
     quantity: float
     fee: float
-    reason: Literal["entry", "signal", "stop", "tracking_stopped"]
+    reason: Literal["entry", "signal", "stop", "tracking_stopped", "zone_failure", "opposite_pattern"]
     realized_pnl: float | None
     equity: float
 
@@ -85,7 +87,7 @@ class ComparisonStopCommand(BaseModel):
 
 class ComparisonHistory(BaseModel):
     symbol: str
-    timeframe: Literal["4h"]
+    timeframe: Literal["1m", "4h"]
     initial_equity: float
     commission_pct: float
     recipe_version: str

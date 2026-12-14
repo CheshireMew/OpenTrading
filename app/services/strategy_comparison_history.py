@@ -6,21 +6,21 @@ import gzip
 import json
 from pathlib import Path
 
-from app.domain.strategy_comparison import NAMES
-from app.domain.selected_comparison import RECIPE_VERSION
+from app.domain.comparison_seven import KEYS, PROFILES, VERSION, initial
 from app.domain.curve_sampling import sample_curve
 
-HISTORY_PATH = Path(__file__).resolve().parents[2] / "strategies/history/btc_4h_comparison.json.gz"
+HISTORY_PATH = Path(__file__).resolve().parents[2] / "strategies/history/btc_seven_1m.json.gz"
 
 
 @lru_cache(maxsize=1)
 def _read(path: str, mtime_ns: int):
     with gzip.open(path, "rt", encoding="utf-8") as stream:
         result = json.load(stream)
-    if result["recipe_version"] != RECIPE_VERSION:
+    if (result["recipe_version"] != VERSION or result["profiles"] != PROFILES
+            or result["timeframe"] != "1m"
+            or tuple(a["id"] for a in result["accounts"]) != KEYS
+            or any(a["initial_equity"] != initial(a["id"]) for a in result["accounts"])):
         raise ValueError("历史回测版本需要更新")
-    for account in result["accounts"]:
-        account["name"] = NAMES[account["id"]]
     return result
 
 

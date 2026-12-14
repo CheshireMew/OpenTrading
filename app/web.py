@@ -90,10 +90,10 @@ async def frontend_fallback(full_path: str, request: Request):
 def remote_data_routes():
     # Match the tracker and continuous collectors skipped by the local runtime.
     # Public access is independent of data ownership. New routes stay local.
+    # The immutable history belongs to this app release, even with a remote live ledger.
     reads = {
         "get_strategy_comparison",
         "get_strategy_comparison_curve",
-        "get_strategy_comparison_history",
         "get_strategy_comparison_fills",
         "get_market_indicators",
         "get_binance_market_page",

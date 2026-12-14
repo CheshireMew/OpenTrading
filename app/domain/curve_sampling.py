@@ -1,5 +1,5 @@
 """Bounded visual summaries. Ledger observations are never changed."""
-from app.domain.selected_comparison import TRACKED_SLEEVES
+from app.domain.comparison_seven import KEYS as TRACKED_SLEEVES
 
 # First/last, extrema, and first/last points on both sides of missing data.
 MAX_REPRESENTATIVES = 2 + 6 * len(TRACKED_SLEEVES)

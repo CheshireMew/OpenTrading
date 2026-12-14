@@ -191,6 +191,69 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
   }finally{releaseHistory();await page.evaluate(`window.comparisonApp?.unmount()`).catch(()=>{});await page.close();await browser.close()}
 })
 
+test('seven strategy chart reads a shared timestamp, isolates lines and switches history scales',options,async()=>{
+  const browser=await browserSession(),page=await browser.page(await browser.context())
+  const ids=['donchian','momentum','neutral','aroon_v2','supertrend','ema20_5m','structure_1h','buy_hold']
+  const start=Date.UTC(2017,10,17,4),end=Date.UTC(2026,11,14,12,30)
+  const points=[start,(start+end)/2,end].map((time,i)=>({time,...Object.fromEntries(
+    ids.map((key,n)=>[key,i===0?0:i===1?-25+n:12345.125+n]))}))
+  const base=draft()
+  const status={...base,can_start:false,status:'running',started_at:start,updated_at:end,timeframe:'1m',
+    accounts:ids.map(id=>({...base.accounts[0],id,initial_equity:id==='structure_1h'?10000:100000}))}
+  browser.respond('/api/v1/strategy-comparison',()=>status)
+  browser.respond('/api/v1/strategy-comparison/curve',()=>({points}))
+  browser.respond('/api/v1/strategy-comparison/fills',()=>({items:[]}))
+  browser.respond('/api/v1/strategy-comparison/history',()=>({...status,start,end,bars:4772670,points,fills:[]}))
+  try{
+    await page.viewport(1536,920)
+    const live=await page.evaluate(`
+      const {createApp,createPinia,echarts}=await import('/test/helpers/vuePage.ts')
+      await import('/src/style.css')
+      await import('/src/styles/workspace-layouts.css')
+      const i18n=(await import('/src/i18n/index.ts')).default
+      i18n.global.locale.value='zh-CN'
+      window.comparisonApp=createApp((await import('/src/views/tools/StrategyComparison.vue')).default).use(createPinia()).use(i18n)
+      comparisonApp.mount('#app')
+      window.currentChart=()=>echarts.getInstanceByDom(document.querySelector('.returns-chart'))
+      window.waitForChart=async()=>{for(let i=0;i<100&&!currentChart()?.getOption()?.series?.[0]?.data.length;i++)await new Promise(r=>setTimeout(r,50))}
+      window.legend=()=>Array.from(document.querySelectorAll('.returns-legend button'))
+      window.fits=()=>legend().length===8&&legend().every(b=>b.scrollWidth<=b.clientWidth+1&&b.getBoundingClientRect().right<=innerWidth)
+      await waitForChart()
+      const c=currentChart(),option=c.getOption()
+      const x=c.convertToPixel({xAxisIndex:0},option.series[0].data[1][0])
+      c.dispatchAction({type:'updateAxisPointer',x,y:c.getHeight()/2})
+      await new Promise(r=>setTimeout(r,50))
+      return {fits:fits(),values:legend().map(b=>b.querySelector('strong').innerText),
+        scale:option.yAxis[0].type,popup:option.tooltip[0].showContent,
+        matches:legend().every((b,i)=>b.querySelector('path').getAttribute('stroke')===option.series[i].lineStyle.color)}
+    `)
+    assert.deepEqual(live,{fits:true,values:ids.map((_,n)=>(-25+n)+'%'),scale:'value',popup:false,matches:true})
+    const history=await page.evaluate(`
+      document.querySelector('#comparison-tab-history').click()
+      await (await import('/test/helpers/vuePage.ts')).nextTick()
+      await waitForChart()
+      const c=currentChart(),option=c.getOption()
+      const view={fits:fits(),scale:option.yAxis[0].type,middle:option.series[0].data[1][1],
+        readout:legend()[0].querySelector('strong').innerText,
+        basis:document.body.innerText.includes('4,772,670 根 1 分钟线'),name:option.series[4].name}
+      legend()[3].dispatchEvent(new MouseEvent('click',{detail:2}))
+      await new Promise(r=>setTimeout(r,50))
+      view.visible=c.getModel().getSeries().filter(s=>!c.getModel().isSeriesFiltered(s)).map(s=>s.id)
+      const button=text=>Array.from(document.querySelectorAll('.strategy-ranges button')).find(b=>b.innerText===text)
+      button('显示全部曲线').click()
+      button('对数刻度').click()
+      await new Promise(r=>setTimeout(r,50))
+      view.linear=c.getOption().series[0].data[1][1]
+      view.restored=legend().every(b=>b.getAttribute('aria-pressed')==='true')
+      return view
+    `)
+    assert.deepEqual(history,{fits:true,scale:'log',middle:.75,readout:'12,345.125%',basis:true,
+      name:'超级趋势＋动量退出',visible:['aroon_v2'],linear:-25,restored:true})
+    await page.viewport(375,800)
+    assert.ok(await page.evaluate('await new Promise(r=>setTimeout(r,150));return fits()'))
+  }finally{await page.evaluate('window.comparisonApp?.unmount()').catch(()=>{});await page.close();await browser.close()}
+})
+
 test('dense comparison curves sample to screen width and restore detail on zoom without changing source data',options,async()=>{
   const browser=await browserSession(),page=await browser.page(await browser.context())
   try{

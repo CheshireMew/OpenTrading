@@ -1,4 +1,4 @@
-"""Build the page's immutable historical comparison from an explicit local parquet.
+"""Rebuild the legacy six-strategy snapshot. The current page uses build_seven_comparison_history.
 
 Usage: python -m scripts.build_strategy_comparison_history --input candles.parquet
 This command never starts the forward tracker or writes to its database.
@@ -21,7 +21,8 @@ from app.domain.comparison_ema20_channel import Ema20Channel, KEY as EMA_KEY, ST
 from app.domain.strategy_comparison import ForwardComparison, equity, NAMES
 import numpy as np
 from app.infra.persistence.market.kline_archive import FIELDS, content_hash
-from app.services.strategy_comparison_history import HISTORY_PATH
+
+HISTORY_PATH = Path(__file__).resolve().parents[1] / "strategies/history/btc_4h_comparison.json.gz"
 
 
 def build_history(frame: pd.DataFrame):

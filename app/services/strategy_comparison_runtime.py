@@ -13,10 +13,14 @@ from app.domain.comparison_ema20_channel import Ema20Channel, KEY as EMA_KEY, ST
 from app.infra.executor import run_database
 from app.infra.persistence.strategy_comparison_repository import ComparisonConflict
 from app.services.periodic_task import PeriodicTask
+from app.domain.comparison_seven import (
+    SevenComparison, VERSION as SEVEN_VERSION, M, KEYS, DAY, MOMENTUM_DAYS, WARM_MINUTES, initial,
+)
 
 
 class StrategyComparisonRuntime:
-    def __init__(self, repository, market, *, autostart=False, clock=None):
+    def __init__(self, repository, market, *, autostart=False, clock=None, minute_store=None):
+        self.minute_store = minute_store
         self.repository, self.market = repository, market
         self.autostart = autostart
         self.clock = clock or (lambda: int(time.time() * 1000))
@@ -33,15 +37,16 @@ class StrategyComparisonRuntime:
     async def status(self, *, controls=True):
         row = await run_database(self.repository.read)
         if row is None:
-            return dict(status="not_started", symbol=SYMBOL, timeframe="4h", initial_equity=INITIAL,
-                commission_pct=FEE * 100, recipe_version=TRACKING_VERSION, started_at=None, updated_at=None,
+            seven = self.minute_store is not None
+            return dict(status="not_started", symbol=SYMBOL, timeframe="1m" if seven else "4h", initial_equity=INITIAL,
+                commission_pct=FEE * 100, recipe_version=SEVEN_VERSION if seven else TRACKING_VERSION, started_at=None, updated_at=None,
                 stopped_at=None, price=None, last_error=self.initial_error, can_start=controls, can_stop=False,
-                accounts=[dict(id=key, name=NAMES[key], equity=INITIAL, return_pct=0.0,
+                accounts=[dict(id=key, name=NAMES[key], equity=initial(key), initial_equity=initial(key), return_pct=0.0,
                     max_drawdown_pct=0.0, fees=0.0, realized_pnl=0.0, closed_trades=0, quantity=0.0,
                     position="flat", entry_price=None, stop=None, pending=None,
-                    timeframe="5m" if key==EMA_KEY else "4h") for key in TRACKED_SLEEVES])
+                    timeframe={EMA_KEY:"5m","structure_1h":"1h"}.get(key,"4h")) for key in (KEYS if seven else TRACKED_SLEEVES)])
         engine = restore_comparison(row["state"])
-        return dict(status=row["status"], symbol=SYMBOL, timeframe="4h", initial_equity=INITIAL,
+        return dict(status=row["status"], symbol=SYMBOL, timeframe="1m" if isinstance(engine, SevenComparison) else "4h", initial_equity=INITIAL,
             commission_pct=FEE * 100, recipe_version=engine.state["recipe_version"], started_at=row["started_at"],
             updated_at=row["updated_at"], stopped_at=row["stopped_at"], price=engine.state["price"],
             last_error=row["last_error"], can_start=False, can_stop=controls and row["status"] == "running",
@@ -55,6 +60,18 @@ class StrategyComparisonRuntime:
         if await run_database(self.repository.read) is not None:
             raise ComparisonConflict("跟踪已经启动，不会重置资金或重新开始")
         now = self.clock()
+        if self.minute_store is not None:
+            last = await self.market.bars(SYMBOL, "1m", limit=2, end=now)
+            if not last.bars or last.bars[-1].time != now//M*M or not last.observed_at or abs(now-last.observed_at)>5000:
+                raise ValueError("当前BTC分钟报价尚未就绪")
+            left = now//STEP*STEP-WARM_MINUTES*M
+            def seed():
+                rows = self.minute_store.get_range("BTC/USDT", "1m", left, now//M*M-1)
+                return SevenComparison.seed(now,last.bars[-1].close,rows)
+            engine = await run_database(seed)
+            await run_database(lambda: self.repository.create(engine))
+            self.initial_error = None
+            return
         history = await self.market.bars(SYMBOL, "4h", limit=1500, end=now)
         observed = history.observed_at
         if observed is None or not -5000 <= now - observed <= 120_000 or not history.bars:
@@ -93,9 +110,50 @@ class StrategyComparisonRuntime:
                 await run_database(lambda: self.repository.record_error(message))
                 raise
 
+    async def _minutes(self, engine, version):
+        if self.minute_store is None:
+            raise ValueError("缺少分钟行情存储")
+        for _ in range(8):
+            now = self.clock()
+            start = engine.state["through"]+M
+            data = await self.market.bars(SYMBOL, "1m", limit=1000, start=start, end=now)
+            if not data.bars or not data.observed_at or not -5000 <= now-data.observed_at <= 120000:
+                raise ValueError("BTC分钟行情暂不可用")
+            closed = [b for b in data.bars if b.closed and b.closeTime<=now]
+            def replay_page():
+                refs = {}
+                if closed:
+                    for day in MOMENTUM_DAYS:
+                        delta = day*DAY*M
+                        rows = self.minute_store.get_range("BTC/USDT","1m",start-delta,closed[-1].time-delta)
+                        if len(rows)!=len(closed) or any(r[0]+delta!=b.time for r,b in zip(rows,closed)):
+                            raise ValueError("BTC动量参考分钟线不连续")
+                        refs[day] = rows
+                points = []
+                for j,b in enumerate(data.bars):
+                    complete = b.closed and b.closeTime<=now
+                    if not complete and (b.time != now//M*M or b is not data.bars[-1]):
+                        raise ValueError("BTC已结束的分钟尚未确认")
+                    at = b.time+M-1 if complete else min(b.time+M-1,data.observed_at)
+                    if at < engine.state["observed_at"]:
+                        raise ValueError("BTC分钟报价早于跟踪进度")
+                    engine.process_minute([b.time,b.open,b.high,b.low,b.close,b.volume],
+                        [refs[d][j][4] for d in MOMENTUM_DAYS] if complete else None,
+                        closed=complete,observed_at=at)
+                    points.append(self.repository.sample(engine))
+                self.repository.commit(version,engine,points)
+            await run_database(replay_page)
+            engine.fills.clear()
+            version += 1
+            if engine.state["observed_at"] >= now-5000:
+                return engine, version
+        raise ValueError("分钟补跑已保存，等待继续追平行情")
+
     async def _advance_locked(self, row):
         engine = restore_comparison(row["state"])
         version = row["version"]
+        if isinstance(engine, SevenComparison):
+            return await self._minutes(engine,version)
         now = self.clock()
         # Catch up in bounded pages after downtime, checkpointing each page atomically.
         for _ in range(8):

@@ -72,6 +72,7 @@ traceback.log
 /scripts/select_*.py
 /scripts/summarize_*.py
 /scripts/replay_*.py
+!/scripts/replay_seven_comparison.py
 /scripts/retest_*.py
 /scripts/rescreen_*.py
 /scripts/fit_tsmom*.py

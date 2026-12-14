@@ -178,6 +178,7 @@ class AppRuntimeServices:
             if not settings.uses_remote_data:
                 self.api.strategy_comparison = StrategyComparisonRuntime(
                     StrategyComparisonRepository(self.infra.database_runtime), self.api.chart_workspace.market,
+                    minute_store=self.api.market.kline_store,
                     autostart=settings.STRATEGY_COMPARISON_AUTOSTART,
                 )
                 await self.api.strategy_comparison.start()

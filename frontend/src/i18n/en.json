@@ -1,5 +1,35 @@
 {
   "strategyComparison": {
+    "sevenInitial": "EMA patterns 10,000 USDT, other accounts 100,000 USDT each",
+    "superMomentum": "Supertrend + Momentum Exit",
+    "legend": {
+      "donchian": "Donchian",
+      "momentum": "Momentum",
+      "neutral": "Neutral zone",
+      "aroon_v2": "Aroon",
+      "supertrend": "Supertrend",
+      "ema20_5m": "EMA20",
+      "structure_1h": "EMA patterns",
+      "buy_hold": "Buy & hold"
+    },
+    "lineHint": "{name}. Click to toggle, double-click to isolate.",
+    "showAllLines": "Show all lines",
+    "logScale": "Log scale",
+    "logHint": "Equal distances show equal multiples of equity. Labels show cumulative returns.",
+    "minuteBars": "{count} one-minute bars",
+    "minuteBasis": "Hourly chart, full-period statistics",
+    "minuteMethod": "Minute replay begins after 92 days of warm-up. Drawdown uses minute-close equity. Open positions are marked at the final close. Zooming leaves full-period statistics unchanged. Trading fees are included. Slippage, borrowing and funding costs are excluded. These dates were used for strategy research.",
+    "liveRules": [
+      "Each account independently simulates long and short positions with a 0.045% fee per fill. Minute observations drive next-open orders and active stops. Hourly pattern orders fill at the hour close.",
+      "Donchian, combined momentum, Aroon and Supertrend size once at entry. When three rolling four-hour ATR20 exceed 6% of price, exposure falls in proportion to risk including fees.",
+      "Donchian freezes the breached 20-day entry or 10-day exit level and rechecks after four hours. The initial stop is three ATR. Entries with a distance above 10% are skipped.",
+      "Combined momentum uses 15, 30 and 90 days. The 30-day vote must agree with one other for four hours. Exit after three hours of opposing 30-day momentum and EMA60 confirmation. Stop at three ATR capped at 4.5%, then wait for a new signal.",
+      "Neutral-zone momentum uses full exposure at scores beyond ±0.5 and exits on a zero crossing with EMA40 confirmation. Stop at 2.5 ATR capped at 4%.",
+      "Aroon uses 77 periods, threshold 82, volume and proximity to extremes. Exit on a zero crossing with EMA20 confirmation. Stop at 1.75 ATR capped at 6%, with no trailing or shock exit.",
+      "Supertrend uses four-hour direction changes and the ordinary momentum exit. Skip entries when the exit already applies. Stop at two ATR capped at 6%.",
+      "EMA20 uses full exposure and rolling five-minute channels timed from the breakout. Stop at 1.25%, protect 15% of peak profit after a 3% move and wait 24 five-minute bars after a loss.",
+      "The hourly EMA pattern strategy warms up for 1,000 hours and trades a fixed 10,000 USDT. Double tops, double bottoms and range breaks require extra confirmation in congested averages. Stops, failed breaks and opposite patterns close trades."
+    ],
     "title": "Strategy Tracking",
     "paper": "Paper",
     "hour": "h",
@@ -18,6 +48,7 @@
       "stopped": "Ended"
     },
     "names": {
+      "structure_1h": "EMA Patterns (Three Fixes)",
       "donchian": "Donchian trend following",
       "momentum": "Combined time-series momentum",
       "buy_hold": "Buy and hold",
@@ -100,6 +131,7 @@
     "rulesSupertrend": "Supertrend: ATR(9) bands at 2.5 times ATR and one confirmed bar. One entry per signal regime; exit before reversing. Initial stop: 2 ATR(14), capped at 6% of the signal close. The trend band and 3 ATR trail tighten protection. No 26-bar timeout.",
     "historyMethod": "Equity is calculated at each strategy’s candle closes and plotted on common timestamps. EMA20 retains the original study’s terminal close; the other five strategies retain marked open positions. Accounts compound independently and include fees on both sides. This history has already been used for research.",
     "periods": {
+      "1h": "1H",
       "4h": "4H",
       "5m": "5m"
     },

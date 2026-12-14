@@ -7,7 +7,7 @@ per level. A first read of an older database backfills once, in bounded batches.
 from sqlalchemy import delete, insert, select
 
 from app.domain.curve_sampling import MAX_REPRESENTATIVES, representatives, sample_curve
-from app.domain.selected_comparison import TRACKED_SLEEVES as KEYS
+from app.domain.comparison_seven import KEYS
 from app.infra.db.schema import (StrategyComparisonPoint as Point,
     StrategyComparisonCurveState as State, StrategyComparisonCurveSummary as Summary)
 from app.infra.executor import check_external_cancellation

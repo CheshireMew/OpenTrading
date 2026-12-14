@@ -13,21 +13,30 @@
           <button class="app-icon-button" :disabled="loading || busy" :aria-label="t('strategyComparison.refresh')" @click="refresh"><ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" /></button>
         </div>
       </header>
-      <div class="strategy-context"><span>BTC/USDT</span><span>{{ t('strategyComparison.initial', { amount: number(100000) }) }}</span><span>{{ t('strategyComparison.fee') }}</span><span v-if="mode === 'live' && status?.price">BTC {{ number(status.price) }} USDT</span><span v-if="mode === 'history' && history">{{ t('strategyComparison.historyBars', { count: history.bars.toLocaleString(locale) }) }}</span></div>
+      <div class="strategy-context"><span>BTC/USDT</span><span>{{ seven ? t('strategyComparison.sevenInitial') : t('strategyComparison.initial', { amount: number(100000) }) }}</span><span>{{ t('strategyComparison.fee') }}</span><span v-if="mode === 'live' && status?.price">BTC {{ number(status.price) }} USDT</span><span v-if="mode === 'history' && history">{{ t(history.timeframe === '1m' ? 'strategyComparison.minuteBars' : 'strategyComparison.historyBars', { count: history.bars.toLocaleString(locale) }) }}</span></div>
       <AppFeedback :message="error" :action-label="t('common.retry')" :action-disabled="loading || busy" @action="refresh" />
       <div v-if="mode === 'live' && confirmStop" class="strategy-stop-confirm" role="alert"><span>{{ t('strategyComparison.stopConfirm') }}</span><button class="app-button-secondary" :disabled="busy" @click="confirmStop = false">{{ t('strategyComparison.cancel') }}</button><button class="app-button-primary" :disabled="busy" @click="stop">{{ t(busy ? 'strategyComparison.stopping' : 'strategyComparison.stop') }}</button></div>
       <AppFeedback :message="mode === 'live' ? status?.last_error || (stale ? t('strategyComparison.stale') : '') : ''" kind="warning" />
       <div :id="`comparison-panel-${mode}`" class="strategy-mode-panel" role="tabpanel" :aria-labelledby="`comparison-tab-${mode}`" :aria-busy="loading">
         <div class="strategy-dashboard" :class="{ 'has-sidebar': mode === 'live' }">
           <section class="app-panel strategy-chart-panel">
-            <div class="strategy-chart-heading"><h2>{{ t('strategyComparison.returns') }}</h2><div class="strategy-ranges" :aria-label="t('strategyComparison.range')"><button v-for="item in ranges" :key="item" :aria-pressed="range === item" @click="changeRange(item)">{{ t(`strategyComparison.ranges.${item}`) }}</button></div></div>
-            <ComparisonReturnsChart :key="mode" :points="curve" :detail-points="detailPoints" :sleeves="status?.accounts.map(account => account.id) ?? []" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
+            <div class="strategy-chart-heading">
+              <h2>{{ t('strategyComparison.returns') }}</h2>
+              <div class="strategy-ranges">
+                <button v-if="returnsChart?.filtered" @click="returnsChart?.restore()">{{ t('strategyComparison.showAllLines') }}</button>
+                <button v-if="canLog" :aria-pressed="logScale" :title="t('strategyComparison.logHint')" @click="logScale = !logScale">{{ t('strategyComparison.logScale') }}</button>
+              </div>
+              <div class="strategy-ranges" :aria-label="t('strategyComparison.range')">
+                <button v-for="item in ranges" :key="item" :aria-pressed="range === item" @click="changeRange(item)">{{ t(`strategyComparison.ranges.${item}`) }}</button>
+              </div>
+            </div>
+            <ComparisonReturnsChart ref="returnsChart" :key="mode" :log-scale="canLog && logScale" :points="curve" :detail-points="detailPoints" :sleeves="status?.accounts.map(account => account.id) ?? []" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
             <div class="strategy-chart-foot">
               <span v-if="mode === 'history' && history">{{ t('strategyComparison.historyPeriod', { start: formatDateTime(history.start), end: formatDateTime(history.end) }) }}</span>
               <span v-else-if="status?.started_at">{{ t('strategyComparison.since', { time: formatDateTime(status.started_at) }) }}</span>
               <span v-else-if="mode === 'live'">{{ t('strategyComparison.waiting') }}</span>
               <span v-if="mode === 'live' && status?.updated_at">{{ t('strategyComparison.updated', { time: formatDateTime(status.updated_at) }) }}</span>
-              <span v-if="mode === 'history'">{{ t('strategyComparison.historyBasis') }}</span>
+              <span v-if="mode === 'history'">{{ t(seven ? 'strategyComparison.minuteBasis' : 'strategyComparison.historyBasis') }}</span>
             </div>
           </section>
           <ComparisonLiveSidebar v-if="mode === 'live'" :status="liveStatus" :fills="liveFills" :colors="colors" :loading="loading" />
@@ -36,7 +45,7 @@
           <div class="strategy-table-scroll"><table class="strategy-table">
             <thead><tr><th>{{ t('strategyComparison.strategy') }}</th><th>{{ t('strategyComparison.return') }}</th><th v-if="mode === 'history'">{{ t('strategyComparison.annualized') }}</th><th>{{ t('strategyComparison.equity') }}</th><th>{{ t('strategyComparison.drawdown') }}</th><th>{{ t(mode === 'history' ? 'strategyComparison.endingPosition' : 'strategyComparison.position') }}</th><th>{{ t('strategyComparison.closedTrades') }}</th><th>{{ t('strategyComparison.fees') }}</th></tr></thead>
             <tbody><tr v-for="account in status.accounts" :key="account.id">
-              <th scope="row"><span class="strategy-dot" :style="{ background: colors[account.id] }" />{{ t(`strategyComparison.names.${account.id}`) }}<template v-if="account.id !== 'buy_hold'"> · {{ t(`strategyComparison.periods.${account.timeframe ?? '4h'}`) }}</template></th>
+              <th scope="row"><span class="strategy-dot" :style="{ background: colors[account.id] }" />{{ (account.id === 'supertrend' && seven ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${account.id}`)) }}<template v-if="account.id !== 'buy_hold'"> · {{ t(`strategyComparison.periods.${account.timeframe ?? '4h'}`) }}</template></th>
               <td class="strategy-return" :class="sign(account.return_pct)">{{ percent(account.return_pct) }}</td>
               <td v-if="mode === 'history'">{{ account.annualized_return_pct == null ? '—' : percent(account.annualized_return_pct) }}</td>
               <td>{{ number(account.equity) }}<small> USDT</small></td><td>{{ number(account.max_drawdown_pct) }}%</td>
@@ -50,11 +59,16 @@
           <div v-if="!fills.length" class="strategy-no-fills">{{ t('strategyComparison.noTrades') }}</div>
           <div v-else class="strategy-table-scroll"><table class="strategy-table">
             <thead><tr><th>{{ t('strategyComparison.time') }}</th><th>{{ t('strategyComparison.strategy') }}</th><th>{{ t('strategyComparison.action') }}</th><th>{{ t('strategyComparison.price') }}</th><th>{{ t('strategyComparison.quantity') }}</th><th>{{ t('strategyComparison.fees') }}</th><th>{{ t('strategyComparison.realized') }}</th></tr></thead>
-            <tbody><tr v-for="fill in fills" :key="fill.sequence"><td>{{ formatDateTime(fill.time) }}</td><td>{{ t(`strategyComparison.names.${fill.sleeve}`) }}</td><td>{{ action(fill) }}</td><td>{{ number(fill.price) }}</td><td>{{ number(fill.quantity, 6) }} BTC</td><td>{{ number(fill.fee) }}</td><td :class="sign(fill.realized_pnl)">{{ fill.realized_pnl === null ? '—' : number(fill.realized_pnl) }}</td></tr></tbody>
+            <tbody><tr v-for="fill in fills" :key="fill.sequence"><td>{{ formatDateTime(fill.time) }}</td><td>{{ (fill.sleeve === 'supertrend' && seven ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${fill.sleeve}`)) }}</td><td>{{ action(fill) }}</td><td>{{ number(fill.price) }}</td><td>{{ number(fill.quantity, 6) }} BTC</td><td>{{ number(fill.fee) }}</td><td :class="sign(fill.realized_pnl)">{{ fill.realized_pnl === null ? '—' : number(fill.realized_pnl) }}</td></tr></tbody>
           </table></div>
         </section>
       </div>
-      <details class="strategy-rules"><summary>{{ t('strategyComparison.rules') }}</summary><p>{{ t('strategyComparison.rulesDonchian') }}</p><p>{{ t('strategyComparison.rulesMomentum') }}</p><p>{{ t('strategyComparison.rulesNeutral') }}</p><p>{{ t('strategyComparison.rulesAroon') }}</p><p>{{ t('strategyComparison.rulesSupertrend') }}</p><p>{{ t('strategyComparison.rulesEma20') }}</p><p>{{ t('strategyComparison.execution') }}</p><p>{{ t(mode === 'history' ? 'strategyComparison.historyMethod' : 'strategyComparison.recovery') }}</p></details>
+      <details v-if="seven" class="strategy-rules">
+        <summary>{{ t('strategyComparison.rules') }}</summary>
+        <p v-if="mode === 'history'">{{ t('strategyComparison.minuteMethod') }}</p>
+        <p v-for="i in 9" :key="i">{{ t(`strategyComparison.liveRules[${i - 1}]`) }}</p>
+      </details>
+      <details v-else class="strategy-rules"><summary>{{ t('strategyComparison.rules') }}</summary><p>{{ t('strategyComparison.rulesDonchian') }}</p><p>{{ t('strategyComparison.rulesMomentum') }}</p><p>{{ t('strategyComparison.rulesNeutral') }}</p><p>{{ t('strategyComparison.rulesAroon') }}</p><p>{{ t('strategyComparison.rulesSupertrend') }}</p><p>{{ t('strategyComparison.rulesEma20') }}</p><p>{{ t('strategyComparison.execution') }}</p><p>{{ t(mode === 'history' ? 'strategyComparison.historyMethod' : 'strategyComparison.recovery') }}</p></details>
     </div>
   </div>
 </template>
@@ -65,6 +79,8 @@ import { useI18n } from 'vue-i18n'
 import { ArrowPathIcon } from '@heroicons/vue/24/outline'
 import AppFeedback from '@/components/AppFeedback.vue'
 import ComparisonReturnsChart from '@/components/strategyComparison/ComparisonReturnsChart.vue'
+import { seriesColors } from '@/components/strategyComparison/series'
+import { useTheme } from '@/composables/useTheme'
 import ComparisonLiveSidebar from '@/components/strategyComparison/ComparisonLiveSidebar.vue'
 import { useDateTime } from '@/composables/useDateTime'
 import { normalizeApiError } from '@/api/request'
@@ -88,13 +104,19 @@ const status = computed<ComparisonStatus | null>(() => {
     commission_pct: h.commission_pct, recipe_version: h.recipe_version, started_at: h.start, updated_at: h.end,
     stopped_at: h.end, price: null, last_error: null, can_start: false, can_stop: false, accounts: h.accounts } : null
 })
+const seven = computed(() => status.value?.accounts.some(a => a.id === 'structure_1h'))
 const curve = computed(() => mode.value === 'history' ? history.value?.points ?? [] : liveCurve.value)
+const returnsChart = ref<InstanceType<typeof ComparisonReturnsChart>>()
+const logScale = ref(true)
+const canLog = computed(() => mode.value === 'history' && seven.value === true &&
+  !!history.value?.accounts.every(a => a.max_drawdown_pct < 100))
 const fills = computed(() => mode.value === 'history' ? history.value?.fills ?? [] : liveFills.value)
 const loading = ref(false), busy = ref(false), error = ref(''), confirmStop = ref(false), now = ref(Date.now())
 const ranges = ['all', '7d', '30d', '90d'] as const
 type Range = typeof ranges[number]
 const range = ref<Range>('all')
-const colors = { donchian: '#5086f5', momentum: '#089981', neutral: '#e85d75', aroon_v2: '#a371f7', supertrend: '#d69b35', ema20_5m: '#46b9d0', buy_hold: '#8b8b8b' }
+const { theme } = useTheme()
+const colors = computed(() => seriesColors(theme.value))
 const pollInterval = computed(() => Math.max(5, liveStatus.value?.refresh_interval_seconds ?? 5) * 1000)
 const stale = computed(() => mode.value === 'live' && liveStatus.value?.status === 'running' && !!liveStatus.value.updated_at && now.value - liveStatus.value.updated_at > Math.max(120000, pollInterval.value + 120000))
 const number = (value: number, digits = 2) => value.toLocaleString(locale.value, { minimumFractionDigits: digits === 2 ? 2 : 0, maximumFractionDigits: digits })
@@ -204,6 +226,9 @@ onBeforeUnmount(() => { deactivate(); document.removeEventListener('visibilitych
 </script>
 
 <style scoped>
+.strategy-chart-heading{flex-wrap:wrap}
+.strategy-chart-panel .strategy-chart-heading h2{margin-right:auto}
+.strategy-chart-heading .strategy-ranges:empty{display:none}
 .strategy-header{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);min-height:38px}.strategy-heading{min-height:38px}.strategy-modes{justify-self:center}.strategy-actions{justify-self:end}
 @media(max-width:767px),(hover:none),(pointer:coarse){.strategy-heading{min-height:44px}}
 .strategy-history-note{margin:8px 12px 0;font-size:11px;color:var(--ui-muted)}

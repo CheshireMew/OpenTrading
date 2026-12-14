@@ -5,11 +5,11 @@ from __future__ import annotations
 import math
 from copy import deepcopy
 
-from sqlalchemy import select, update, delete
+from sqlalchemy import select, update, delete, insert
 from sqlalchemy.exc import IntegrityError
 
 from app.domain.strategy_comparison import ForwardComparison, INITIAL
-from app.domain.selected_comparison import TRACKED_SLEEVES as SLEEVES
+from app.domain.comparison_seven import KEYS as SLEEVES, initial
 from app.infra.db.schema import StrategyComparisonRun, StrategyComparisonPoint, StrategyComparisonFill
 from app.infra.db.schema import StrategyComparisonCurveState
 from app.infra.persistence import comparison_curve
@@ -120,6 +120,49 @@ class StrategyComparisonRepository:
             for key in SLEEVES:
                 if key in point:
                     setattr(row, key, point[key])
+
+    def replace_minutes(self, expected_version, engine, points):
+        """Switch only after a complete replay. Keep the previous ledger under its own id."""
+        from app.domain.comparison_seven import SevenComparison
+        s = engine.state
+        if not isinstance(engine, SevenComparison) or s["stopped_at"] or not points:
+            raise ValueError("缺少有效的分钟回放")
+        start = s["started_at"] // 60000
+        if (len(points) != s["observed_at"]//60000-start+1 or points[-1]["time"] != s["observed_at"]
+                or any(p["time"]//60000 != start+j or not all(math.isfinite(p[k]) for k in SLEEVES)
+                       for j,p in enumerate(points))):
+            raise ValueError("回放权益曲线缺失或不连续")
+        if (s["next_fill"] != len(engine.fills) or not engine.fills or
+                any(f["sequence"] != i or not s["started_at"] <= f["time"] <= s["observed_at"]
+                    for i,f in enumerate(engine.fills,1))):
+            raise ValueError("回放成交不完整")
+        archive = f"btc-before-seven-{expected_version}"
+        with self.database.session_scope() as session:
+            row = session.scalar(select(StrategyComparisonRun).where(
+                StrategyComparisonRun.id == RUN_ID).with_for_update())
+            if (not row or row.version != expected_version or row.status != "running"
+                    or row.started_at != s["started_at"] or row.updated_at > s["observed_at"]
+                    or row.state["recipe_version"] == s["recipe_version"]):
+                raise ComparisonConflict("跟踪进度或版本已变化，未切换")
+            if row.state["accounts"]["buy_hold"] != s["accounts"]["buy_hold"]:
+                for k in ("quantity", "entry_price", "entry_fee", "cash"):
+                    if row.state["accounts"]["buy_hold"][k] != s["accounts"]["buy_hold"][k]:
+                        raise ValueError("买入持有初始成交不一致")
+            session.add(StrategyComparisonRun(id=archive,status="archived", version=row.version,
+                started_at=row.started_at, updated_at=row.updated_at, state=deepcopy(row.state),
+                last_error=row.last_error))
+            session.flush()
+            for model in (StrategyComparisonPoint, StrategyComparisonFill):
+                session.execute(update(model).where(model.run_id == RUN_ID).values(run_id=archive))
+            session.execute(insert(StrategyComparisonFill), [dict(run_id=RUN_ID, **f) for f in engine.fills])
+            session.execute(insert(StrategyComparisonPoint), [
+                dict(run_id=RUN_ID, bucket=p["time"]//60000, **p) for p in points])
+            row.state = deepcopy(s)
+            row.updated_at = s["observed_at"]
+            row.version += 1
+            row.last_error = None
+            comparison_curve.rebuild(session, RUN_ID, row.version)
+        return archive
 
     def commit(self, expected_version: int, engine: ForwardComparison, points: list[dict]):
         s = engine.state
@@ -492,7 +535,7 @@ class StrategyComparisonRepository:
             points = [
                 dict(
                     time=r["time"],
-                    **{key: (r[key] / INITIAL - 1) * 100 if r[key] is not None else None for key in SLEEVES},
+                    **{key: (r[key] / initial(key) - 1) * 100 if r.get(key) is not None else None for key in SLEEVES if key in run.state["accounts"]},
                 )
                 for r in rows
             ]

@@ -88,7 +88,6 @@ def test_only_the_tracker_and_server_collectors_use_the_remote_gateway():
         ("GET", "/api/v1/strategy-comparison"),
         ("GET", "/api/v1/strategy-comparison/curve"),
         ("GET", "/api/v1/strategy-comparison/fills"),
-        ("GET", "/api/v1/strategy-comparison/history"),
         ("POST", "/api/v1/strategy-comparison/start"),
         ("POST", "/api/v1/strategy-comparison/stop"),
         ("GET", "/api/v1/indicators"),

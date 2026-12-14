@@ -498,7 +498,8 @@ def test_private_commands_validate_budget_and_never_restart_existing_run(install
         assert next(a for a in stopped.json()['accounts'] if a['id'] == 'buy_hold')['return_pct'] == pytest.approx(-.09)
 
 
-def test_history_reads_are_six_way_bounded_and_never_activate_tracking(installed_database_runtime):
+def test_history_reads_match_seven_profiles_and_never_activate_tracking(installed_database_runtime):
+    from app.domain.comparison_seven import KEYS, VERSION, M, initial
     market = FakeMarket()
     repo = StrategyComparisonRepository(installed_database_runtime)
     runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
@@ -509,14 +510,24 @@ def test_history_reads_are_six_way_bounded_and_never_activate_tracking(installed
         response = client.get('/strategy-comparison/history')
         assert response.status_code == 200
         result = response.json()
-        assert len(result['accounts']) == 7
-        assert [a['id'] for a in result['accounts']] == ['donchian', 'momentum', 'neutral', 'aroon_v2', 'supertrend', 'ema20_5m', 'buy_hold']
-        assert result['bars'] == 20363
+        assert result['recipe_version'] == VERSION
+        assert result['timeframe'] == "1m"
+        assert [a['id'] for a in result['accounts']] == list(KEYS)
+        assert result['bars'] == (result['end']-result['start'])//M
+        assert result['points'][-1]['time'] == result['end']
+        for a in result['accounts']:
+            assert a['initial_equity'] == initial(a['id'])
+            assert result['points'][-1][a['id']] == pytest.approx(a['return_pct'])
+            assert a['return_pct'] == pytest.approx((a['equity']/a['initial_equity']-1)*100)
         assert len(result['points']) <= 1802
-        assert all(result['points'][0][key] == 0 for key in ('donchian', 'momentum', 'aroon_v2', 'supertrend', 'buy_hold'))
+        assert all(result['points'][0][key] == 0 for key in KEYS)
         since = result['end'] - 7 * 86400000
         recent = client.get('/strategy-comparison/history', params={'since': since}).json()
-        assert 40 <= len(recent['points']) <= 44
+        assert 168 <= len(recent['points']) <= 170
         assert all(p['time'] >= since for p in recent['points'])
         assert recent['accounts'] == result['accounts']
+        until = since + 12 * 3600000
+        detail = client.get('/strategy-comparison/history', params={'since': since, 'until': until}).json()
+        assert len(detail['points']) in (12, 13)
+        assert all(since <= p['time'] <= until for p in detail['points'])
         assert repo.read() is None and market.calls == 0

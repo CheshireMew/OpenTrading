@@ -4,7 +4,7 @@
 export interface ComparisonStatus {
   status: "not_started" | "running" | "stopped"
   symbol: string
-  timeframe: "4h"
+  timeframe?: "4h" | "1m"
   initial_equity: number
   commission_pct: number
   recipe_version: string
@@ -25,7 +25,7 @@ export interface ComparisonCurve {
 
 export interface ComparisonHistory {
   symbol: string
-  timeframe: "4h"
+  timeframe: "1m" | "4h"
   initial_equity: number
   commission_pct: number
   recipe_version: string
@@ -118,7 +118,7 @@ export interface ComparePairsCommand {
 }
 
 export interface ComparisonAccount {
-  id: "donchian" | "momentum" | "neutral" | "aroon_v2" | "supertrend" | "ema20_5m" | "buy_hold"
+  id: "donchian" | "momentum" | "neutral" | "aroon_v2" | "supertrend" | "ema20_5m" | "structure_1h" | "buy_hold"
   name: string
   equity: number
   return_pct: number
@@ -132,7 +132,8 @@ export interface ComparisonAccount {
   stop: number | null
   pending: "entry" | "exit" | null
   annualized_return_pct?: number | null
-  timeframe?: "4h" | "5m"
+  timeframe?: "4h" | "5m" | "1h"
+  initial_equity?: number
 }
 
 export interface ComparisonCurvePoint {
@@ -144,18 +145,19 @@ export interface ComparisonCurvePoint {
   supertrend: number | null
   neutral?: number | null
   ema20_5m?: number | null
+  structure_1h?: number | null
 }
 
 export interface ComparisonFill {
   sequence: number
-  sleeve: "donchian" | "momentum" | "neutral" | "aroon_v2" | "supertrend" | "ema20_5m" | "buy_hold"
+  sleeve: "donchian" | "momentum" | "neutral" | "aroon_v2" | "supertrend" | "ema20_5m" | "structure_1h" | "buy_hold"
   time: number
   side: "buy" | "sell"
   kind: "entry" | "exit"
   price: number
   quantity: number
   fee: number
-  reason: "entry" | "signal" | "stop" | "tracking_stopped"
+  reason: "entry" | "signal" | "stop" | "tracking_stopped" | "zone_failure" | "opposite_pattern"
   realized_pnl: number | null
   equity: number
 }

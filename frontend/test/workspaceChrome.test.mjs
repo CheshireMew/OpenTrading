@@ -271,6 +271,7 @@ test('workspace header stays on one row and its chart-style menu remains visible
         await waitFor(()=>menu.dataset.state==='open');await settle();
         const exposed=node=>{const rect=node.getBoundingClientRect();return node.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))};
         const items=[...menu.querySelectorAll('.vela-menu-item')];
+        await waitFor(()=>exposed(items[0])&&exposed(items[1]));
         const first=exposed(items[0]),second=exposed(items[1]);
         menu.scrollTop=menu.scrollHeight;await settle();const last=exposed(items.at(-1));
         const overflow=menu.scrollHeight>menu.clientHeight;

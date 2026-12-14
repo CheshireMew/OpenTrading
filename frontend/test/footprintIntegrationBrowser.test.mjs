@@ -44,7 +44,8 @@ test('the real footprint alert form freezes chart calculation settings, runs its
       await setup.chart.setPeriod('1m');await workspace.active.chart.historyComplete();await settle();
       const cell=workspace.active,chart=cell.chart,end=Math.floor(Date.now()/60000)*60000,rows=Array.from({length:4},(_,i)=>({time:end-(4-i)*60000,closeTime:end-(3-i)*60000,open:100,high:102,low:99,close:101,volume:20,closed:true}));
       chartApi.replayBars=async query=>{const bars=rows.filter(bar=>(query.start==null||bar.time>=query.start)&&bar.closeTime<=query.end);return {symbol:catalog[0],timeframe:query.timeframe,bars:query.start==null?bars.slice(-(query.limit??1000)):bars.slice(0,query.limit??1000),source:'fixture'}};
-      chartApi.previewTechnical=(symbol,spec,signal)=>computeBrowserTechnical(symbol,spec,{signal,adopt:true});await chart.setMarket({data:rows});await chart.historyComplete();
+      // Preview up to the fixture's last close even if the form crosses a minute boundary.
+      chartApi.previewTechnical=(symbol,spec,signal)=>computeBrowserTechnical(symbol,spec,{signal,adopt:true,end});await chart.setMarket({data:rows});await chart.historyComplete();
       chart.renderer.applyConfig({chartTypes:{footprint:{rowSize:'manual',ticksPerRow:100,calculation:'ticks',imbalancePct:250,stackedLevels:2,maxTicks:12345}}});cell.setPriceStyle('footprint');await settle();
       setup.alertsController.resume();setup.alertsController.show();await settle();
       const button=text=>[...document.querySelectorAll('.price-alert-dialog button')].find(node=>node.textContent.trim()===text),field=label=>[...document.querySelectorAll('.technical-alerts label')].find(node=>node.firstChild.textContent.trim()===label)?.querySelector('input,select');

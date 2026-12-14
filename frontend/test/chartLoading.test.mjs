@@ -150,7 +150,8 @@ test('market switches and replay paint promptly while full history continues loa
       const started = performance.now(); requests.push({ ...query, replay, started });
       await new Promise((resolve, reject) => { const timer = setTimeout(resolve, 40 + query.limit * .25);
         signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')) }, { once: true }); });
-      if (failHistory && !replay && query.timeframe === '30m' && query.limit > 200) throw new Error('background history unavailable');
+      // Daily history still paints a 200-bar preview before its older page.
+      if (failHistory && !replay && query.timeframe === '1d' && query.limit > 200) throw new Error('background history unavailable');
       const end = query.end ?? Date.now(), step = query.timeframe === '1M' ? 30 * 86400000 : periodDuration(query.timeframe);
       const last = periodStart(end - (replay ? 1 : 0), query.timeframe);
       const start = query.start ?? last - (query.limit - 1) * step;
@@ -190,8 +191,8 @@ test('market switches and replay paint promptly while full history continues loa
       await control.setPeriod('60'); await chart.historyComplete();
       let historyReason;
       const offHistory = chart.on('history:complete', event => { historyReason = event.reason });
-      failHistory = true; await control.setPeriod('30');
-      await waitFor(() => chart.market.timeframe === '30' && historyReason === 'aborted');
+      failHistory = true; await control.setPeriod('D');
+      await waitFor(() => chart.market.timeframe === 'D' && historyReason === 'aborted');
       const failedPreviewRetained = !!chart.getVisibleRange();
       failHistory = false; offHistory();
       await control.setPeriod('60'); await chart.historyComplete();
@@ -215,8 +216,10 @@ test('market switches and replay paint promptly while full history continues loa
   assert.equal(result.knownHistoryOnly, true)
   assert.equal(result.failedPreviewRetained, true)
   assert.equal(result.latestSelectionWon, true)
-  assert.ok(result.metrics.coldPeriod.paintMs < result.metrics.coldPeriod.completeMs)
-  assert.ok(result.metrics.coldSymbol.paintMs < result.metrics.coldSymbol.completeMs)
+  for (const metric of [result.metrics.coldPeriod, result.metrics.coldSymbol]) {
+    assert.equal(metric.requests, 1, 'continuous intraday charts load the full first page in one request')
+  }
+  assert.ok(result.metrics.warmPeriod.paintMs < result.metrics.warmPeriod.completeMs)
   assert.ok(result.metrics.replayStart.paintMs < result.metrics.replayStart.completeMs)
 })
 
@@ -298,10 +301,10 @@ test('native charts keep streamed BTC and QQQB snapshots across repeated symbol 
   console.log('Repeated BTC/QQQB switching:', JSON.stringify(result))
   assert.deepEqual(result.errors, [])
   assert.equal(result.afterHistory, 60005, 'background history must preserve an already streamed forming candle')
-  assert.match(result.firstPaintHistory, /200/, 'the loaded count must update on first paint')
+  assert.match(result.firstPaintHistory, /1,?000/, 'the loaded count must update on first paint')
   assert.equal(result.firstFrames.length, 4)
   assert.ok(result.firstFrames.every(frame => frame.count === 1000))
   assert.equal(result.wireCount, 1)
-  assert.equal(result.fullRequests, 4, 'only the first visit to each symbol should download head and older history')
+  assert.equal(result.fullRequests, 2, 'only the first visit to each symbol should download a full page')
   assert.ok(result.tailRequests >= 4)
 })

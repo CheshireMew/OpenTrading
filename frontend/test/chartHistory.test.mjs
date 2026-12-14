@@ -198,7 +198,7 @@ test('the real workspace loads beyond 1000 candles, preserves the view and conti
     };
     return { depth: chart.market.bars, loaded: historyEvents.at(-1).barsLoaded, requests: queries.length, errors };
   `)
-  assert.deepEqual(initial, { depth: 1000, loaded: 1000, requests: 2, errors: [] })
+  assert.deepEqual(initial, { depth: 1000, loaded: 1000, requests: 1, errors: [] })
 
   const panned = await page.evaluate(`
     const step = 3600000, oldest = historyEvents.at(-1).oldestTime;

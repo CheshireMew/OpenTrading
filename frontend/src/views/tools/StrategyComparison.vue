@@ -30,7 +30,7 @@
                 <button v-for="item in ranges" :key="item" :aria-pressed="range === item" @click="changeRange(item)">{{ t(`strategyComparison.ranges.${item}`) }}</button>
               </div>
             </div>
-            <ComparisonReturnsChart ref="returnsChart" :key="mode" :log-scale="canLog && logScale" :points="curve" :detail-points="detailPoints" :sleeves="status?.accounts.map(account => account.id) ?? []" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
+            <ComparisonReturnsChart ref="returnsChart" :key="mode" :log-scale="canLog && logScale" :points="curve" :detail-points="detailPoints" :accounts="status?.accounts" :sleeves="status?.accounts.map(account => account.id) ?? []" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
             <div class="strategy-chart-foot">
               <span v-if="mode === 'history' && history">{{ t('strategyComparison.historyPeriod', { start: formatDateTime(history.start), end: formatDateTime(history.end) }) }}</span>
               <span v-else-if="status?.started_at">{{ t('strategyComparison.since', { time: formatDateTime(status.started_at) }) }}</span>

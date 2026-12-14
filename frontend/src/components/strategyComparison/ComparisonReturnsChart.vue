@@ -4,13 +4,12 @@
       <button v-for="key in sleeves" :key="key" type="button" :data-series="key"
         :aria-pressed="!hidden.has(key)" :aria-label="name(key)"
         :title="t('strategyComparison.lineHint', { name: name(key) })"
-        @mouseenter="highlight(key)" @mouseleave="highlight()" @focus="highlight(key)" @blur="highlight()"
         @click="toggle(key, $event.detail)" @keydown.esc="restore">
         <svg width="24" height="8" aria-hidden="true">
           <path d="M0 4H24" :stroke="colors[key]" stroke-width="2.5" :stroke-dasharray="dashes[key]?.join(' ')" />
         </svg>
         <span>{{ t(`strategyComparison.legend.${key}`) }}</span>
-        <strong>{{ formatReturn(reading?.[key]) }}</strong>
+        <strong>{{ formatReturn(latest.get(key)) }}</strong>
       </button>
     </div>
     <div ref="chartContainer" class="returns-chart" role="img" :aria-label="t('strategyComparison.chartLabel')" />
@@ -19,7 +18,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import * as echarts from 'echarts/core'
 import { LineChart } from 'echarts/charts'
@@ -29,11 +28,11 @@ import { useEcharts } from '@/composables/useEcharts'
 import { useTheme } from '@/composables/useTheme'
 import { useDateTime } from '@/composables/useDateTime'
 import { DARK_PALETTE, LIGHT_PALETTE } from '@/theme/palette.mjs'
-import type { ComparisonCurvePoint } from '@/modules/tools/generatedContracts'
+import type { ComparisonAccount, ComparisonCurvePoint } from '@/modules/tools/generatedContracts'
 import { dashes, seriesColors, type Sleeve } from './series'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, CanvasRenderer])
-const props = defineProps<{ points: ComparisonCurvePoint[]; detailPoints?: ComparisonCurvePoint[]; sleeves: Sleeve[]; startedAt: number | null; mode: 'live' | 'history'; loading?: boolean; logScale?: boolean }>()
+const props = defineProps<{ points: ComparisonCurvePoint[]; detailPoints?: ComparisonCurvePoint[]; accounts?: ComparisonAccount[]; sleeves: Sleeve[]; startedAt: number | null; mode: 'live' | 'history'; loading?: boolean; logScale?: boolean }>()
 const emit = defineEmits<{ detail: [from: number, to: number, limit: number] }>()
 const plotted = computed(() => props.detailPoints?.length
   ? [...new Map([...props.points, ...props.detailPoints].map(point => [point.time, point])).values()].sort((a,b) => a.time-b.time)
@@ -43,9 +42,10 @@ const { theme } = useTheme()
 const { formatDateTime, timezone } = useDateTime()
 const colors = computed(() => seriesColors(theme.value))
 const hidden = ref(new Set<Sleeve>())
-const cursor = shallowRef<ComparisonCurvePoint>()
 const lastPoint = computed(() => plotted.value[plotted.value.length - 1])
-const reading = computed(() => cursor.value ?? lastPoint.value)
+const latest = computed(() => props.accounts
+  ? new Map(props.accounts.map(a => [a.id, a.return_pct]))
+  : new Map(props.sleeves.map(key => [key, lastPoint.value?.[key]])))
 const byTime = computed(() => new Map(plotted.value.map(p => [p.time, p])))
 const percent = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 3 }))
 const moving = computed(() => new Set(props.sleeves.filter(key => plotted.value.some(p => p[key]))))
@@ -57,19 +57,31 @@ function name(key: Sleeve) {
 function formatReturn(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) ? percent.value.format(value) + '%' : '—'
 }
-function chart() {
-  return chartContainer.value ? echarts.getInstanceByDom(chartContainer.value) : undefined
-}
-function highlight(key?: Sleeve) {
-  const instance = chart()
-  instance?.dispatchAction({ type: 'downplay' })
-  if (key && !hidden.value.has(key)) instance?.dispatchAction({ type: 'highlight', seriesId: key })
+function tooltipContent(params: { axisValue: number }[]) {
+  // The individual lines may be sampled at different times. Read one original row for every series.
+  const point = byTime.value.get(params[0]?.axisValue ?? NaN)
+  if (!point) return ''
+  const box = document.createElement('div')
+  box.className = 'returns-tooltip'
+  const time = document.createElement('time')
+  time.textContent = formatDateTime(point.time)
+  box.append(time)
+  for (const key of props.sleeves) {
+    if (hidden.value.has(key)) continue
+    const dot = document.createElement('i')
+    dot.style.backgroundColor = colors.value[key]
+    const label = document.createElement('span')
+    label.textContent = name(key)
+    const value = document.createElement('strong')
+    value.textContent = formatReturn(point[key])
+    box.append(dot, label, value)
+  }
+  return box
 }
 function restore() {
   hidden.value = new Set()
 }
 function toggle(key: Sleeve, clicks: number) {
-  highlight()
   if (clicks === 2) {
     hidden.value = new Set(props.sleeves.filter(k => k !== key))
   } else if (hidden.value.has(key)) {
@@ -95,19 +107,17 @@ const { chartContainer, renderChart } = useEcharts(() => {
     legend: { show: false, selected: Object.fromEntries(props.sleeves.map(k => [name(k), !hidden.value.has(k)])) },
     grid: { top: 18, left: 12, right: 20, bottom: 36, containLabel: true },
     tooltip: {
-      trigger: 'axis', showContent: false, triggerOn: 'mousemove|click',
-      valueFormatter: (value: unknown) => {
-        const amount = Array.isArray(value) ? value[1] : value
-        return formatReturn(log && typeof amount === 'number' ? (amount - 1) * 100 : amount)
-      },
+      trigger: 'axis', triggerOn: 'mousemove|click', showContent: true, confine: true,
+      renderMode: 'html', backgroundColor: '#fff', borderColor: '#d5d7db', borderWidth: 1,
+      textStyle: { color: '#555b65', fontSize: 13 }, padding: [9, 11], transitionDuration: 0,
+      formatter: tooltipContent,
     },
     xAxis: { type: 'time', data: dates, boundaryGap: false,
       axisLabel: { color: palette.muted, hideOverlap: true,
         formatter: (value: number) => formatDateTime(value, years
           ? { hour: undefined, minute: undefined } : { year: undefined }) },
       axisPointer: { snap: true, triggerEmphasis: false, lineStyle: { color: palette.muted, opacity: .65 },
-        label: { show: true, backgroundColor: palette.hover, color: palette.title, fontSize: 11,
-          formatter: ({ value }: { value: number }) => formatDateTime(value) } } },
+        label: { show: false } } },
     // Logarithms apply to equity / starting equity. Raw returns can be negative or zero.
     yAxis: { type: log ? 'log' : 'value', logBase: 2, scale: true,
       min: dates.length ? undefined : -1, max: dates.length ? undefined : 1,
@@ -130,8 +140,7 @@ const { chartContainer, renderChart } = useEcharts(() => {
       itemStyle: { color: colors.value[key] },
       lineStyle: { color: colors.value[key], width: key === 'buy_hold' ? 1.25 : 1.6,
         opacity: moving.value.has(key) ? 1 : .42, type: dashes[key] ?? 'solid' },
-      emphasis: { focus: 'series', lineStyle: { width: 2.6, opacity: 1 } },
-      blur: { lineStyle: { opacity: .13 } },
+      emphasis: { disabled: true },
       ...(key === baseline ? { markLine: { silent: true, symbol: 'none', label: { show: false },
         lineStyle: { color: palette.muted, opacity: .28, type: 'solid' }, data: [{ yAxis: log ? 1 : 0 }] } }
         : { markLine: { data: [] } }),
@@ -139,28 +148,13 @@ const { chartContainer, renderChart } = useEcharts(() => {
   }
 }, { preferenceKey: () => `strategy-comparison:${props.mode}:${props.startedAt ?? 'pending'}`,
   onTimeRangeChange: ([from,to]) => {
-    cursor.value = undefined
     if (from < to && props.points.length > 2 && (from > props.points[0]!.time || to < props.points[props.points.length - 1]!.time))
       emit('detail', Math.floor(from), Math.ceil(to), Math.max(600, Math.min(2400, Math.ceil((chartContainer.value?.clientWidth ?? 800) * 1.5))))
   },
 })
-onMounted(async () => {
-  await nextTick()
-  // Read all eight values from the same source timestamp, even after per-line pixel sampling.
-  const instance = chart()
-  instance?.on('updateAxisPointer', (event: unknown) => {
-    const { axesInfo } = event as { axesInfo?: { axisDim: string; value: number }[] }
-    const time = axesInfo?.find(axis => axis.axisDim === 'x')?.value
-    cursor.value = time == null ? undefined : byTime.value.get(time)
-  })
-  instance?.on('globalout', () => { cursor.value = undefined })
-})
 watch(() => props.sleeves.join(','), restore)
 watch([plotted, () => props.sleeves.join(','), () => props.startedAt, () => props.logScale,
-  () => [...hidden.value].join(','), theme, locale, timezone], () => {
-  cursor.value = undefined
-  void renderChart()
-})
+  () => [...hidden.value].join(','), theme, locale, timezone], renderChart)
 </script>
 
 <style scoped>
@@ -172,6 +166,11 @@ watch([plotted, () => props.sleeves.join(','), () => props.startedAt, () => prop
 .returns-legend button[aria-pressed=false] span{text-decoration:line-through}
 .returns-legend strong{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums}
 .returns-chart{flex:1;min-height:0;width:100%;min-width:0}
+.returns-chart :deep(.returns-tooltip){display:grid;grid-template-columns:9px 1fr auto;align-items:center;gap:4px 7px;line-height:1.4;font-variant-numeric:tabular-nums}
+.returns-chart :deep(.returns-tooltip time){grid-column:1/-1;margin-bottom:2px}
+.returns-chart :deep(.returns-tooltip i){height:9px;border-radius:50%}
+.returns-chart :deep(.returns-tooltip strong){text-align:right;padding-left:10px}
+@container(max-width:439px){.returns-chart :deep(.returns-tooltip){font-size:11px;gap:2px 4px}}
 .returns-empty{position:absolute;inset:50% 20px auto;text-align:center;color:var(--ui-muted);pointer-events:none;font-size:14px}
 @container(max-width:859px){.returns-legend{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @container(max-width:439px){

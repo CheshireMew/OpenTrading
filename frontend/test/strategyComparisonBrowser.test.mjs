@@ -107,11 +107,12 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
     const chart=await page.evaluate(`
       const {echarts}=await import('/test/helpers/vuePage.ts');const instance=echarts.getInstanceByDom(document.querySelector('.returns-chart'));
       const option=instance.getOption();return {names:option.series.map(s=>s.name),values:option.series.map(s=>s.data.map(point=>point[1])),length:option.xAxis[0].data.length,text:document.body.innerText,
-        connectsMissing:option.series.some(s=>s.connectNulls),missingTooltip:['-',null,undefined,NaN].map(v=>option.tooltip[0].valueFormatter(v)),numericTooltip:option.tooltip[0].valueFormatter(-.25)};
+        connectsMissing:option.series.some(s=>s.connectNulls),
+        popup:Array.from(option.tooltip[0].formatter([{axisValue:option.series[0].data[1][0]}]).querySelectorAll('strong'),el=>el.textContent)};
     `)
     assert.deepEqual(chart.names,Object.values(names));assert.equal(chart.length,3)
     assert.deepEqual(chart.values,[[0,1,2.5],[0,2,4],[0,-.3,-.7],[0,.6,1.5],[0,.8,2],[0,-.5,-1]])
-    assert.equal(chart.connectsMissing,false);assert.deepEqual(chart.missingTooltip,['—','—','—','—']);assert.equal(chart.numericTooltip,'-0.25%')
+    assert.equal(chart.connectsMissing,false);assert.deepEqual(chart.popup,['1%','2%','-0.3%','0.6%','0.8%','-0.5%'])
     assert.ok(chart.text.includes('跟踪中'))
     assertStableLayout(await layout(page),initialLayout,'live running')
     const sidebar=await page.evaluate(`
@@ -191,7 +192,7 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
   }finally{releaseHistory();await page.evaluate(`window.comparisonApp?.unmount()`).catch(()=>{});await page.close();await browser.close()}
 })
 
-test('seven strategy chart reads a shared timestamp, isolates lines and switches history scales',options,async()=>{
+test('seven strategy chart keeps current returns visible while the white tooltip reads the cursor time',options,async()=>{
   const browser=await browserSession(),page=await browser.page(await browser.context())
   const ids=['donchian','momentum','neutral','aroon_v2','supertrend','ema20_5m','structure_1h','buy_hold']
   const start=Date.UTC(2017,10,17,4),end=Date.UTC(2026,11,14,12,30)
@@ -199,7 +200,7 @@ test('seven strategy chart reads a shared timestamp, isolates lines and switches
     ids.map((key,n)=>[key,i===0?0:i===1?-25+n:12345.125+n]))}))
   const base=draft()
   const status={...base,can_start:false,status:'running',started_at:start,updated_at:end,timeframe:'1m',
-    accounts:ids.map(id=>({...base.accounts[0],id,initial_equity:id==='structure_1h'?10000:100000}))}
+    accounts:ids.map((id,n)=>({...base.accounts[0],id,return_pct:12345.125+n,initial_equity:id==='structure_1h'?10000:100000}))}
   browser.respond('/api/v1/strategy-comparison',()=>status)
   browser.respond('/api/v1/strategy-comparison/curve',()=>({points}))
   browser.respond('/api/v1/strategy-comparison/fills',()=>({items:[]}))
@@ -220,20 +221,29 @@ test('seven strategy chart reads a shared timestamp, isolates lines and switches
       window.fits=()=>legend().length===8&&legend().every(b=>b.scrollWidth<=b.clientWidth+1&&b.getBoundingClientRect().right<=innerWidth)
       await waitForChart()
       const c=currentChart(),option=c.getOption()
-      const x=c.convertToPixel({xAxisIndex:0},option.series[0].data[1][0])
-      c.dispatchAction({type:'updateAxisPointer',x,y:c.getHeight()/2})
-      await new Promise(r=>setTimeout(r,50))
+      window.readHover=async()=>{
+        const chart=currentChart()
+        const [x,y]=chart.convertToPixel({seriesIndex:0},chart.getOption().series[0].data[1])
+        chart.getZr().handler.dispatch('mousemove',{zrX:x,zrY:y})
+        for(let n=0;n<30&&!document.querySelector('.returns-tooltip');n++)await new Promise(r=>setTimeout(r,30))
+        const tip=document.querySelector('.returns-tooltip')
+        return {color:getComputedStyle(tip.parentElement).backgroundColor,visible:tip.getBoundingClientRect().height>0,
+          values:Array.from(tip.querySelectorAll('strong'),el=>el.textContent),
+          unfaded:chart.getModel().getSeries().every(s=>!s.isBlurred&&s.get('emphasis.disabled')===true)}
+      }
+      const hover=await readHover()
       return {fits:fits(),values:legend().map(b=>b.querySelector('strong').innerText),
-        scale:option.yAxis[0].type,popup:option.tooltip[0].showContent,
+        scale:option.yAxis[0].type,hover,
         matches:legend().every((b,i)=>b.querySelector('path').getAttribute('stroke')===option.series[i].lineStyle.color)}
     `)
-    assert.deepEqual(live,{fits:true,values:ids.map((_,n)=>(-25+n)+'%'),scale:'value',popup:false,matches:true})
+    const hover={color:'rgb(255, 255, 255)',visible:true,values:ids.map((_,n)=>(-25+n)+'%'),unfaded:true}
+    assert.deepEqual(live,{fits:true,values:ids.map((_,n)=>(12345.125+n).toLocaleString('en-US')+'%'),scale:'value',hover,matches:true})
     const history=await page.evaluate(`
       document.querySelector('#comparison-tab-history').click()
       await (await import('/test/helpers/vuePage.ts')).nextTick()
       await waitForChart()
       const c=currentChart(),option=c.getOption()
-      const view={fits:fits(),scale:option.yAxis[0].type,middle:option.series[0].data[1][1],
+      const view={fits:fits(),scale:option.yAxis[0].type,middle:option.series[0].data[1][1],hover:await readHover(),
         readout:legend()[0].querySelector('strong').innerText,
         basis:document.body.innerText.includes('4,772,670 根 1 分钟线'),name:option.series[4].name}
       legend()[3].dispatchEvent(new MouseEvent('click',{detail:2}))
@@ -247,7 +257,7 @@ test('seven strategy chart reads a shared timestamp, isolates lines and switches
       view.restored=legend().every(b=>b.getAttribute('aria-pressed')==='true')
       return view
     `)
-    assert.deepEqual(history,{fits:true,scale:'log',middle:.75,readout:'12,345.125%',basis:true,
+    assert.deepEqual(history,{fits:true,scale:'log',middle:.75,hover,readout:'12,345.125%',basis:true,
       name:'超级趋势＋动量退出',visible:['aroon_v2'],linear:-25,restored:true})
     await page.viewport(375,800)
     assert.ok(await page.evaluate('await new Promise(r=>setTimeout(r,150));return fits()'))

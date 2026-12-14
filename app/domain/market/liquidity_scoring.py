@@ -13,10 +13,10 @@ from app.domain.market.liquidity_definitions import (
     GROUP_WEIGHTS,
     SCORED_DEFINITIONS,
     SCORED_IDS,
-    FRESHNESS_DAYS_BY_FREQUENCY,
     LiquidityIndicatorDefinition,
     PRESSURE_PERCENTILES,
 )
+from app.domain.market.liquidity_freshness import freshness_days
 
 
 class LiquidityScoreEngine:
@@ -195,7 +195,7 @@ class LiquidityScoreEngine:
         current_date = dates[end - 1]
         current_value = float(values[end - 1])
         lag = max(0, (as_of.date() - current_date.date()).days)
-        if lag > FRESHNESS_DAYS_BY_FREQUENCY[definition.frequency]:
+        if lag > freshness_days(definition, as_of):
             base.update(current_value=current_value, last_updated=current_date.isoformat(),
                         data_lag_days=lag, missing_reason="stale")
             return base

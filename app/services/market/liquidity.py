@@ -9,7 +9,7 @@ from typing import Any, Callable, Protocol
 
 from config.market_data import MarketDataConfig
 from app.infra.market_data.fred_client import FredObservationClient
-from app.infra.market_data.http import HttpPolicy, HttpTransport, HttpxJsonTransport, UrllibJsonTransport
+from app.infra.market_data.http import HttpPolicy, HttpTransport, HttpxJsonTransport
 from app.infra.persistence.market.history.snapshots import RawSnapshotStore
 from app.infra.persistence.market.history import MarketHistoryDatabase
 from app.infra.persistence.market.history.macro_repository import IndicatorRepository
@@ -29,6 +29,7 @@ from app.domain.market.liquidity_definitions import (
 )
 from app.domain.market.liquidity_scoring import LiquidityScoreEngine
 from app.domain.market.liquidity_assessment import LiquidityAssessment
+from app.domain.market.liquidity_freshness import freshness_days, release_dates
 
 
 _SYNC_LOCK = Lock()
@@ -55,11 +56,7 @@ class PublicLiquidityClient:
         self.transport = transport or HttpxJsonTransport(
             HttpPolicy(timeout_seconds=15.0, attempts=2),
         )
-        # The public CSV feed stalls on the HTTPX connection used in production.
-        # Keep the official feed and bounded reads, using its working stdlib transport.
-        self._fred = FredObservationClient(transport=transport or UrllibJsonTransport(
-            HttpPolicy(timeout_seconds=15.0, attempts=2),
-        ))
+        self._fred = FredObservationClient.public_csv(transport)
 
     def fetch_fred(self, provider_series_id: str, start: date, end: date) -> list[dict[str, Any]]:
         payload, _transport_name = self._fred.fetch_latest(provider_series_id, start, end)
@@ -272,7 +269,7 @@ class LiquidityService:
         revision = self._projection.indicator_revision(SOURCE_IDS)
         key = (
             self._database.cache_key, "liquidity-v4:" + revision, display_days, change_window_days,
-            now.isoformat() if as_of is not None else now.date().isoformat(),
+            now.isoformat() if as_of is not None else f"{now.date()}:{release_dates(now)}",
         )
         return _cached_liquidity_build(
             key,
@@ -360,13 +357,13 @@ class LiquidityService:
         history = [{"date": item["date"], "value": item["value"]} for item in rows]
         last_timestamp = rows[-1]["timestamp"] if rows else None
         data_lag_days = None if last_timestamp is None else max(0, (as_of.date() - last_timestamp.date()).days)
-        freshness_days = FRESHNESS_DAYS_BY_FREQUENCY[definition.frequency]
+        max_age = freshness_days(definition, as_of)
         source_dates = rows[-1].get("source_dates", {definition.indicator_id: history[-1]["date"]}) if rows else {}
         definitions = {item.indicator_id: item for item in (*DISPLAY_DEFINITIONS, *RAW_SOURCE_DEFINITIONS)}
-        stale = data_lag_days is not None and data_lag_days > freshness_days
+        stale = data_lag_days is not None and data_lag_days > max_age
         for key, observed in source_dates.items():
             source = definitions.get(key, definition)
-            stale = stale or (as_of.date() - date.fromisoformat(observed[:10])).days > FRESHNESS_DAYS_BY_FREQUENCY[source.frequency]
+            stale = stale or (as_of.date() - date.fromisoformat(observed[:10])).days > freshness_days(source, as_of)
         return {
             "indicator_id": definition.indicator_id,
             "name": definition.name,
@@ -380,7 +377,7 @@ class LiquidityService:
             "description": definition.description,
             "is_scored": definition.is_scored,
             "frequency": definition.frequency,
-            "freshness_days": freshness_days,
+            "freshness_days": max_age,
             "current_value": history[-1]["value"] if history else None,
             "last_updated": history[-1]["date"] if history else None,
             "data_lag_days": data_lag_days,

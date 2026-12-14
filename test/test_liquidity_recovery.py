@@ -51,7 +51,8 @@ def test_refresh_commits_available_sources_and_job_reports_partial_failures(inst
 
 def test_stale_inputs_do_not_contribute_to_current_score_but_keep_dated_history():
     now = datetime(2026, 12, 7, tzinfo=timezone.utc)
-    rows = [(now - timedelta(days=60 - i), 100.0 + i) for i in range(50)]
+    # Even the H.8 data must predate the latest published banking week.
+    rows = [(now - timedelta(days=67 - i), 100.0 + i) for i in range(50)]
     points = {item.indicator_id: rows for item in SCORED_DEFINITIONS}
     engine = LiquidityScoreEngine()
     current, history = engine.composite_snapshot_and_history(points, as_of=now, history_start=now - timedelta(days=60), change_days=30)
@@ -71,14 +72,101 @@ def test_liquidity_health_reports_stale_sources_without_generating_scores(instal
     assert health["status"] == "degraded" and "FED_BALANCE" in health["stale_sources"]
 
 
-def test_fred_public_feed_uses_working_stdlib_transport_and_keeps_injection():
+@pytest.mark.parametrize("at,dollar,bank", [
+    ("2026-12-14T21:14:59+00:00", "2026-12-04", "2026-12-02"),
+    ("2026-12-14T21:15:00+00:00", "2026-12-11", "2026-12-02"),
+    ("2026-12-18T21:15:00+00:00", "2026-12-11", "2026-12-09"),
+    ("2026-09-07T21:15:00+00:00", "2026-08-28", "2026-08-26"),  # Labor Day
+    ("2026-09-08T20:15:00+00:00", "2026-09-04", "2026-08-26"),
+    ("2026-12-24T21:15:00+00:00", "2026-12-18", "2026-12-16"),  # Friday holiday
+    ("2026-12-28T21:15:00+00:00", "2026-12-24", "2026-12-16"),
+])
+def test_observation_cutoffs_follow_new_york_release_times(at, dollar, bank):
+    from app.domain.market.liquidity_freshness import release_dates
+
+    assert [d.isoformat() for d in release_dates(datetime.fromisoformat(at))] == [dollar, bank]
+
+
+def test_latest_release_and_missed_release_agree_across_health_detail_and_score(
+    installed_database_runtime, tmp_path, monkeypatch,
+):
+    from app.services.market.history import liquidity_view
+    from app.services.market.liquidity import LiquidityService, liquidity_definitions
+
+    now = datetime(2026, 12, 14, 14, 0, tzinfo=timezone.utc)
+    database = MarketHistoryDatabase(tmp_path, engine=installed_database_runtime.engine)
+    repo = IndicatorRepository(database)
+    repo.upsert_indicator_series(liquidity_definitions())
+    bank = ("CASACBW027SBOG", "TLAACBW027SBOG")
+    for key, lag in (("DXY", 10), (bank[0], 12), (bank[1], 12), ("DFII10", 5)):
+        repo.upsert_indicator_observations(key, [
+            {"observation_date": now.date() - timedelta(days=lag + offset), "value": 100.0 - offset}
+            for offset in (14, 7, 0)
+        ], source="fixture", retrieved_at=now, snapshot_hash="fixture-" + key)
+    view = LiquidityView(MarketDataConfig.from_settings(settings), tmp_path, database)
+    service = LiquidityService(database)
+    for instant, missed in [(now, set()), (now.replace(hour=22), {"DXY"}),
+                            (now.replace(day=18, hour=22), {"DXY", *bank})]:
+        class Clock:
+            @staticmethod
+            def now(tz):
+                return instant.astimezone(tz)
+        monkeypatch.setattr(liquidity_view, "datetime", Clock)
+        stale = set(view.health()["stale_sources"])
+        assert stale & {"DXY", *bank} == missed
+        assert "DFII10" in stale
+        overview = service.build(as_of=instant)
+        for key, source in (("DXY", "DXY"), ("BANK_CASH_BUFFER", bank[0])):
+            detail = service.indicator_history(key, as_of=instant)
+            assert detail["is_stale"] == (source in missed)
+            assert detail["last_updated"][:10] == ("2026-12-04" if key == "DXY" else "2026-12-02")
+            score = next(c for c in overview["components"] if c["indicator_id"] == key)
+            assert score["missing_reason"] == ("stale" if source in missed else None)
+
+
+def test_fred_public_feed_uses_working_stdlib_transport_and_keeps_injection(monkeypatch):
+    from app.infra.market_data import fred_client
     from app.services.market.liquidity import PublicLiquidityClient
     from app.infra.market_data.http import UrllibJsonTransport
 
+    monkeypatch.setattr(fred_client.shutil, "which", lambda name: None)
     assert type(PublicLiquidityClient()._fred.transport) is UrllibJsonTransport
     transport = object()
     client = PublicLiquidityClient(transport)
     assert client.transport is client._fred.transport is transport
+
+
+def test_fred_csv_curl_discards_failed_download_and_bounds_stream(monkeypatch):
+    from io import BytesIO
+    from unittest.mock import MagicMock
+    from app.infra.market_data import fred_client
+    from app.infra.structured_data import StructuredDataError
+    from app.services.market.liquidity import PublicLiquidityClient
+
+    command = MagicMock()
+    process = command.return_value.__enter__.return_value
+    monkeypatch.setattr(fred_client.subprocess, "Popen", command)
+    monkeypatch.setattr(fred_client.sys, "platform", "linux")
+    monkeypatch.setattr(fred_client.shutil, "which", lambda name: "/usr/bin/curl")
+    fallback = MagicMock(return_value=b"observation_date,DFII10\n2026-12-10,3.5\n")
+    monkeypatch.setattr(fred_client.UrllibJsonTransport, "get_bytes", fallback)
+    client = PublicLiquidityClient()
+    end = datetime(2026, 12, 14).date()
+    process.stdout = BytesIO(b"observation_date,DFII10\n2026-12-10,2.5\n")
+    process.wait.return_value = 0
+    assert client.fetch_fred("DFII10", end - timedelta(days=7), end)[0]["value"] == 2.5
+    args = command.call_args.args[0]
+    assert args[:2] == ["/usr/bin/curl", "-q"] and "--max-time" in args
+    assert args[-1] == "https://fred.stlouisfed.org/graph/fredgraph.csv?id=DFII10&cosd=2026-12-07&coed=2026-12-14"
+    fallback.assert_not_called()
+    process.wait.return_value = 28
+    process.stdout = BytesIO(b"observation_date,DFII10\n2026-12-10,1")
+    assert client.fetch_fred("DFII10", end - timedelta(days=7), end)[0]["value"] == 3.5
+    fallback.assert_called_once()
+    process.stdout = BytesIO(b"too long")
+    with pytest.raises(StructuredDataError):
+        client._fred.transport.get_bytes(client._fred.csv_url, max_response_bytes=3)
+    fallback.assert_called_once()
 
 
 def _liquidity_points(*, reserve_slope=1000.0, fed_slope=2000.0, onrrp=300.0, spread=-5.0):

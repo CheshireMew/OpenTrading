@@ -76,7 +76,7 @@ class MarketScreenerService:
         )
         required = {"spot_ticker", "usdm_ticker"} if filters.get("market", "all") == "all" else {filters["market"] + "_ticker"}
         snapshot = await self._binance.snapshot_service.get_ready_snapshot(required)
-        exchange_items = self._filter(snapshot, page, {**filters, "limit": 500})
+        exchange_items = self._filter(snapshot, page, filters, apply_limit=False)
         exchange_items = await self._apply_rsi_filters(exchange_items, filters)
         web3_items = await self._load_web3_items(filters)
         items = sorted(
@@ -136,7 +136,24 @@ class MarketScreenerService:
                     return None
                 return {**item, "rsi": rsi}
 
-        return [row for row in await asyncio.gather(*(enrich(item) for item in items)) if row is not None]
+        # The result limit applies after every eligibility condition. Keep work
+        # bounded without making lower-ranked candidates unreachable.
+        results = [None] * len(items)
+        pending = iter(enumerate(items))
+
+        async def worker():
+            for index, item in pending:
+                results[index] = await enrich(item)
+
+        tasks = [asyncio.create_task(worker()) for _ in range(min(8, len(items)))]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        return [row for row in results if row is not None]
 
     async def _load_web3_items(self, filters: dict[str, Any]) -> list[dict[str, Any]]:
         if not filters.get("includeWeb3") or self._web3_heat_ranks is None:
@@ -209,7 +226,7 @@ class MarketScreenerService:
         }
 
     @classmethod
-    def _filter(cls, snapshot: dict[str, Any], page, filters: dict[str, Any]) -> list[dict[str, Any]]:
+    def _filter(cls, snapshot: dict[str, Any], page, filters: dict[str, Any], *, apply_limit=True) -> list[dict[str, Any]]:
         market = filters.get("market", "all")
         observations = BinanceMarketObservations(snapshot, page)
         quote = str(filters.get("quoteAsset") or "USDT").upper()
@@ -259,13 +276,13 @@ class MarketScreenerService:
             )
         result.sort(
             key=lambda item: (
-                item.get("breakoutScore") or -1,
-                item.get("priceChangePct") or -999,
+                item.get("breakoutScore") if item.get("breakoutScore") is not None else -1,
+                item.get("priceChangePct") if item.get("priceChangePct") is not None else -999,
                 item.get("quoteVolume") or 0,
             ),
             reverse=True,
         )
-        return result[: int(filters.get("limit") or 100)]
+        return result[: int(filters.get("limit") or 100)] if apply_limit else result
 
     @staticmethod
     def _number(value: Any) -> float | None:

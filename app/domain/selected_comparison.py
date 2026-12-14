@@ -1,4 +1,4 @@
-"""The five user-confirmed BTC four-hour recipes (2026-12-09).
+"""BTC four-hour recipes for frozen history and versioned paper tracking.
 
 All mutable decision state lives in the checkpoint. Execution deliberately uses
 the existing broker: close decisions fill next open; old stops precede signals.
@@ -19,19 +19,32 @@ from app.domain.strategy_comparison import (
 
 FIVE_VERSION = "btc-4h-confirmed-five-20261209"
 RECIPE_VERSION = "btc-confirmed-six-20261209"
+TRACKING_VERSION = "btc-confirmed-six-20261214"
 TRACKED_SLEEVES = (*SLEEVES[:-1], "ema20_5m", "buy_hold")
+LEGACY_AROON_PROFILE = "aroon_defensive_profitable_retry05_r1_ema20_4h"
+AROON_THRESHOLD = 82
 PROFILE_IDS = dict(
     donchian="donchian_structure24_blend_4h",
     momentum="momentum_median10_step05_4h",
     neutral="neutral_defensive_4h",
-    aroon_v2="aroon_defensive_profitable_retry05_r1_ema20_4h",
+    aroon_v2="aroon82_full_equity_defensive_profitable_retry05_r1_ema20_4h",
     supertrend="supertrend_profitable_retry_4h",
+)
+NO_TRAIL = frozenset(("donchian", "momentum", "neutral"))
+TRACKING_PROFILES = dict(
+    PROFILE_IDS,
+    donchian="donchian_no_trail_4h",
+    momentum="momentum_no_trail_4h",
+    neutral="neutral_no_trail_4h",
+    aroon_v2="aroon82_full_equity_atr_only_retry05_r1_ema20_4h",
 )
 _WEIGHTS = np.exp(np.log(.5) * np.arange(179, -1, -1) / 60)
 _WEIGHT_SUM = sum(_WEIGHTS)
 
 
 class _Leg(ForwardComparison):
+    tracking_exits = False
+
     @property
     def key(self):
         return self.state["selected_key"]
@@ -171,7 +184,7 @@ class _Leg(ForwardComparison):
             step = .5 if key == "momentum" else 1 if key in ("aroon_v2", "supertrend") else None
             allowed = step is None or a["trail_anchor"] is None or side * (a["extreme"] - a["trail_anchor"]) > step * atr
             eligible = gain >= activation * a["initial_distance"] if activation else True
-            if eligible and allowed:
+            if eligible and allowed and not (self.tracking_exits and key in NO_TRAIL):
                 multiple = 4 if key in ("momentum", "neutral") else 3
                 vol = atr
                 if key == "momentum":
@@ -182,7 +195,7 @@ class _Leg(ForwardComparison):
                     er = abs(cs[-1] - cs[-21]) / path if path else 0
                     multiple = 4 if er >= .35 else 3
                     vol = .5 * (a["entry_atr"] + atr)
-                structure = 24 if key == "donchian" else 6 if key == "aroon_v2" else 0
+                structure = 24 if key == "donchian" else 6 if key == "aroon_v2" and not self.tracking_exits else 0
                 if structure and gain >= 2 * a["initial_distance"] and a["held_bars"] >= structure:
                     candidate = (min(x[2] for x in hist[-structure:]) if side > 0 else max(x[1] for x in hist[-structure:])) - side * .5 * atr
                 else:
@@ -262,10 +275,16 @@ class _Leg(ForwardComparison):
 
 class SelectedComparison(ForwardComparison):
     def __init__(self, state):
-        if state["recipe_version"] not in (FIVE_VERSION, RECIPE_VERSION) or state.get("profiles") != PROFILE_IDS:
+        version = state["recipe_version"]
+        tracking = version == TRACKING_VERSION
+        if version not in (FIVE_VERSION, RECIPE_VERSION, TRACKING_VERSION) or state.get("profiles") != (
+            TRACKING_PROFILES if tracking else PROFILE_IDS
+        ):
             raise ValueError("跟踪中的已确认策略版本不一致")
         self.state, self.fills = deepcopy(state), []
         self.legs = {name: _Leg(s) for name, s in self.state["legs"].items()}
+        for leg in self.legs.values():
+            leg.tracking_exits = tracking
         self._sync()
 
     @property
@@ -298,14 +317,15 @@ class SelectedComparison(ForwardComparison):
             a['max_drawdown_pct'] = max(a['max_drawdown_pct'],(1-value/a['peak'])*100)
 
     @classmethod
-    def create(cls, *, started_at, price, warmup, initial=INITIAL, sleeves=SLEEVES):
+    def create(cls, *, started_at, price, warmup, initial=INITIAL, sleeves=SLEEVES, tracking=False):
         if tuple(sleeves) != SLEEVES:
             raise ValueError("已确认版本必须同时运行五个策略和买入持有基准")
         base = ForwardComparison.create(started_at=started_at, price=price, warmup=[], initial=initial, sleeves=("buy_hold",))
         s = base.state
-        s.update(recipe_version=RECIPE_VERSION, profiles=deepcopy(PROFILE_IDS), legs={}, neutral_curve_version=1)
+        s.update(recipe_version=TRACKING_VERSION if tracking else RECIPE_VERSION,
+                 profiles=deepcopy(TRACKING_PROFILES if tracking else PROFILE_IDS), legs={}, neutral_curve_version=1)
         for key in STRATEGIES:
-            for threshold in ((70, 80, 90) if key == "aroon_v2" else (None,)):
+            for threshold in ((AROON_THRESHOLD,) if key == "aroon_v2" else (None,)):
                 name = key + ("_" + str(threshold) if threshold else "")
                 s["legs"][name] = _Leg.begin(key, threshold, started_at, price, warmup).state
         e = cls(s)
@@ -341,7 +361,7 @@ class SelectedComparison(ForwardComparison):
             leg.fills.clear()
         for _, _, name, original in sorted(pending):
             key = original["sleeve"]
-            weight = 1 / 3 if key == "aroon_v2" else 1
+            weight = 1 / sum(leg.key == key for leg in self.legs.values())
             f = dict(original)
             for field in ("quantity", "fee", "realized_pnl"):
                 if f[field] is not None:
@@ -385,4 +405,40 @@ class SelectedComparison(ForwardComparison):
 
 
 def restore_comparison(state):
-    return SelectedComparison(state) if state["recipe_version"] in (FIVE_VERSION, RECIPE_VERSION) else ForwardComparison(state)
+    return SelectedComparison(state) if state["recipe_version"] in (FIVE_VERSION, RECIPE_VERSION, TRACKING_VERSION) else ForwardComparison(state)
+
+
+def prepare_unused_aroon82(state, warmup):
+    """Change only an untouched Aroon account;seed indicators,never replay trades."""
+    if state.get('profiles') == PROFILE_IDS:
+        return SelectedComparison(state)
+    legacy = dict(PROFILE_IDS, aroon_v2=LEGACY_AROON_PROFILE)
+    if state.get('profiles') != legacy:
+        raise ValueError('旧Aroon配置与预期不一致，不能直接切换')
+    initial = state['initial']
+    account = state['accounts']['aroon_v2']
+    untouched = account['quantity'] == 0 and account['closed_trades'] == 0 and account['fees'] == 0 and account['realized_pnl'] == 0 and account.get('pending') is None and math.isclose(account['cash'], initial, abs_tol=1e-8)
+    old_legs = [value for value in state['legs'].values() if value['selected_key'] == 'aroon_v2']
+    if not untouched or len(old_legs) != 3 or any(value['accounts']['aroon_v2']['quantity'] or value['accounts']['aroon_v2']['fees'] or value['accounts']['aroon_v2']['closed_trades'] or value['accounts']['aroon_v2'].get('pending') for value in old_legs):
+        raise ValueError('Aroon已有成交、持仓或挂单，不能直接切换')
+    cutoff = state['through'] + STEP
+    seed = sorted((b for b in warmup if b['closed'] and b['closeTime'] <= cutoff), key=lambda b: b['time'])
+    if len(seed) < 78 or seed[-1]['time'] != state['through']:
+        raise ValueError('Aroon指标准备行情未追上当前已收盘时刻')
+    leg = _Leg.begin('aroon_v2', AROON_THRESHOLD, cutoff, state['price'], seed)
+    leg.state['started_at'] = state['started_at']
+    leg.state['current_open'] = state['current_open']
+    leg.state['observed_at'] = state['observed_at']
+    leg.state['price'] = state['price']
+    leg.state['initial'] = initial
+    leg.state['accounts']['aroon_v2'] = empty_account(initial)
+    result = deepcopy(state)
+    result['profiles'] = deepcopy(PROFILE_IDS)
+    result['legs'] = {name: value for name, value in result['legs'].items() if value['selected_key'] != 'aroon_v2'}
+    result['legs']['aroon_v2_82'] = leg.state
+    result['aroon82_activated_at'] = state['observed_at']
+    replacement = SelectedComparison(result)
+    assert replacement.state['started_at'] == state['started_at']
+    assert replacement.state['next_fill'] == state['next_fill']
+    assert all(replacement.state['accounts'][key] == value for key, value in state['accounts'].items() if key != 'aroon_v2')
+    return replacement

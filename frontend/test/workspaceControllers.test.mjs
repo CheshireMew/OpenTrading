@@ -523,6 +523,28 @@ function layouts(api, snapshot = () => ({ state: { layout: '1' } })) {
   const controller = createWorkspaceLayouts({ snapshot, apply: value => applied.push(value), requestName: async () => 'copy', onError: error => { throw error } })
   return { controller, applied, drafts }
 }
+test('dragging coalesces layout snapshots and save or disposal captures the final position immediately',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  let left=0,reads=0
+  const saved=[]
+  const {controller,drafts}=layouts({save:async(_kind,id,body)=>{
+    saved.push(body.data.left);return {id,version:saved.length+1,data:body.data}
+  }},()=>{reads++;return {left}})
+  await controller.initialize([{id:'default',version:1,data:{left:0}}])
+  reads=0
+  for(let i=1;i<=120;i++){left=i;controller.viewportDirty();t.mock.timers.tick(8)}
+  assert.equal(reads,0)
+  t.mock.timers.tick(160)
+  assert.equal(reads,1)
+  assert.equal(drafts.at(-1).value.data.left,120)
+  left=121;controller.viewportDirty();await controller.saveNow()
+  assert.deepEqual(saved,[121])
+  left=122;controller.viewportDirty();controller.dispose()
+  assert.equal(drafts.at(-1).value.data.left,122)
+  await tick()
+  assert.deepEqual(saved,[121,122])
+})
+
 test('layout save acknowledges only its captured snapshot while retaining edits made in flight', async () => {
   const pending = deferred()
   let value = 0, calls = 0

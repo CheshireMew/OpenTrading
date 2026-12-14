@@ -96,7 +96,7 @@
     "annualized": "Annualized return",
     "endingPosition": "Ending position",
     "historicalTrades": "Recent backtest executions",
-    "rulesAroon": "Aroon ensemble:77-bar lookback;split initial capital equally across thresholds70/80/90,each with2-bar confirmation and volume at least1.2times its20-bar average. Components compound independently;one entry per continuous regime. Initial stop:min(1.75ATR14,6%of signal close);3ATR trailing;exit at zero cross.No holding-time limit.",
+    "rulesAroon": "Aroon:77-bar lookback;oscillator above82 for long or below-82 for short,confirmed for2bars;volume at least1.2times its20-bar average. Each entry uses100%of account equity,compounded. Initial stop:1.75ATR14,capped at6%of signal price;trailing starts at1R,ordinary zero-cross exits requireEMA20confirmation. Retain one profitable-protection re-entry per signal episode after0.5ATR advancement.",
     "rulesSupertrend": "Supertrend: ATR(9) bands at 2.5 times ATR and one confirmed bar. One entry per signal regime; exit before reversing. Initial stop: 2 ATR(14), capped at 6% of the signal close. The trend band and 3 ATR trail tighten protection. No 26-bar timeout.",
     "historyMethod": "Equity is calculated at each strategy’s candle closes and plotted on common timestamps. EMA20 retains the original study’s terminal close; the other five strategies retain marked open positions. Accounts compound independently and include fees on both sides. This history has already been used for research.",
     "periods": {

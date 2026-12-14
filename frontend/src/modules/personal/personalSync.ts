@@ -4,7 +4,7 @@ import {ApiRequestError} from '@/api/request'
 import {cw} from '@/modules/chartWorkspace/locale'
 import type {PersonalSyncState,PersonalSyncBlob,PersonalSyncLimits} from '@/modules/chartWorkspace/generatedContracts'
 import {idbValue,personalTransaction} from './browserDatabase'
-import {SYNC_CONFIG_KEY,SYNC_BASE_PREFIX,readSyncConfiguration,captureSyncData,applySyncData,
+import {SYNC_CONFIG_KEY,SYNC_BASE_PREFIX,readSyncConfiguration,captureSyncData,applySyncData,acknowledgeUnchanged,
   syncForkKey,forkSyncValue,validateSyncData,type PersonalSyncConfiguration} from './personalSyncData'
 import {createSyncConnection,parseSyncConnection,syncConnectionCode,syncKeys,openSyncManifest,sealSyncManifest,
   packSyncObject,unpackSyncObject,syncValueHash,canonicalSyncValue,type SyncManifest} from './personalSyncCrypto'
@@ -104,11 +104,17 @@ async function synchronize(signal:AbortSignal){
   if(navigator.onLine===false)throw Error('syncOffline')
   const keys=await syncKeys(configuration),headers={Authorization:'Bearer '+keys.authorization}
   const options={headers,signal},vault=path(configuration.vault)
-  const limits=await request<PersonalSyncLimits>('/sync/limits',{signal})
+  let limits:PersonalSyncLimits|undefined
   const packedCache=new Map<string,CachedSyncObject>()
   for(let attempt=0;attempt<3;attempt++){
     await flushOpenEditors()
     const state=await request<PersonalSyncState>(vault,options),remote=await openSyncManifest(keys,state.manifest)
+    if(await acknowledgeUnchanged(configuration,state.revision)){
+      await refreshPersonalSyncStatus()
+      personalSyncError.value=''
+      return
+    }
+    limits??=await request<PersonalSyncLimits>('/sync/limits',{signal})
     const captured=await captureSyncData()
     const base=await personalTransaction(['metadata'],'readonly',tx=>idbValue<SyncHashes|undefined>(tx.objectStore('metadata').get(SYNC_BASE_PREFIX+configuration.vault)))??{}
     const localHashes={...captured.hashes}
@@ -123,11 +129,12 @@ async function synchronize(signal:AbortSignal){
       const original=choice.original??key
       let value=choice.source==='local'||captured.hashes[original]===choice.hash?captured.objects[original]:
         await unpackSyncObject(keys,original,remote.objects[original]!,read)
-      value=JSON.parse(JSON.stringify(value))
+      const remap=key.startsWith('doc/layouts/')&&plan.conflicts.length>0
+      if(choice.original||remap)value=JSON.parse(JSON.stringify(value))
       if(choice.original)value=forkSyncValue(original,key,value,name=>cw('syncConflictCopy',{name}))
-      if(key.startsWith('doc/layouts/'))remapLayout(value,choice.source==='local'?'local':'remote',plan.conflicts,plan.choices)
+      if(remap)remapLayout(value,choice.source==='local'?'local':'remote',plan.conflicts,plan.choices)
       validateSyncData(key,value);values[key]=value
-      const hash=await syncValueHash(value),existing=remote.objects[key]
+      const hash=choice.original||remap?await syncValueHash(value):choice.hash,existing=remote.objects[key]
       if(existing?.hash===hash){manifest.objects[key]=existing;continue}
       const cacheKey=key+'/'+hash
       let packed=packedCache.get(cacheKey)

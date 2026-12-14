@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from config import settings
+from app.infra.async_cleanup import AsyncCleanup
 
 if TYPE_CHECKING:
     from app.services.market_data_runtime import MarketDataRuntime
@@ -143,6 +144,7 @@ class AppRuntimeServices:
     indicators: IndicatorRuntimeServices
     api: ApiRuntimeServices | None = None
     background: BackgroundRuntimeServices | None = None
+    _cleanup: AsyncCleanup | None = field(default=None, init=False, repr=False)
 
     def require_api(self) -> ApiRuntimeServices:
         if self.api is None:
@@ -188,37 +190,45 @@ class AppRuntimeServices:
                 await self.api.trade_signal_evaluations.start()
 
     async def shutdown(self) -> None:
-        close_actions = []
+        if self._cleanup is None:
+            self._cleanup = AsyncCleanup(self._shutdown_actions(), finalizers=self._shutdown_finalizers())
+        await self._cleanup.close()
+
+    def _shutdown_actions(self):
         if self.api is not None:
             if self.api.strategy_comparison is not None:
-                await self.api.strategy_comparison.shutdown()
+                yield "comparison", self.api.strategy_comparison.shutdown
             if self.api.research_alerts is not None:
-                await self.api.research_alerts.shutdown()
+                yield "research-alerts", self.api.research_alerts.shutdown
             if self.api.chart_workspace is not None:
-                await self.api.chart_workspace.close()
-                self.api.chart_workspace = None
-            close_actions.append(self.api.market.binance_intel.shutdown())
+                async def close_workspace():
+                    await self.api.chart_workspace.close()
+                    self.api.chart_workspace = None
+                yield "workspace", close_workspace
+            yield "binance-intel", self.api.market.binance_intel.shutdown
             if self.api.market.equity_catalog is not None:
-                close_actions.append(self.api.market.equity_catalog.aclose())
+                yield "equity-catalog", self.api.market.equity_catalog.aclose
             if self.api.trade_signal_evaluations is not None:
-                close_actions.append(self.api.trade_signal_evaluations.shutdown())
+                yield "signal-evaluations", self.api.trade_signal_evaluations.shutdown
             if self.api.system.llm_clients is not None:
-                close_actions.append(self.api.system.llm_clients.aclose())
+                yield "llm-clients", self.api.system.llm_clients.aclose
             clients = {
                 self.api.market.web3_ranks.client,
                 self.api.market.web3_tokens.web3_client,
                 self.api.market.web3_tokens.kline_client,
             }
-            close_actions.extend(client.aclose() for client in clients)
-        if close_actions:
-            await asyncio.gather(*close_actions, return_exceptions=True)
+            for index, client in enumerate(clients):
+                yield f"web3-client-{index}", client.aclose
 
+    def _shutdown_finalizers(self):
+        # A retrying owner can use an executor/database again. Finalizers must
+        # drain those shared resources after every attempt, including retries.
         from app.infra.executor import shutdown_blocking_executors
 
-        await asyncio.to_thread(shutdown_blocking_executors)
+        yield "blocking-executors", lambda: asyncio.to_thread(shutdown_blocking_executors)
         if self.api is not None and (close := getattr(self.api.market.data, "close", None)) is not None:
-            close()
-        self.infra.database_runtime.dispose()
+            yield "market-data", close
+        yield "database", self.infra.database_runtime.dispose
 
     def dispose(self) -> None:
         from app.infra.executor import shutdown_blocking_executors

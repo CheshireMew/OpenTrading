@@ -46,6 +46,36 @@ class StrategyComparisonRepository:
         with self.database.session_scope() as session:
             return self._run(session.get(StrategyComparisonRun, RUN_ID))
 
+    def install_unused_aroon82(self, expected_version, replacement):
+        """Atomic checkpoint-only switch;never add past fills or rewrite points."""
+        from app.domain.selected_comparison import PROFILE_IDS, LEGACY_AROON_PROFILE
+
+        if replacement.fills or replacement.state.get('profiles') != PROFILE_IDS:
+            raise ValueError('Aroon82切换不能带入补算成交或其他配置')
+        with self.database.session_scope() as session:
+            row = session.scalar(select(StrategyComparisonRun).where(StrategyComparisonRun.id == RUN_ID).with_for_update())
+            if row is None or row.version != expected_version or row.status != 'running':
+                raise ComparisonConflict('跟踪状态已更新，请重新读取')
+            previous = row.state
+            if previous.get('profiles', {}).get('aroon_v2') != LEGACY_AROON_PROFILE:
+                raise ComparisonConflict('Aroon当前配置不符合直接切换条件')
+            used = session.scalar(select(StrategyComparisonFill.sequence).where(StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve == 'aroon_v2').limit(1))
+            if used is not None:
+                raise ComparisonConflict('Aroon自跟踪起点已有成交，不能直接切换')
+            state = replacement.state
+            allowed = {'profiles', 'legs', 'accounts', 'aroon82_activated_at'}
+            if {k: v for k, v in previous.items() if k not in allowed} != {k: v for k, v in state.items() if k not in allowed}:
+                raise ValueError('Aroon切换修改了公共跟踪状态')
+            if any(state['accounts'][key] != value for key, value in previous['accounts'].items() if key != 'aroon_v2'):
+                raise ValueError('Aroon切换修改了其他策略账户')
+            if {k: v for k, v in previous['legs'].items() if v['selected_key'] != 'aroon_v2'} != {k: v for k, v in state['legs'].items() if v['selected_key'] != 'aroon_v2'}:
+                raise ValueError('Aroon切换修改了其他策略指标状态')
+            row.state = deepcopy(state)
+            row.version += 1
+            session.flush()
+            comparison_curve.maintain(session, RUN_ID, row.version)
+            return self._run(row)
+
     def create(self, engine: ForwardComparison):
         s = engine.state
         try:
@@ -188,7 +218,7 @@ class StrategyComparisonRepository:
                 .values(last_error=message[:1000])
             )
 
-    def commit_ema(self, expected_version, engine, *, cash, quantity, since, peak, drawdown, replace=False):
+    def commit_ema(self, expected_version, engine, *, cash, quantity, since, peak, drawdown, replace=False, until=None):
         """Join the independent 5m clock to the original recorded minute quotes."""
         key = "ema20_5m"
         state = engine.state
@@ -218,15 +248,22 @@ class StrategyComparisonRepository:
                         StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve == key
                     )
                 )
-            self._samples(session, engine, [self.sample(engine)])
+                # A recipe replay can span several restartable pages. Old
+                # recipe values must not survive beyond the replay checkpoint.
+                session.execute(update(StrategyComparisonPoint).where(
+                    StrategyComparisonPoint.run_id == RUN_ID).values(ema20_5m=None))
+            self._samples(session, engine, [self.sample(engine)] if until is None else [])
             session.flush()
             benchmark = state["accounts"]["buy_hold"]
             a = state["accounts"][key]
             dd = drawdown
             cursor = 0
+            statement = select(StrategyComparisonPoint)
+            statement = statement.where(StrategyComparisonPoint.run_id == RUN_ID, StrategyComparisonPoint.time >= since)
+            if until is not None:
+                statement = statement.where(StrategyComparisonPoint.time <= until)
             rows = session.scalars(
-                select(StrategyComparisonPoint)
-                .where(StrategyComparisonPoint.run_id == RUN_ID, StrategyComparisonPoint.time >= since)
+                statement
                 .order_by(StrategyComparisonPoint.time, StrategyComparisonPoint.bucket)
             )
             for point in rows:
@@ -245,6 +282,15 @@ class StrategyComparisonRepository:
                 point.ema20_5m = value
                 peak = max(peak, value)
                 dd = max(dd, (1 - value / peak) * 100)
+            # A page may finish between recorded quotes. Reconcile its trailing
+            # real fills without valuing them against a future quote.
+            if until is not None:
+                while cursor < len(events) and events[cursor]['time'] <= until:
+                    f = events[cursor]
+                    delta = f['quantity'] * (1 if f['side'] == 'buy' else -1)
+                    cash -= delta * f['price'] + f['fee']
+                    quantity += delta
+                    cursor += 1
             if (
                 cursor != len(events)
                 or not math.isclose(cash, a["cash"], rel_tol=1e-11, abs_tol=1e-6)
@@ -263,10 +309,10 @@ class StrategyComparisonRepository:
         Existing benchmark executions and minute observations remain untouched.
         A stale writer or a missing quote rolls back every replacement together.
         """
-        from app.domain.selected_comparison import RECIPE_VERSION
+        from app.domain.selected_comparison import RECIPE_VERSION, TRACKING_VERSION
 
         state = replay.state
-        if state["recipe_version"] != RECIPE_VERSION or any(
+        if state["recipe_version"] not in (RECIPE_VERSION, TRACKING_VERSION) or any(
             state[field] != old.state[field] for field in ("started_at", "observed_at")
         ):
             raise ValueError("新策略重放尚未追上原跟踪观察时刻")

@@ -1,4 +1,5 @@
 import type { ScriptingEngine, PreparedScript, ExecutionRequest, ExecutionHandlers, ExecutionSession } from '@luxalgo/vela/plugin'
+import { toRaw } from 'vue'
 import PineWorker from './pine.worker?worker'
 import { checkPine, pineError, PINE_ENGINE_VERSION } from './pineCompatibility.mjs'
 import {chartApi,type ChartSymbol,type ChartBar} from './api'
@@ -12,6 +13,7 @@ import {chartSeriesBars,chartSeriesForStyle} from './chartSeriesContext.mjs'
 import {backendTimeframe,isTickTimeframe,periodDuration} from './intervals.mjs'
 import {loadPineTickBars,type PineTickRange} from './tickData.mjs'
 import {sharedMarketStream} from './marketStream'
+import {PineBarSender,PinePlotTransfer} from './pineTransfer'
 
 type Prepared = PreparedScript & { token:{source:string;instanceId:string;libraries:PineLibrarySources} }
 type SourceBar=ExecutionRequest['bars'][number]&{closeTime?:number;closed?:boolean}
@@ -29,6 +31,8 @@ export function readPineMetadata(source:string,libraries:PineLibrarySources={}):
 }
 class WorkerSession {
   worker=new PineWorker()
+  private barSender=new PineBarSender()
+  private plots=new PinePlotTransfer()
   stopped=false
   readonly abort=new AbortController()
   private timer:ReturnType<typeof setTimeout>|undefined
@@ -39,7 +43,7 @@ class WorkerSession {
   private fetching=0
   private sources=new Map<string,()=>void>()
   private liveBars=new Map<string,Map<number,{bar:SourceBar;at:number}>>()
-  onSource?:(update?:{time:number;closeTime?:number;closed?:boolean;changed:boolean})=>void
+  onSource?:(update?:{key:string;time:number;closeTime?:number;closed?:boolean;changed:boolean})=>void
   followSource(symbol:string,timeframe:string){
     const key=JSON.stringify([symbol,timeframe])
     if(this.sources.has(key))return
@@ -49,10 +53,11 @@ class WorkerSession {
         let rows=this.liveBars.get(key)
         if(!rows){rows=new Map();this.liveBars.set(key,rows)}
         const previous=rows.get(bar.time)?.bar
-        const changed=!previous||['open','high','low','close','volume','closed','closeTime'].some(field=>previous[field as keyof SourceBar]!==bar[field as keyof SourceBar])
+        const changed=!previous||Object.keys(previous).length!==Object.keys(bar).length||
+          (Object.keys(bar) as (keyof SourceBar)[]).some(field=>!Object.is(previous[field],bar[field]))
         rows.set(bar.time,{bar:{...bar},at:Date.now()})
         while(rows.size>256)rows.delete(rows.keys().next().value!)
-        this.onSource?.({time:bar.time,closeTime:bar.closeTime,closed:bar.closed,changed})
+        this.onSource?.({key,time:bar.time,closeTime:bar.closeTime,closed:bar.closed,changed})
       },status(){},reset:()=>{this.liveBars.delete(key);this.onSource?.()},
     }))
   }
@@ -83,7 +88,7 @@ class WorkerSession {
   request?:ExecutionRequest
   constructor(){this.worker.onerror=e=>this.fail(new Error(e.message));this.worker.onmessage=async({data})=>{
     if(this.stopped)return
-    if(data.type==='model'){this.done();this.handlers?.onModel(data.model)}
+    if(data.type==='model'){this.done();this.handlers?.onModel(this.plots.unpack(data.model,data.prefixes))}
     else if(data.type==='error')this.fail(pineError(data))
     else if(data.type==='warning'){
       if(/not (implemented|supported)|unsupported/i.test(data.warning.message))this.fail(new Error(cw('unsupportedFunction',{detail:data.warning.message})))
@@ -98,7 +103,12 @@ class WorkerSession {
     else if(data.type==='context'){this.contexts.get(data.id)?.(data.value);this.contexts.delete(data.id)}
     else if(data.type==='fetch'){
       this.fetching++;this.done()
-      try{if(!this.request?.fetchSeries)throw new Error(cw('noMultiframe'));const [symbol,timeframe,range]=data.args;const bars=await this.request.fetchSeries(symbol,timeframe,range);this.post({type:'fetchResult',id:data.id,bars})}
+      try{
+        if(!this.request?.fetchSeries)throw new Error(cw('noMultiframe'))
+        const [symbol,timeframe,range]=data.args
+        const bars=await this.request.fetchSeries(symbol,timeframe,range)
+        if(!this.stopped)this.post({type:'fetchResult',id:data.id,...this.barSender.pack(bars)})
+      }
       catch(e){const error=e as {message?:string;status?:number;invalidSymbol?:boolean};this.post({type:'fetchResult',id:data.id,error:error.message??String(e),status:error.status,invalidSymbol:error.invalidSymbol})}
       finally{this.fetching--;this.arm()}
     }
@@ -129,20 +139,37 @@ export class OpenTradingPineEngine implements ScriptingEngine {
   readonly language='pine'
   readonly capabilities={streaming:true,visibleRange:true,inputs:true,props:true}
   private sessions=new Set<WorkerSession>()
+  // Vela passes the same token from prepare to the first execute. Each
+  // subsequent execution (or a restored token) needs its own clean runtime.
+  private preparedWorkers=new Map<Prepared['token'],{worker:WorkerSession;script:PreparedScript;expiry:ReturnType<typeof setTimeout>}>()
   async prepare(source:string,instanceId:string):Promise<PreparedScript>{
     const known=rememberedPineLibraries(instanceId,source)
-    const libraries=known??capturePineLibraries(source,pineLibraryCatalog(await chartApi.documents('scripts')))
+    const libraries=known??(/\bimport\b/.test(source)
+      ?capturePineLibraries(source,pineLibraryCatalog(await chartApi.documents('scripts'))):{})
     checkPine(source,libraries);rememberPineLibraries(instanceId,source,libraries)
     const worker=new WorkerSession();this.sessions.add(worker)
-    try{const prepared=await worker.prepare(source,instanceId,libraries);return {...prepared,reactsToViewport:true,token:{source,instanceId,libraries}}}
-    finally{worker.stop();this.sessions.delete(worker)}
+    try{
+      const script=await worker.prepare(source,instanceId,libraries)
+      const token={source,instanceId,libraries}
+      // A discarded edit or an initially hidden indicator may never execute.
+      const expiry=setTimeout(()=>{
+        this.preparedWorkers.delete(token);worker.stop();this.sessions.delete(worker)
+      },10000)
+      this.preparedWorkers.set(token,{worker,script,expiry})
+      return {...script,reactsToViewport:true,token}
+    }catch(error){worker.stop();this.sessions.delete(worker);throw error}
   }
   execute(request:ExecutionRequest,handlers:ExecutionHandlers):ExecutionSession{
     const replaying = /^replay\d*:/.test(request.market.symbol)
     const primary = this.catalog().find(info => info.id === fromVela(request.market.symbol))
     const clock = () => replaying ? this.clock() : undefined
     const sourceStyle=request.market.chartStyle,priceSettings=(request.market as ExecutionRequest['market']&{chartTypeSettings?:PriceChartOptions}).chartTypeSettings
-    const originalFetch = request.fetchSeries,worker=new WorkerSession()
+    const prepared=request.prepared as Prepared
+    const cached=this.preparedWorkers.get(prepared.token)
+    if(cached){clearTimeout(cached.expiry);this.preparedWorkers.delete(prepared.token)}
+    const reuse=cached&&!cached.worker.stopped?cached:undefined
+    if(cached&&!reuse)this.sessions.delete(cached.worker)
+    const originalFetch = request.fetchSeries,worker=reuse?.worker??new WorkerSession()
     request = { ...request, fetchSeries: originalFetch ? async (symbol, timeframe, range) => {
       const cutoff = clock()
       if (!primary) return originalFetch(symbol, timeframe, range)
@@ -178,9 +205,7 @@ export class OpenTradingPineEngine implements ScriptingEngine {
     } : undefined }
     worker.request=request;worker.handlers=handlers;this.sessions.add(worker)
     if(replaying)worker.expectReplay()
-    const prepared=request.prepared as Prepared
     let ready=false
-    let rangeTimer:ReturnType<typeof setTimeout>|undefined
     let sentTail=request.bars[request.bars.length-1]?.time
     const waiting:unknown[]=[]
     const tick=isTickTimeframe(request.market.timeframe)
@@ -193,7 +218,8 @@ export class OpenTradingPineEngine implements ScriptingEngine {
       }
     }
     if(!replaying)worker.onSource=source=>{worker.arm();post({type:'bars',bars:[],full:false,source})}
-    void worker.prepare(prepared.token.source,prepared.token.instanceId,prepared.token.libraries??{}).then(p=>{
+    const preparation=reuse?Promise.resolve(reuse.script):worker.prepare(prepared.token.source,prepared.token.instanceId,prepared.token.libraries??{})
+    void preparation.then(p=>{
       if(worker.stopped)return
       const {getBars,fetchSeries,...plain}=request
       if (primary) plain.market = { ...plain.market, symbol: pineReplaySymbol(primary),
@@ -208,20 +234,25 @@ export class OpenTradingPineEngine implements ScriptingEngine {
       // full ordered input, retaining real bar times and stable bar_index.
       if(isPriceChart(plain.market.chartStyle))plain.mode='static'
       if(tick){plain.mode='static';plain.historyState='complete'}
-      worker.arm();worker.post({type:'execute',clock:clock(),catalog:JSON.parse(JSON.stringify(this.catalog())),fetchSeriesAvailable:!!fetchSeries,request:{...plain,prepared:p}});ready=true
+      // Avoid walking thousands of Vue proxies and cloning the parsed
+      // catalog again on the UI thread for each indicator and market switch.
+      const catalogJson=JSON.stringify(toRaw(this.catalog()))
+      worker.arm();worker.post({type:'execute',clock:clock(),catalogJson,fetchSeriesAvailable:!!fetchSeries,request:{...plain,prepared:p}});ready=true
       for(const item of waiting)worker.post(item)
     }).catch(error=>{handlers.onError?.(error);worker.stop();this.sessions.delete(worker)})
     return {
-      stop:()=>{clearTimeout(rangeTimer);worker.stop();this.sessions.delete(worker)},
+      stop:()=>{worker.stop();this.sessions.delete(worker)},
       update:(inputs,props)=>{worker.arm();post({type:'update',inputs,props})},
-      setVisibleRange:range=>{clearTimeout(rangeTimer);rangeTimer=setTimeout(()=>post({type:'range',range}),120)},
+      // Vela already waits for the gesture to settle before notifying us.
+      setVisibleRange:range=>post({type:'range',range}),
       notifyBars:reason=>{
         if(reason==='backfill'&&!tick)return
         const bars=request.getBars?.()??request.bars
         if(!bars.length)return
         // Window resume can deliver several closed candles together. Include
         // every unseen bar, rather than dropping the gap to the last two.
-        const previous=bars.findIndex(bar=>bar.time===sentTail)
+        let previous=bars.length-1
+        while(previous>=0&&bars[previous]!.time!==sentTail)previous--
         const full=tick||reason==='complete'||previous<0
         const update=full?bars:bars.slice(Math.max(0,previous-1))
         sentTail=bars[bars.length-1]!.time
@@ -231,5 +262,10 @@ export class OpenTradingPineEngine implements ScriptingEngine {
     }
   }
   async settled(){await Promise.all([...this.sessions].map(session=>session.settled()))}
-  terminate(){for(const session of this.sessions)session.stop();this.sessions.clear()}
+  terminate(){
+    for(const {expiry} of this.preparedWorkers.values())clearTimeout(expiry)
+    this.preparedWorkers.clear()
+    for(const session of this.sessions)session.stop()
+    this.sessions.clear()
+  }
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from time import monotonic
 from app.contracts.chart_alerts import read_technical_spec
 from app.infra.executor import run_database
 from app.services.periodic_task import PeriodicTask
@@ -13,6 +14,7 @@ class ChartTechnicalAlertRuntime:
     def __init__(self, repository, evaluator):
         self.repository, self.evaluator = repository, evaluator
         self._poll_interval = 10.0
+        self._slow_due: dict[tuple, float] = {}
         self.periodic = PeriodicTask("chart-technical-alerts", self.evaluate_once, lambda: self._poll_interval)
 
     async def start(self):
@@ -21,11 +23,8 @@ class ChartTechnicalAlertRuntime:
     async def shutdown(self):
         await self.periodic.shutdown()
 
-    async def evaluate_rule(self, rule, symbol):
+    async def evaluate_rule(self, rule, symbol, spec, latest_bar):
         try:
-            spec = read_technical_spec(rule.get("configuration", {}))
-            if spec is None:
-                return
             try:
                 state = json.loads(str(rule["configuration"].get("technicalState", "{}")))
             except (ValueError, TypeError):
@@ -33,9 +32,7 @@ class ChartTechnicalAlertRuntime:
             saved = state.get("symbols", {}).get(symbol, {}) if state.get("version") == rule["version"] else {}
             seed = spec.seeds.get(symbol)
             after = saved.get("through", seed.through if seed else spec.initial_through)
-            latest = await self.evaluator.market.replay_bars(
-                symbol, spec.timeframe, limit=1, start=None, end=int(time.time() * 1000)
-            )
+            latest = await latest_bar(symbol, spec.timeframe)
             if not latest.bars or after is not None and latest.bars[-1].closeTime <= after:
                 return
             start = saved.get("seed_start", seed.start if seed else spec.seed_start)
@@ -67,7 +64,7 @@ class ChartTechnicalAlertRuntime:
 
     async def evaluate_once(self):
         rules = await run_database(self.repository.list_enabled_alerts)
-        tasks = []
+        candidates = []
         self._poll_interval = 10.0
         for rule in rules:
             if not rule.get("configuration", {}).get("technical"):
@@ -76,17 +73,45 @@ class ChartTechnicalAlertRuntime:
                 spec = read_technical_spec(rule["configuration"])
                 if spec.timeframe.endswith("s"):
                     self._poll_interval = 1.0
-                tasks.extend((rule, symbol) for symbol in (spec.symbols or [rule["configuration"]["chartSymbolId"]]))
+                candidates.append((rule, spec, spec.symbols or [rule["configuration"]["chartSymbolId"]]))
             except (ValueError, KeyError):
                 continue
+        # A seconds rule wakes the scheduler more often. Keep the other rules
+        # on their own cadence, including newly enabled or edited versions.
+        now = monotonic()
+        due = {}
+        tasks = []
+        for rule, spec, symbols in candidates:
+            if not spec.timeframe.endswith("s"):
+                key = (rule["id"], rule["version"])
+                deadline = self._slow_due.get(key, now)
+                if self._poll_interval < 10 and deadline > now:
+                    due[key] = deadline
+                    continue
+                due[key] = now + 10.0
+            tasks.extend((rule, symbol, spec) for symbol in symbols)
+        self._slow_due = due
+        # Share the same immutable cutoff and pending read only within this
+        # evaluation. Each rule still owns its checkpoint, errors and delivery.
+        cutoff = int(time.time() * 1000)
+        latest = {}
+
+        def latest_bar(symbol, timeframe):
+            key = (symbol, timeframe)
+            if key not in latest:
+                latest[key] = asyncio.create_task(
+                    self.evaluator.market.replay_bars(symbol, timeframe, limit=1, start=None, end=cutoff)
+                )
+            return latest[key]
+
         # Share the established Pine capacity; never start one process per rule at once.
         index = 0
 
         async def work():
             nonlocal index
             while index < len(tasks):
-                rule, symbol = tasks[index]
+                rule, symbol, spec = tasks[index]
                 index += 1
-                await self.evaluate_rule(rule, symbol)
+                await self.evaluate_rule(rule, symbol, spec, latest_bar)
 
         await asyncio.gather(*(work() for _ in range(min(2, len(tasks)))))

@@ -78,7 +78,7 @@ def build_history(frame: pd.DataFrame):
             other_costs=0,
             drawdown="4H close equity including unrealized P&L",
             final_positions_forced_closed=False,
-            aroon="77 bars;volume1.2;thresholds70/80/90 independently compounded;defensive+profitable retry0.5ATR+1R activation+EMA20 exits",
+            aroon="77 bars;volume1.2;threshold82;100% account equity compounded;defensive+profitable retry0.5ATR+1R activation+EMA20 exits",
             buy_hold="Buy at the first bar open and retain through the final close",
         ),
         engine_sha256=hashlib.sha256(

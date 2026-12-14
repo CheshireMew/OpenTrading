@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import time
 import json
+from app.infra.async_cleanup import AsyncCleanup
 from collections import OrderedDict
 from app.contracts.chart_ticks import ChartTrades, ChartTickBars, ChartTickBar
 from app.domain.market.ticks import (
@@ -608,7 +609,11 @@ class ChartTickMarket:
         self._streams.clear()
         self._stream_raw.clear()
         self._stream_latest.clear()
-        if self._owned:
-            await self.client.aclose()
-        if self._primary is not None:
-            await self._primary.aclose()
+        if not hasattr(self, "_cleanup"):
+            actions = []
+            if self._owned:
+                actions.append(("ticks.client", self.client.aclose))
+            if self._primary is not None:
+                actions.append(("ticks.primary", self._primary.aclose))
+            self._cleanup = AsyncCleanup(actions)
+        await self._cleanup.close()

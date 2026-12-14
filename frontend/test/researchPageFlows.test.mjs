@@ -7,6 +7,51 @@ const browser = async () => session ??= await browserSession()
 after(async () => { await session?.close() })
 const options = { timeout: 45_000, skip: process.env.OPENTRADING_TEST_COLLECT === '1' || !process.env.OPENTRADING_TEST_BROWSER }
 
+test('workbench reads notes once on initial selection and refreshes on demand and selection changes', options, async () => {
+  const instance = await browser(), page = await instance.page(await instance.context())
+  try {
+    const result = await page.evaluate(`
+      const {createApp,h,nextTick}=await import('/test/helpers/vuePage.ts');
+      const {researchApi,useResearchWorkbench}=await import('/src/modules/research/index.ts');
+      const calls=[];
+      researchApi.getWorkbench=async()=>({watchlists:[{id:'w'}],items:['A','B'].map(symbol=>({symbol,id:symbol,watchlistId:'w'})),notes:[]});
+      researchApi.listNotes=async(symbol,offset,limit)=>{calls.push([symbol,offset,limit]);return {items:[{symbol}],offset,total:1}};
+      let view;
+      const app=createApp({setup(){view=useResearchWorkbench();return ()=>h('div')}});app.mount('#app');
+      await view.load();await nextTick();await view.load();view.activeItemId.value='B';await nextTick();await nextTick();
+      const selected=view.itemNotes.value[0]?.symbol;app.unmount();return {calls,selected};
+    `)
+    assert.deepEqual(result,{calls:[['A',0,200],['A',0,200],['B',0,200]],selected:'B'})
+  } finally { await page.close() }
+})
+
+test('asset notes pagination survives a concurrent watchlist addition', options, async () => {
+  const instance = await browser(), page = await instance.page(await instance.context())
+  try {
+    const result = await page.evaluate(`
+      const {createApp,createRouter,createMemoryHistory,nextTick}=await import('/test/helpers/vuePage.ts');
+      const i18n=(await import('/src/i18n/index.ts')).default;
+      const {researchApi}=await import('/src/modules/research/api.ts');
+      const Page=(await import('/src/views/research/AssetResearch.vue')).default;
+      const router=createRouter({history:createMemoryHistory(),routes:[{name:'AssetResearch',path:'/assets/:symbol',component:Page}]});
+      await router.push('/assets/TEST');await router.isReady();
+      let release;
+      researchApi.getAsset=async symbol=>({symbol,assetClass:'crypto',watchItems:[],notes:Array.from({length:200},(_,id)=>({id})),notesTotal:201});
+      researchApi.listNotes=()=>new Promise(resolve=>{release=()=>resolve({items:[{id:200,title:'Last note'}],total:201})});
+      const app=createApp(Page).use(i18n).use(router),vm=app.mount('#app');
+      await nextTick();await nextTick();
+      const more=()=>[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===i18n.global.t('ui.loadMoreNotes'));
+      more().click();await nextTick();
+      vm.$.setupState.onResearchAdded('TEST',{id:'item',thesis:'Added while waiting'});
+      release();await nextTick();await nextTick();
+      const text=document.body.textContent;
+      const result=[text.includes('Last note'),text.includes('Added while waiting'),!!more()];
+      app.unmount();return result;
+    `)
+    assert.deepEqual(result,[true,true,false])
+  } finally { await page.close() }
+})
+
 const mountScreeners = `
   const { createApp, h, nextTick, createRouter, createMemoryHistory } = await import('/test/helpers/vuePage.ts');
   const { default: i18n } = await import('/src/i18n/index.ts');

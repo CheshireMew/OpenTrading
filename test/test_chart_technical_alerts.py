@@ -388,6 +388,43 @@ def test_technical_once_expiry_and_per_symbol_errors(installed_database_runtime)
 
 
 @pytest.mark.asyncio
+async def test_mixed_alerts_share_each_due_market_read(monkeypatch):
+    from app.services import chart_technical_alert_runtime as alerts
+
+    now = 100.0
+    monkeypatch.setattr(alerts, "monotonic", lambda: now)
+    rules = []
+    for index, timeframe in enumerate(["1h", "1h", "1h", "1s"]):
+        spec = condition().model_copy(update={"timeframe": timeframe})
+        rules.append({
+            "id": str(index),
+            "version": 1,
+            "configuration": {"chartSymbolId": "TEST", "technical": spec.model_dump_json()},
+        })
+    calls = []
+
+    async def replay_bars(symbol, timeframe, **kwargs):
+        calls.append(timeframe)
+        await asyncio.sleep(0)
+        return SimpleNamespace(bars=[])
+
+    runtime = alerts.ChartTechnicalAlertRuntime(
+        SimpleNamespace(list_enabled_alerts=lambda: rules),
+        SimpleNamespace(market=SimpleNamespace(replay_bars=replay_bars)),
+    )
+    for second, expected in [(0, ["1h", "1s"]), (1, ["1s"]), (9, ["1s"]), (10, ["1h", "1s"])]:
+        now = 100.0 + second
+        calls.clear()
+        await runtime.evaluate_once()
+        assert sorted(calls) == expected
+    rules[0]["version"] += 1
+    now += 1
+    calls.clear()
+    await runtime.evaluate_once()
+    assert sorted(calls) == ["1h", "1s"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("timeframe", ["1m", "1s"])
 async def test_watchlist_rules_run_without_a_chart_and_do_not_repeat_unchanged_candles(
     installed_database_runtime, timeframe

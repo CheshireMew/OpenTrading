@@ -43,6 +43,15 @@ traceback.log
 
 # Local strategy research, backtests and drafts. Existing tracked application
 # assets remain tracked; publishing a new built-in is an explicit promotion.
+/research/
+/docs/量化交易研究复盘.html
+/scripts/btc_confluence_refinement_5m.py
+/scripts/ce_zlsma_refinement_engine.py
+/scripts/ce_zlsma_timeframe_engine.py
+/test/test_ce_zlsma_refinement.py
+/test/test_ce_zlsma_timeframes.py
+/test/test_popular_tv_profit_protection.py
+/test/test_youtube_ema_ma_rsi.py
 /strategies/research/
 /strategies/pine/
 /docs/STRATEGY_EVALUATION*.md

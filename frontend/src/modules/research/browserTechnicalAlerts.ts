@@ -55,6 +55,7 @@ async function failure(snapshot:ResearchAlertResponse,symbol:string,cause:unknow
   })
 }
 
+let slowDue=new Map<string,number>()
 async function evaluate(signal:AbortSignal,onTriggered:()=>void){
   const background=await backgroundTechnicalVersions()
   const rules=await researchTransaction('readwrite',async tx=>{
@@ -67,11 +68,20 @@ async function evaluate(signal:AbortSignal,onTriggered:()=>void){
     }
     return active
   })
+  const now=Date.now(),due=new Map<string,number>()
+  interval=10000
   const tasks=rules.flatMap(rule=>{
     const spec=normalizeTechnicalSpec(parse(rule.configuration?.technical))
+    if(spec.timeframe.endsWith('s'))interval=1000
+    else{
+      const key=JSON.stringify([rule.id,rule.version]),deadline=slowDue.get(key)??now
+      due.set(key,deadline>now?deadline:now+10000)
+      if(deadline>now){interval=Math.min(interval,deadline-now);return []}
+    }
     return (spec.symbols?.length?spec.symbols:[String(rule.configuration?.chartSymbolId)]).map(symbol=>({rule,spec,symbol}))
   })
-  interval=tasks.some(task=>task.spec.timeframe.endsWith('s'))?1000:10000
+  slowDue=due
+  const latestBars=new Map<string,ReturnType<typeof chartApi.replayBars>>()
   let index=0
   async function work(){
     while(index<tasks.length&&!signal.aborted){
@@ -79,7 +89,13 @@ async function evaluate(signal:AbortSignal,onTriggered:()=>void){
       try{
         const state=parse(rule.configuration?.technicalState),saved=state.version===rule.version?state.symbols?.[symbol]??{}:{}
         const after=saved.through??spec.seeds?.[symbol]?.through??spec.initial_through
-        const latest=await chartApi.replayBars({symbol,timeframe:spec.timeframe,limit:1,end:Date.now()},signal)
+        const key=JSON.stringify([symbol,spec.timeframe])
+        let request=latestBars.get(key)
+        if(!request){
+          request=chartApi.replayBars({symbol,timeframe:spec.timeframe,limit:1,end:now},signal)
+          latestBars.set(key,request)
+        }
+        const latest=await request
         if(!latest.bars.length||after!=null&&latest.bars[latest.bars.length-1]!.closeTime<=after)continue
         const seed=saved.seed_start??spec.seeds?.[symbol]?.start??spec.seed_start
         const checkpoint=saved.checkpoint??spec.seeds?.[symbol]?.checkpoint

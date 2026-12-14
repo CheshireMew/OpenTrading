@@ -32,6 +32,54 @@ test('the chart worker calculates visible daily candles, caches a past window an
   assert.deepEqual(result,{initial:600,historical:729,stayedHistorical:729,resumed:602,cached:729,failures:[]})
 })
 
+test('the worker invalidates revised history and bounds rolling plots without resetting state',options,async t=>{
+  const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:30000})
+  t.after(async()=>{await page.close();await browser.close()})
+  const result=await page.evaluate(`
+    const {OpenTradingPineEngine}=await import('/src/modules/chartWorkspace/pineEngine.ts');
+    const engine=new OpenTradingPineEngine(),step=900000,start=Date.UTC(2024,0,1);
+    const make=i=>({time:start+i*step,closeTime:start+(i+1)*step,open:100+i,high:102+i,low:99+i,close:101+i,volume:1,closed:true});
+    const rows=Array.from({length:5000},(_,i)=>make(i));rows.at(-1).closed=false;
+    const source=['//@version=6','indicator("Rolling")','var int count=0','count+=1','plot(close,"Close")','plot(count,"Count")'].join(String.fromCharCode(10));
+    const prepared=await engine.prepare(source,'rolling'),range=(a,b)=>({left:rows[a].time,right:rows[b].time});
+    const latest=()=>range(rows.length-100,rows.length-1),past=range(1100,1200);
+    const mid=model=>model.series[0].points.find(point=>point.time===rows[1150].time)?.value;
+    let session,receive,fail;
+    const next=action=>new Promise((resolve,reject)=>{receive=resolve;fail=reject;action()});
+    try{
+      await next(()=>{session=engine.execute({prepared,bars:rows,getBars:()=>rows,market:{symbol:'TEST',timeframe:'15'},visibleRange:latest(),mode:'static'},
+        {onModel:model=>receive(model),onError:error=>fail(error)})});
+      const before=mid(await next(()=>session.setVisibleRange(past)));
+      await next(()=>session.setVisibleRange(latest()));
+      rows[1150]={...rows[1150],close:1250.5};rows[4999]={...rows[4999],close:5100.25};
+      await next(()=>session.notifyBars('complete'));
+      const corrected=mid(await next(()=>session.setVisibleRange(past)));
+      await next(()=>session.setVisibleRange(latest()));
+      const sizes=[];let last;
+      for(let n=0;n<8;n++){
+        rows.at(-1).closed=true;
+        for(let j=0;j<1000;j++)rows.push(make(rows.length));
+        rows.at(-1).closed=false;
+        last=await next(()=>{session.setVisibleRange(latest());session.notifyBars('update')});
+        sizes.push(last.series[0].points.length);
+      }
+      const wider=await next(()=>session.setVisibleRange(range(rows.length-900,rows.length-1)));
+      await next(()=>session.setVisibleRange(past));
+      rows[1150]={...rows[1150],close:1250.75};
+      const editedInPlace=mid(await next(()=>session.notifyBars('complete')));
+      rows.at(-1).closed=true;
+      for(let j=0;j<250;j++)rows.push(make(rows.length));
+      rows.at(-1).closed=false;
+      const resumed=await next(()=>{session.notifyBars('update');session.setVisibleRange(latest())});
+      return {before,corrected,sizes,last:last.series[0].points.at(-1).value,count:last.series[1].points.at(-1).value,
+        extended:wider.series[0].points.some(p=>p.time===rows[12100].time),after:wider.series[1].points.at(-1).value,
+        editedInPlace,resumed:resumed.series[1].points.at(-1).value};
+    }finally{session?.stop();engine.terminate()}
+  `)
+  assert.deepEqual(result,{before:1251,corrected:1250.5,sizes:Array(8).fill(600),last:13100,count:8600,extended:true,after:8600,
+    editedInPlace:1250.75,resumed:8850})
+})
+
 test('a forming minute from the real stream updates a Pine intrabar array without a primary-chart tick',options,async t=>{
   const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:30_000})
   t.after(async()=>{await page.evaluate('app?.unmount()').catch(()=>{});await page.close();await browser.close()})

@@ -43,6 +43,32 @@ API 进程按完整标的身份和周期共享上游行情任务，最后一个�
 
 跨资产日线快照继续用于保存可复现的历史证据，不承担另一套分钟行情缓存。
 
+### 免费历史行情与补缺
+
+在项目根目录运行下列命令。默认只预览，增加 `--apply` 才会把已收盘的缺失记录写到本地 K 线归档。时间范围包含起点、不包含终点，未指定时区时按 UTC 解析。重复执行时复用已有数据和可完整合成的周期。
+
+```powershell
+.\venv\Scripts\python.exe -m scripts.market_data_cli data public-sources
+.\venv\Scripts\python.exe -m scripts.market_data_cli data public-sync --source poloniex --symbol BTC/USDT --start 2025-01-01 --end 2025-01-02 --apply
+.\venv\Scripts\python.exe -m scripts.market_data_cli data public-sync --source auto --symbol BTC/USDT --symbol ETH/USDT --start 2025-01-01 --end 2025-02-01
+.\venv\Scripts\python.exe -m scripts.market_data_cli data public-sync --symbol BTC/USDT:PERPETUAL --start 2025-01-01 --end 2025-02-01
+.\venv\Scripts\python.exe -m scripts.market_data_cli data public-sync --symbol XAUUSD --symbol NSXUSD --start 2025-01-02 --end 2025-01-03
+```
+
+| 输入 | 可选来源 | 存储和查询 |
+|---|---|---|
+| 现货交易对 | `binance`、`okx`、`kucoin`、`gate`、`binance_us`、`poloniex` | 默认交易所使用原交易对，其余使用独立代码，例如 `poloniex:BTC/USDT` |
+| `BTC/USDT:PERPETUAL` 等币安 U 本位永续 | `binanceusdm` | 沿用 `binance:usdm:BTCUSDT` 等合约代码 |
+| `XAUUSD`、`NSXUSD` | `histdata`、`dukascopy` | HistData 用 `histdata:bid:XAUUSD` 和 `histdata:bid:NSXUSD`。Dukascopy 独立序列用 `dukascopy:bid:XAUUSD` 和 `dukascopy:bid:USATECHIDXUSD` |
+
+默认周期为 `1m`，加密货币还支持 `--timeframe 5m|15m|1h|4h|1d`。历史接口的 `symbol` 可使用结果中的 `storage_symbol`。单独查询公开现货时，`full_history` 可按指定来源补取，`cache_only` 只读本地。黄金与纳指 100 代理仅通过命令同步一分钟买价，历史接口只读本地。实时行情、下单与模拟跟踪沿用原配置。
+
+现货 `auto` 先查币安，只有缺口两端都有参考价格时，才按表中顺序向其他交易所请求相同交易对、相同周期。候选收盘价低于两端价格较低值的 85% 或高于较高值的 115% 时跳过并报告。源站请求失败会写入 `warnings`，不会将主源请求失败当作缺线。跨交易所补入的价格和成交量只代表来源交易所。币安永续只取原合约。程序不插值，也不把大周期拆成分钟线。
+
+报价 `auto` 沿用本地 HistData 固定 EST 转 UTC 的时间口径。逐日比较 Dukascopy 原时间及向后移一小时的买价，只有唯一一种对齐方式满足至少 60 根重叠且开高低收一致率达到 99.5%，才补入活跃报价。保留休市空白，成交量栏固定为零。结果 `observed` 表示已取得报价，`unquoted_ranges` 包括休市。交易所结果的 `missing_ranges` 表示仍缺少的时段，时间均为毫秒。实际供应范围取决于品种、交易所和周期。
+
+命令返回 `candidates_by_source`、`saved`、`warnings` 和 `errors`。每批新增归档的 Parquet 元数据 `opentrading.source` 记录来源、品种、市场类型、时间偏移和是否跨交易所。此前已入库的历史沿用原有来源标记。
+
 旧版命令留下的分钟和小时快照会在同步时优先用于填补共享缓存缺口，不覆盖共享缓存中已有的行情修正，也不删除原始快照。
 
 `data index-sync` 将现有 19 个指数的免费真实历史保存到同一份图表数据库，默认补充源可提供的日线及盘中历史。`--symbol`、`--timeframe` 可以重复指定；日线按正式发布日期截断，分钟和小时线受上游当前可下载范围限制。发布前的回溯数据不下载，旧缓存中的这部分也不会显示。仅保存已收盘且越过 15 分钟延迟的盘中 K 线；已有完整 OHLC 保留，缺少 OHLC 的记录在来源确实提供时修复。周、月线读取已存日线聚合，30 分钟及 4 小时线保存聚合结果及对应基础周期。

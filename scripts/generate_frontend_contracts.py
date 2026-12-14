@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, get_args, get_origin
 from unittest.mock import patch
 
+from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, TypeAdapter
 
@@ -17,7 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 from app.contracts.frontend import frontend_contract_filename, frontend_contract_target  # noqa: E402
 from app.contracts.dto.errors import ApiErrorResponse  # noqa: E402
-from app.main import create_app  # noqa: E402
+from app.web import register_app_routes  # noqa: E402
 from app.product import API_PREFIX  # noqa: E402
 from app.domain.market.web3_chains import WEB3_ALL_CHAIN_ID, WEB3_CHAIN_CATALOG  # noqa: E402
 
@@ -35,7 +36,10 @@ from config import settings  # noqa: E402
 # Browser-owned public features still consume the full personal-data contracts.
 # Generation is independent of this process's deployment mode.
 with patch.object(settings, "PUBLIC_SITE", False):
-    CONTRACT_APP = create_app("api")
+    # Enumerate the real routes without constructing application resources.
+    # Importing app.main also constructs its module-level production app.
+    CONTRACT_APP = FastAPI()
+    register_app_routes(CONTRACT_APP, role="api")
 TYPE_NAMESPACE_BY_FILE = {
     "chartWorkspace.ts": "ChartWorkspaceTypes",
     "market.ts": "MarketTypes",

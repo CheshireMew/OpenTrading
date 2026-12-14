@@ -89,6 +89,7 @@ export function mountFloatingChart(document: Document, deps: {
         layout: false, symbol: seed.symbol, timeframe: seed.timeframe, bars: seed.bars,
         ...(!shared ? { data: sourceBars().slice() } : {}),
         live: !!shared, theme: chartTheme(deps.theme.value), renderer: WorkspaceRenderer,
+        nativeBackend: 'canvas2d',
         volume: false, watermark: false, timezone: state.timezone,
         animations: { zoom: false, pan: false, autoscale: false, scroll: false },
         layoutMode: 'desktop', persist: false, autofocus: false,

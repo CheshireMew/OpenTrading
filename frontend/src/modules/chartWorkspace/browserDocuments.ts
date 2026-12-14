@@ -1,7 +1,7 @@
 import type { WorkspaceDocument, WorkspaceWrite } from './generatedContracts'
 import { ApiRequestError } from '@/api/request'
 import { cw } from './locale'
-import { personalDatabase, idbValue } from '@/modules/personal/browserDatabase'
+import { personalDatabase, idbValue, markSyncChange } from '@/modules/personal/browserDatabase'
 import { builtinStudy, isBuiltinStudyId } from './builtinStudies.mjs'
 
 export type BrowserDocumentKind = 'layouts' | 'watchlists' | 'scripts'
@@ -40,6 +40,7 @@ export function createBrowserDocuments(legacy: {
       request.onsuccess = () => {
         // Another tab can complete the import while this tab fetches the old data.
         if (!request.result) {
+          markSyncChange(tx)
           for (const document of documents) {
             tx.objectStore('documents').put({ kind, id: document.id, document: copy(document), archived: false } satisfies Stored)
             tx.objectStore('revisions').put({ kind, id: document.id, version: document.version, document: copy(document) })
@@ -63,6 +64,7 @@ export function createBrowserDocuments(legacy: {
         const request = documents.get(['layouts', id])
         request.onsuccess = () => {
           if ((request.result as Stored | undefined)?.document.name !== name) return
+          markSyncChange(tx)
           documents.delete(['layouts', id])
           tx.objectStore('revisions').delete(IDBKeyRange.bound(['layouts', id, 0], ['layouts', id, Number.MAX_SAFE_INTEGER]))
           tx.objectStore('metadata').put(Date.now(), `deleted:layouts:${id}`)
@@ -124,6 +126,7 @@ export function createBrowserDocuments(legacy: {
         if ((old?.document.version ?? 0) !== (write.expected_version ?? 0)) { fail(conflict()); return }
         const document: WorkspaceDocument = { id, name: write.name, data: copy(write.data), version: (write.expected_version ?? 0) + 1, updated_at: Date.now(), readonly: false }
         store.put({ kind, id, document, archived: false } satisfies Stored)
+        markSyncChange(tx)
         tx.objectStore('revisions').put({ kind, id, version: document.version, document })
         done(document)
       }
@@ -140,6 +143,7 @@ export function createBrowserDocuments(legacy: {
         if (old.document.readonly) { fail(new ApiRequestError(cw('readonlyCopy'), { status: 409 })); return }
         if(old.document.version!==expectedVersion){fail(conflict());return}
         store.delete([kind,id])
+        markSyncChange(tx)
         const revisions=tx.objectStore('revisions'), cursor=revisions.openKeyCursor(IDBKeyRange.bound([kind,id,0],[kind,id,Number.MAX_SAFE_INTEGER]))
         cursor.onsuccess=()=>{if(cursor.result){revisions.delete(cursor.result.primaryKey);cursor.result.continue()}}
         tx.objectStore('metadata').put(Date.now(),`deleted:${kind}:${id}`)
@@ -147,8 +151,11 @@ export function createBrowserDocuments(legacy: {
       }
     })
   }
-  async function snapshot(): Promise<BrowserDocumentEntry[]> {
+  async function ready() {
     await Promise.all(BROWSER_DOCUMENT_KINDS.map(ensure))
+  }
+  async function snapshot(): Promise<BrowserDocumentEntry[]> {
+    await ready()
     return transact<BrowserDocumentEntry[]>(['documents'], 'readonly', (tx, done) => {
       const request = tx.objectStore('documents').getAll()
       request.onsuccess = () => done((request.result as Stored[]).filter(row => !row.archived).map(({ kind, document }) => ({ kind, document })))
@@ -159,7 +166,7 @@ export function createBrowserDocuments(legacy: {
       restoreBrowserDocuments(tx, entries).then(done, fail)
     })
   }
-  return { list, get, save, remove, snapshot, restore }
+  return { list, get, save, remove, ready, snapshot, restore }
 }
 
 export async function restoreBrowserDocuments(tx: IDBTransaction, entries: BrowserDocumentEntry[]) {
@@ -192,6 +199,7 @@ export async function restoreBrowserDocuments(tx: IDBTransaction, entries: Brows
     ids[key] = incoming.id
     planned.push({ kind: entry.kind, document: incoming })
   }
+  if (planned.length) markSyncChange(tx)
   for (const entry of planned) {
     const { kind, document } = entry
     documents.put({ kind, id: document.id, document, archived: false } satisfies Stored)

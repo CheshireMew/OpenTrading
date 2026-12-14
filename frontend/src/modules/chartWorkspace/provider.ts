@@ -8,7 +8,7 @@ import { marketLabelKey, marketSymbolType } from './symbolSearch'
 import { MarketSeriesCache } from './marketSeriesCache'
 import { marketResponseOrder, nextMarketOrder } from './marketObservation'
 import { freshObservation } from './quoteFreshness'
-import {backendTimeframe,velaTimeframe,supportsTimeframe} from './intervals.mjs'
+import {backendTimeframe,velaTimeframe,supportsTimeframe,periodDuration} from './intervals.mjs'
 import {TickSeries,isTickPeriod,type TickRange} from './tickSeries'
 
 export const timeframes:Record<string,string> = new Proxy({'1':'1m','5':'5m','15':'15m','30':'30m','60':'1h','240':'4h','D':'1d','1D':'1d','W':'1w','1W':'1w','M':'1M','1M':'1M'} as Record<string,string>,{get:(target,key)=>typeof key==='string'?(target[key]??backendTimeframe(key)):Reflect.get(target,key)})
@@ -35,6 +35,9 @@ export class OpenTradingProvider implements DataProvider {
   private repairs = new Map<string, HistoryRepair>()
   private historyErrors = new Set<string>()
   private series = new MarketSeriesCache()
+  // Only the most recently requested large secondary series. Never mix
+  // these snapshots into the progressive primary feed or live observations.
+  private history?: {key:string; expires:number; bars:Map<number,OHLCV>}
   private ticks=new TickSeries((query,signal)=>chartApi.tickBars(query,signal),(key,bar)=>{
     this.rememberBar(key,bar)
     for(const callback of this.callbacks.get(key)??[])try{callback(bar)}catch(error){console.error('Chart bar consumer failed',error)}
@@ -96,7 +99,8 @@ export class OpenTradingProvider implements DataProvider {
     if (this.closed || signal.aborted || !supportsTimeframe(info,tf)) return
     if(isTickPeriod(tf)){await this.ticks.load(info.id,tf,{limit:tf==='1000T'?16:200},signal);return}
     const version = nextMarketOrder()
-    const result = await chartApi.bars({ symbol: info.id, timeframe: tf, end: Date.now(), limit: 200 }, signal)
+    const limit = this.fixedStep(info,tf) ? 1000 : 200
+    const result = await chartApi.bars({ symbol: info.id, timeframe: tf, end: Date.now(), limit }, signal)
     if (!this.closed && !signal.aborted) this.series.merge(JSON.stringify([info.id, tf]), result.bars, marketResponseOrder(result) ?? version, result.observed_at ?? undefined)
   }
   async getBars(ticker:string,timeframe:string,range:BarRange):Promise<OHLCV[]> {
@@ -106,9 +110,85 @@ export class OpenTradingProvider implements DataProvider {
     if(isTickPeriod(tf))return this.ticks.load(info.id,tf,range as TickRange)
     const key = JSON.stringify([info.id,tf,range])
     if (this.inFlight.has(key)) return this.inFlight.get(key)!
-    const run = this.load(info,tf,range)
+    const run = this.loadRange(info,tf,range)
     this.inFlight.set(key,run)
     try { return await run } finally { this.inFlight.delete(key) }
+  }
+  private fixedStep(info:ChartSymbol,tf:string) {
+    if(!['spot','usdm'].includes(info.market)||info.session&&info.session!=='24x7'||
+      !info.timeframes.includes(tf)||!/^\d+[mh]$/.test(tf))return 0
+    const step=periodDuration(tf)
+    return 86400000%step?0:step
+  }
+  private async loadRange(info:ChartSymbol,tf:string,range:BarRange):Promise<OHLCV[]> {
+    const target=range.limit??0,step=this.fixedStep(info,tf)
+    if(range.from!==undefined||target<=1000||!step)return this.load(info,tf,range)
+    const key=JSON.stringify([info.id,tf]),now=Date.now()
+    if(this.history?.key!==key||this.history.expires<=now)
+      this.history={key,expires:now+30*60_000,bars:new Map()}
+    return this.historyPages(info,tf,Math.min(range.to??now,now),target,step,this.history.bars)
+  }
+
+  // Keep closed pages on fixed UTC boundaries. A one-candle pan must not
+  // change every URL in the browser and the chart service's history cache.
+  private async historyPages(info:ChartSymbol,tf:string,end:number,target:number,step:number,
+    cache?:Map<number,OHLCV>,signal?:AbortSignal):Promise<OHLCV[]> {
+    const now=Date.now(),pages:OHLCV[][]=[]
+    const read=async(to:number,limit:number)=>{
+      const last=Math.floor(to/step)*step
+      if(cache){
+        const found:OHLCV[]=[]
+        for(let time=last-(limit-1)*step;time<=last;time+=step){
+          const bar=cache.get(time)
+          if(!bar)break
+          found.push(bar)
+        }
+        if(found.length===limit)return found
+      }
+      const rows=await this.load(info,tf,{to,limit},signal)
+      if(cache){
+        for(const bar of rows as (OHLCV&{closed?:boolean;closeTime?:number})[]){
+          if(bar.closed&&bar.closeTime===bar.time+step&&bar.closeTime<=now-step)cache.set(bar.time,bar)
+        }
+        while(cache.size>24000)cache.delete(cache.keys().next().value!)
+      }
+      return rows
+    }
+    // Each completed read frees a slot, even when the first request is slow.
+    // Stop scheduling at the first evidence of a gap or a listing boundary.
+    let cursor=end,count=target,invalid=false
+    const queue:{to:number;rows:OHLCV[]}[]=[]
+    const run=async()=>{
+      while(count>0&&cursor>=0&&!invalid&&!this.closed&&!signal?.aborted){
+        const to=cursor,index=Math.floor(to/step)
+        // Keep one complete oldest block for the next Pine pan. The primary
+        // chart only needs its requested depth, without an extra partial page.
+        const limit=Math.min(index+1,cache?index%1000||1000:Math.min(1000,count))
+        const slot={to,rows:[] as OHLCV[]}
+        queue.push(slot)
+        cursor=(index-limit+1)*step-1
+        const expected=cursor+1
+        count-=limit
+        slot.rows=await read(to,limit)
+        if(slot.rows[0]?.time!==expected)invalid=true
+      }
+    }
+    try { await Promise.all(Array.from({length:4},run)) }
+    finally { invalid=true }
+    if(this.closed||signal?.aborted)return []
+    let remaining=target
+    for(const {to,rows} of queue){
+      if(to!==end)break
+      if(!rows.length)return pages.reverse().flat()
+      pages.push(rows.length>remaining?rows.slice(-remaining):rows)
+      remaining-=rows.length
+      const next=rows[0]!.time-1
+      if(next>=end||remaining<=0)return pages.reverse().flat()
+      end=next
+    }
+    // Never infer the next cursor across a suspension or a gap.
+    if(remaining>0&&end>=0)pages.push(await this.load(info,tf,{to:end,limit:remaining},signal))
+    return pages.reverse().flat()
   }
   async getBarsProgressive(ticker:string,timeframe:string,range:BarRange,onBatch:(bars:OHLCV[])=>void,opts?:{signal?:AbortSignal}) {
     const info=await this.resolve(ticker),tf=timeframes[timeframe]??timeframe
@@ -117,7 +197,10 @@ export class OpenTradingProvider implements DataProvider {
     if (range.from !== undefined || range.to !== undefined && range.to < Date.now() - 2000)
       return this.load(info,tf,range,opts?.signal,onBatch)
     const target = range.limit ?? 1000, end = range.to ?? Date.now()
-    const key = JSON.stringify([info.id, tf]), previewCount = Math.min(target, 200)
+    // On continuous markets the default chart fits in a single response.
+    // Use the same request for hover, switch and preload, including in-flight reads.
+    const step = this.fixedStep(info,tf)
+    const key = JSON.stringify([info.id, tf]), previewCount = Math.min(target, step ? 1000 : 200)
     const query = { symbol: info.id, timeframe: tf, end, limit: previewCount }
     if (!this.series.read(key).length) {
       const preview = chartApi.cachedBars?.(query)
@@ -138,12 +221,16 @@ export class OpenTradingProvider implements DataProvider {
     if (!cached.length && head.length < previewCount) this.series.markExhausted(key)
     if (current.length < target && !this.series.exhausted(key)) {
       const remaining = target - current.length
-      const older = await this.load(info,tf,{ to: current[0]!.time - 1, limit: remaining },opts?.signal, bars => {
-        if (!opts?.signal?.aborted && !this.closed) { this.series.merge(key, bars, this.orderOf, this.observationOf); onBatch(snapshot()) }
-      })
+      const to = current[0]!.time - 1
+      const older = step && remaining > 1000
+        ? await this.historyPages(info,tf,to,remaining,step,undefined,opts?.signal)
+        : await this.load(info,tf,{ to, limit: remaining },opts?.signal, bars => {
+          if (!opts?.signal?.aborted && !this.closed) { this.series.merge(key, bars, this.orderOf, this.observationOf); onBatch(snapshot()) }
+        })
       if (!opts?.signal?.aborted && !this.closed) {
         this.series.merge(key, older, this.orderOf, this.observationOf)
         if (older.length < remaining) this.series.markExhausted(key)
+        if (step && remaining > 1000) onBatch(snapshot())
       }
     }
     return snapshot()
@@ -250,6 +337,7 @@ export class OpenTradingProvider implements DataProvider {
     if (!this.closed && !this.paused) sharedMarketStream.refresh(fromVela(ticker), timeframes[timeframe] ?? timeframe)
   }
   private publish(key: string, bar: OHLCV, historical = false) {
+    if(this.history?.key===key)this.history.bars.delete(bar.time)
     if (historical) {
       this.series.merge(key, [bar], this.orderOf, this.observationOf)
       bar = this.series.get(key, bar.time) ?? bar
@@ -378,6 +466,7 @@ export class OpenTradingProvider implements DataProvider {
     this.lastCloses.clear()
     this.historyErrors.clear()
     this.series.clear()
+    this.history=undefined
     this.ticks.destroy()
   }
 }

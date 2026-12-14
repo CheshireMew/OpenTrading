@@ -13,6 +13,43 @@ from scripts.market_data.registry import data_app
 from scripts.market_data.support import parse_datetime
 from app.infra.structured_data import dumps_json
 from app.services.market.crypto_history_sync import CryptoHistorySync
+from app.services.market.public_history_sync import PublicHistorySync, sources
+
+
+@data_app.command("public-sources")
+def public_sources() -> None:
+    """List public historical feeds, supported markets and timeframes."""
+    typer.echo(dumps_json(sources(), compact=True))
+
+
+@data_app.command("public-sync")
+def public_sync(
+    ctx: typer.Context,
+    symbols: Annotated[list[str], typer.Option("--symbol", help="BASE/QUOTE, BASE/QUOTE:PERPETUAL, XAUUSD or NSXUSD.")],
+    start: Annotated[str, typer.Option(help="Inclusive ISO-8601 start, UTC by default.")],
+    end: Annotated[str | None, typer.Option(help="Exclusive ISO-8601 end, defaults to now.")] = None,
+    source: Annotated[str, typer.Option(help="auto or a venue from public-sources.")] = "auto",
+    timeframe: Annotated[str, typer.Option(help="1m, 5m, 15m, 1h, 4h or 1d. Quotes use 1m.")] = "1m",
+    apply: Annotated[bool, typer.Option("--apply", help="Save missing closed bars. Default is a read-only preview.")] = False,
+) -> None:
+    """Read a single public feed or supplement interior gaps in local history."""
+    results, errors = [], []
+    service = PublicHistorySync(ctx.obj.database_runtime)
+    try:
+        for symbol in symbols:
+            try:
+                results.append(service.sync(symbol, parse_datetime(start),
+                    parse_datetime(end) if end else datetime.now(timezone.utc),
+                    source=source.lower(), timeframe=timeframe, apply=apply))
+            except Exception as exc:
+                errors.append({"symbol": symbol, "error": str(exc)})
+    finally:
+        service.close()
+    success = not errors and all(r["status"] in {"complete", "observed"} for r in results)
+    typer.echo(dumps_json(dict(schema_version="opentrading.public-sync.v1", apply=apply,
+                              results=results, errors=errors, success=success), compact=True))
+    if not success:
+        raise typer.Exit(1)
 
 
 @data_app.command("index-sync")

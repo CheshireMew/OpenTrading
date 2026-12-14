@@ -88,23 +88,28 @@ async def frontend_fallback(full_path: str, request: Request):
 
 
 def remote_data_routes():
-    from app.public_site import PUBLIC_READS, PUBLIC_CURRENCY_ROUTES, PUBLIC_COMPUTATIONS, public_route
-
-    names = (PUBLIC_READS | PUBLIC_CURRENCY_ROUTES | PUBLIC_COMPUTATIONS) - {
-        "get_config", "get_tools_contract", "workspace_defaults", "chart_capabilities",
-        "chart_derivatives_track",
+    # Match the tracker and continuous collectors skipped by the local runtime.
+    # Public access is independent of data ownership. New routes stay local.
+    reads = {
+        "get_strategy_comparison",
+        "get_strategy_comparison_curve",
+        "get_strategy_comparison_history",
+        "get_strategy_comparison_fills",
+        "get_market_indicators",
+        "get_binance_market_page",
+        "get_market_observations",
     }
+    # The relay rejects these commands locally, without contacting the server.
     controls = {"start_strategy_comparison", "stop_strategy_comparison"}
     routes = []
-    for source in (chart_workspace.router, strategy_comparison.router, *market.MARKET_ROUTERS,
-                   tools.router, research.router, config_router.router):
-        prefix = f"{API_PREFIX}/tools" if source is tools.router else API_PREFIX
+    for source in (strategy_comparison.router, *market.MARKET_ROUTERS):
         for route in source.routes:
-            methods = getattr(route, "methods", None)
+            methods = getattr(route, "methods", None) or set()
             name = getattr(route, "name", "")
-            module = getattr(getattr(route, "endpoint", None), "__module__", "")
-            if methods and (name in names | controls or module.startswith("app.routers.market.") and public_route(route)):
-                routes.append((prefix + route.path, methods, name))
+            if name in reads and "GET" in methods:
+                routes.append((API_PREFIX + route.path, {"GET"}, name))
+            elif name in controls and "POST" in methods:
+                routes.append((API_PREFIX + route.path, {"POST"}, name))
     return routes
 
 

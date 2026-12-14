@@ -48,18 +48,22 @@ const route = useRoute(); const { t, locale } = useI18n(); const asset = ref<Ass
 rememberPreferences('asset-research', { timeframe }, { timeframe: value => timeframes.includes(value) })
 const routeSymbol = computed(() => String(route.params.symbol || '').replace(/~/g, '/'))
 let loadVersion = 0
+let notesVersion = 0
 let loadedKey = '', pendingKey = ''
 const notesLoading = ref(false)
 async function loadMoreNotes() {
-  const current = asset.value, version = loadVersion
+  const current = asset.value, version = notesVersion
   if (!current || notesLoading.value) return
   notesLoading.value = true
   try {
     const existing = current.notes || []
     const page = await researchApi.listNotes(current.symbol, existing.length, 200)
-    if (version === loadVersion && asset.value === current) asset.value = { ...current, notes: [...existing, ...page.items], notesTotal: page.total }
-  } catch (reason) { if (version === loadVersion) setError(reason, 'assetResearch.loadFailed') }
-  finally { if (version === loadVersion) notesLoading.value = false }
+    // Adding a watch item replaces the asset object, but not its notes.
+    if (version === notesVersion && asset.value?.symbol === current.symbol) {
+      asset.value = { ...asset.value, notes: [...existing, ...page.items], notesTotal: page.total }
+    }
+  } catch (reason) { if (version === notesVersion) setError(reason, 'assetResearch.loadFailed') }
+  finally { if (version === notesVersion) notesLoading.value = false }
 }
 const requestKey = () => JSON.stringify([routeSymbol.value, timeframe.value, route.query.asset_class, route.query.chain_id, route.query.platform])
 const load = async () => {
@@ -67,6 +71,7 @@ const load = async () => {
   const key = requestKey()
   if (loading.value && pendingKey === key) return
   const version = ++loadVersion
+  notesVersion++
   if (loadedKey !== key) asset.value = null
   pendingKey = key; loading.value = true; notesLoading.value = false; clearError()
   try {
@@ -122,7 +127,7 @@ const compareTarget = computed(() => {
   return { path: '/tools/compare', query: { symbol_a: asset.value.symbol, symbol_b: benchmark, days: '90', timeframe: timeframe.value } }
 })
 const researchSourceContext = computed(() => ({ route: route.fullPath, ...(asset.value?.assetClass === 'web3' ? { chainId: web3Context.value.chainId, platform: web3Context.value.platform, contractAddress: web3Context.value.contractAddress } : {}) }))
-onBeforeUnmount(() => { loadVersion++ })
+onBeforeUnmount(() => { loadVersion++; notesVersion++ })
 watch(() => [timeframe.value, route.params.symbol, route.query.asset_class, route.query.chain_id, route.query.platform], loadRoute)
 onMounted(loadRoute); onActivated(loadRoute)
 </script>

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from app.infra.async_cleanup import AsyncCleanup
 import math
 from datetime import datetime, timezone
 from typing import Any
@@ -40,6 +41,9 @@ class ResearchAlertRuntime:
         )
 
     async def start(self, chart_market=None, chart_technical=None) -> None:
+        if getattr(self, "_cleanup", None) is not None:
+            await self._cleanup.close()
+            self._cleanup = None
         if chart_market is not None and self._chart_prices is None:
             from app.services.chart_price_alert_runtime import ChartPriceAlertRuntime
 
@@ -53,13 +57,17 @@ class ResearchAlertRuntime:
         await self._periodic.start()
 
     async def shutdown(self) -> None:
-        await self._periodic.shutdown()
-        if self._chart_technical is not None:
-            await self._chart_technical.shutdown()
-            self._chart_technical = None
-        if self._chart_prices is not None:
-            await self._chart_prices.shutdown()
-            self._chart_prices = None
+        if getattr(self, "_cleanup", None) is None:
+            actions = [("research.periodic", self._periodic.shutdown)]
+            for name in ("_chart_technical", "_chart_prices"):
+                owner = getattr(self, name)
+                if owner is not None:
+                    async def close_owner(name=name, owner=owner):
+                        await owner.shutdown()
+                        setattr(self, name, None)
+                    actions.append((f"research.{name}", close_owner))
+            self._cleanup = AsyncCleanup(actions)
+        await self._cleanup.close()
 
     async def evaluate_once(self) -> ResearchAlertEvaluationResponse:
         async with self._evaluation_lock:

@@ -104,6 +104,38 @@ test('the settings connect two real browser stores through the encrypted API and
   }finally{await close(left);await close(right)}
 })
 
+test('idle sync avoids reading and hashing unchanged documents and still notices new writes',options,async()=>{
+  const context=await session.context(),view=await page(context),other=await page(context)
+  try{
+    const result=await run(view,async()=>{
+      const {chartApi,sync,wait}=fixture
+      for(let i=0;i<12;i++)await chartApi.save('scripts','idle-'+i,{name:'Study '+i,data:{source:'// idle probe '+i+'x'.repeat(4096)},expected_version:0})
+      await sync.connectPersonalSync();await wait(()=>!sync.personalSyncBusy.value);sync.stopPersonalSync()
+      const revision=sync.personalSyncConnection.value.revision
+      const stats={scans:0,reads:0,hashes:0}
+      const store=IDBObjectStore.prototype,all=store.getAll,get=store.get,digest=crypto.subtle.digest
+      store.getAll=function(...args){if(this.name==='documents')stats.scans++;return all.apply(this,args)}
+      store.get=function(...args){if(this.name==='documents')stats.reads++;return get.apply(this,args)}
+      crypto.subtle.digest=function(algorithm,data){
+        if(new TextDecoder().decode(data).includes('// idle probe'))stats.hashes++
+        return digest.call(this,algorithm,data)
+      }
+      try{await sync.syncPersonalData()}finally{store.getAll=all;store.get=get;crypto.subtle.digest=digest}
+      if(sync.personalSyncError.value||sync.personalSyncConnection.value.revision!==revision)throw Error('Unexpected idle commit')
+      return stats
+    })
+    assert.deepEqual(result,{scans:0,reads:0,hashes:0})
+    await run(other,async()=>{
+      await fixture.chartApi.save('scripts','idle-1',{name:'Edited',data:{source:'// edited'},expected_version:1})
+    })
+    await run(view,async()=>{
+      const {sync}=fixture,revision=sync.personalSyncConnection.value.revision
+      await sync.syncPersonalData()
+      if(sync.personalSyncError.value||sync.personalSyncConnection.value.revision<=revision)throw Error('Cross-tab edit not synchronized')
+    })
+  }finally{await close(view);await close(other)}
+})
+
 test('real concurrent writers preserve both edits, propagate deletion, and recover a lost commit response without duplicate copies',options,async()=>{
   const left=await page(),right=await page(),stale=await page()
   try{

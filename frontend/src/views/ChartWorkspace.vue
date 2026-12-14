@@ -151,6 +151,7 @@ const confirmTemplate = (name: string, replace = false) => (replace
   : confirmation.value?.confirm(name)) ?? Promise.resolve(false)
 const symbolSearchSeed = ref('')
 const chart = createWorkspaceChart({ host: chartHost, controlsHost: nativeToolsHost, theme, dirty: () => layoutsController.dirty(), refreshQuotes: () => void listsController.refreshQuotes(), onQuote: (id, quote) => listsController.receiveQuote(id, quote), log: addLog, onError: fail,
+  viewportDirty: () => layoutsController.viewportDirty(),
   onSymbolSearch: query => { symbolSearchSeed.value = searchOpen.value && searchMode.value === 'chart' ? symbolSearchSeed.value + query : query; searchMode.value = 'chart'; searchOpen.value = true },
 })
 async function retryPaperStorage() { try { await chart.journal.retry(); await chart.paper.initialize() } catch { /* The journal keeps the save error visible. */ } }

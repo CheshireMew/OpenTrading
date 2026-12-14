@@ -162,6 +162,32 @@ class KlineStore:
             missing = [t for t in missing if t not in merged]
         return [merged[t] for t in sorted(merged) if start <= t <= end]
 
+    def archive_missing(self, symbol: str, timeframe: str, klines: list[list[float]], *, provenance: dict) -> int:
+        """Insert one verified source at a time, rechecking hot and cold rows under the writer lock."""
+        if not klines:
+            return 0
+        with self.database_runtime.session_scope() as session:
+            if session.bind.dialect.name == "postgresql":
+                session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": ARCHIVE_LOCK_KEY})
+            elif session.bind.dialect.name == "sqlite":
+                session.execute(text("BEGIN IMMEDIATE"))
+            else:
+                raise RuntimeError("Unsupported history database")
+            start, end = int(klines[0][0]), int(klines[-1][0])
+            known = set(session.scalars(select(Kline.timestamp).where(
+                Kline.symbol == symbol, Kline.timeframe == timeframe, Kline.timestamp.between(start, end))))
+            known.update(r[0] for r in self.archive.read(session, symbol, timeframe, start, end, finalized_only=False))
+            if timeframe != "1m":
+                known.update(r[0] for r in self._fill_from_smaller(session, symbol, timeframe, start, end, []))
+            now = int(time.time()*1000)
+            rows = [(*r[:6], True) for r in klines if r[0] not in known and candle_end_ms(r[0], timeframe) <= now]
+            if not rows:
+                return 0
+            if any(a[0] >= b[0] for a, b in zip(rows, rows[1:])):
+                raise ValueError("K-line supplements must be unique and sorted")
+            session.add(self.archive.write_verified(symbol, timeframe, rows, provenance=provenance))
+            return len(rows)
+
     def save_missing(self, symbol: str, timeframe: str, klines: list[list[float]]) -> int:
         """Warm legacy history without replacing hot, archived or synthesized corrections."""
         if not klines:

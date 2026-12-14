@@ -18,6 +18,8 @@ from app.services.market.history_range_coordinator import (
     merge_ohlcv_rows,
 )
 from app.services.market.symbol_routing import MarketSymbolRouting
+from app.services.market.public_history_sync import historical_feed
+from app.infra.market_data.public_history import PublicHistory
 from config import settings
 from utils.logger import logger
 
@@ -202,15 +204,29 @@ class MarketDataService:
                     raise
                 logger.warning(f"历史 K 线回写缓存失败: {exc}")
 
-        return self.history_ranges.load(
-            storage_symbol=self.symbol_routing.storage_symbol(symbol),
-            timeframe=timeframe,
-            start_ts=start_ts,
-            end_ts_exclusive=end_ts_exclusive,
-            fetch_gap=lambda since, until: self.exchange_history.fetch_gap(symbol, timeframe, since, until),
-            persist=persist,
-            fallback_on_cache_error=not strict,
-        )
+        source = historical_feed(symbol)
+        if source in {"histdata", "dukascopy"}:
+            # Session gaps are normal. Monthly imports belong to the explicit sync command.
+            return self.load_cached_ohlcv_range(symbol, timeframe, start_date, end_date)
+        public = PublicHistory() if source else None
+        try:
+            def fetch(since, until):
+                if public is not None:
+                    return public.crypto(source, symbol.split(":", 1)[1], timeframe, since, until)
+                return self.exchange_history.fetch_gap(symbol, timeframe, since, until)
+
+            return self.history_ranges.load(
+                storage_symbol=self.symbol_routing.storage_symbol(symbol),
+                timeframe=timeframe,
+                start_ts=start_ts,
+                end_ts_exclusive=end_ts_exclusive,
+                fetch_gap=fetch,
+                persist=persist,
+                fallback_on_cache_error=not strict,
+            )
+        finally:
+            if public is not None:
+                public.close()
 
     def load_cached_ohlcv_range(
         self,

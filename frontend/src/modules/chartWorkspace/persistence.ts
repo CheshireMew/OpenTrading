@@ -130,7 +130,7 @@ registerStatePersistence({key:'opentrading.pine',scope:'cell',serialize:ctx=>ctx
 
 // Vela stores one drawings document per cell. Keep an explicit market dictionary
 // so changing a cell's instrument never carries the previous instrument's lines.
-export function installMarketDrawings(workspace:VelaWorkspace,onChange:()=>void,enabled:()=>boolean=()=>false) {
+export function installMarketDrawings(workspace:VelaWorkspace,onChange:()=>void,enabled:()=>boolean=()=>false,onViewport=onChange) {
   const attached=new WeakSet<Vela>()
   const maps=new Map<string,Record<string,unknown>>()
   const owners=new WeakMap<Vela,string>()
@@ -177,7 +177,7 @@ export function installMarketDrawings(workspace:VelaWorkspace,onChange:()=>void,
       if(attached.has(cell.chart))continue
       attached.add(cell.chart)
       const chart=cell.chart
-      chart.on('viewport:changed',onChange)
+      chart.on('viewport:changed',onViewport)
       if(!owners.has(chart))owners.set(chart,cell.symbol)
       chart.on('load:start',event=>{
         const identity = velaSymbol(fromVela(event.symbol))

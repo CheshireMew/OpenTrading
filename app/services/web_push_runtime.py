@@ -8,6 +8,7 @@ import json
 import secrets
 from datetime import datetime, timedelta
 from app.infra.executor import run_database
+from app.infra.async_cleanup import AsyncCleanup
 from pathlib import Path
 
 from app.contracts.web_push import PushOptions
@@ -67,16 +68,22 @@ class WebPushRuntime:
         )
 
     async def start(self):
+        if getattr(self, "_cleanup", None) is not None:
+            await self._cleanup.close()
+            self._cleanup = None
         await self.prices.start()
         if self.technical is not None:
             await self.technical.start()
         await self.periodic.start()
 
     async def close(self):
-        await self.periodic.shutdown()
-        if self.technical is not None:
-            await self.technical.shutdown()
-        await self.prices.shutdown()
+        if getattr(self, "_cleanup", None) is None:
+            actions = [("push.delivery", self.periodic.shutdown)]
+            if self.technical is not None:
+                actions.append(("push.technical", self.technical.shutdown))
+            actions.append(("push.prices", self.prices.shutdown))
+            self._cleanup = AsyncCleanup(actions)
+        await self._cleanup.close()
 
     def _send(self, row):
         return self.client.send(row)

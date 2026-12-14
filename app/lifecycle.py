@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 from app.background_runtime import BackgroundRuntimeController, BackgroundRuntimeStatus
+from app.infra.async_cleanup import AsyncCleanup
 from app.product import APP_VERSION
 from app.runtime import AppRuntimeServices, RuntimeRole, runtime_role_has_target
 from app.runtime import build_app_runtime_services
@@ -78,12 +79,15 @@ async def lifespan(app):
         )
         yield
     finally:
-        await _cancel_task(getattr(app.state, "background_services_task", None))
-        await _shutdown_background_services(app)
-        await _shutdown_runtime_services(app)
         remote_data = getattr(app.state, "remote_data", None)
+        actions = [
+            ("background-startup", lambda: _cancel_task(getattr(app.state, "background_services_task", None))),
+            ("background-services", lambda: _shutdown_background_services(app)),
+            ("runtime-services", lambda: _shutdown_runtime_services(app)),
+        ]
         if remote_data is not None:
-            await remote_data.close()
+            actions.append(("remote-data", remote_data.close))
+        await AsyncCleanup(actions).close()
 
 
 def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[str, object], int]:

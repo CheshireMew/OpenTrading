@@ -7,6 +7,7 @@ import math
 from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
 import numpy as np
+from app.infra.async_cleanup import AsyncCleanup
 from app.infra.market_data.chart import ChartMarketClient
 from app.infra.market_data.symbol_icons import SymbolIconClient
 
@@ -991,9 +992,19 @@ class ChartWorkspaceMarket:
 
     async def close(self):
         self._closed = True
-        await self.order_books.close()
-        await self.derivatives.close()
-        await self.ticks.close()
+        if not hasattr(self, "_cleanup"):
+            actions = [("market.requests", self._close_requests)]
+            for name in ("order_books", "derivatives", "ticks", "indices", "equities", "cross_assets", "pine_data", "seeds", "daily_history"):
+                owner = getattr(self, name)
+                if owner is not None:
+                    actions.append((f"market.{name}", owner.close))
+            if self.onchain is not None:
+                actions.append(("market.onchain", self.onchain.aclose))
+            actions.extend((("market.icons", self.icons.aclose), ("market.http", self.http.aclose)))
+            self._cleanup = AsyncCleanup(actions)
+        await self._cleanup.close()
+
+    async def _close_requests(self):
         tasks = (
             [task for task, _ in self.channels.values()]
             + list(self.replay_requests.values())
@@ -1006,14 +1017,3 @@ class ChartWorkspaceMarket:
         await asyncio.gather(*tasks, return_exceptions=True)
         self.channels.clear()
         self.bar_cache.clear()
-        await self.indices.close()
-        await self.equities.close()
-        await self.cross_assets.close()
-        await self.pine_data.close()
-        await self.seeds.close()
-        if self.daily_history is not None:
-            await self.daily_history.close()
-        if self.onchain is not None:
-            await self.onchain.aclose()
-        await self.icons.aclose()
-        await self.http.aclose()

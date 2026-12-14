@@ -48,12 +48,14 @@ export function createWorkspaceChart(deps: {
   controlsHost?: Ref<HTMLElement | undefined>
   theme: Readonly<Ref<'light' | 'dark'>>
   dirty: () => void
+  viewportDirty?: () => void
   refreshQuotes: () => void
   log: (message: string) => void
   onError: (error: unknown) => void
   onQuote?: (symbol: string, quote: { price: number; observedAt: number }) => void
   onSymbolSearch?: (query: string) => void
 }) {
+  const viewportDirty = deps.viewportDirty ?? deps.dirty
   const workspace = shallowRef<VelaWorkspace>(), symbols = ref<ChartSymbol[]>([])
   const cursor = createWorkspaceCursor({ workspace, host: deps.host })
   const activeCell = ref('c1'), activeSymbolId = ref('binance:spot:BTCUSDT'), activeTimeframe = ref('60')
@@ -221,7 +223,7 @@ export function createWorkspaceChart(deps: {
       }))
       bindWorkspaceRenderer(cell.chart, cell.host)
       WorkspaceRenderer.forHost(cell.host)?.enableTradingSettings()
-      WorkspaceRenderer.forHost(cell.host)?.onPriceScaleChange(deps.dirty)
+      WorkspaceRenderer.forHost(cell.host)?.onPriceScaleChange(viewportDirty)
       WorkspaceRenderer.forHost(cell.host)?.onPresentationChange(feature => { if (feature === 'defaultCandleSpacing') deps.dirty() })
       WorkspaceRenderer.forHost(cell.host)?.bindIndicatorInteraction({
         activate: () => workspace.value?.setActiveCell(cell.id),
@@ -469,6 +471,9 @@ export function createWorkspaceChart(deps: {
     const chart = new VelaWorkspace(deps.host.value, {
       layout: '1', symbol: velaSymbol(initial.id), timeframe: initialTimeframe, bars: 1000,
       live: true, theme: chartTheme(deps.theme.value), renderer: WorkspaceRenderer,
+      // Pine labels and tables are 2D canvases. Keep compositing in 2D so a
+      // pan doesn't upload a plot-sized texture for each layer on every frame.
+      nativeBackend: 'canvas2d',
       volume: false, timezone: 'Asia/Shanghai', watermark: false,
       animations: { ...DIRECT_CHART_MOTION, scroll: false },
       layoutMode: 'desktop', persist: false, sync: { viewport: false, crosshair: true, symbol: false, timeframe: false },
@@ -497,7 +502,7 @@ export function createWorkspaceChart(deps: {
       cellTimeframes.get(id)?.(); cellTimeframes.delete(id)
       cellHistories.get(id)?.dispose(); cellHistories.delete(id)
     })
-    disposeDrawings = installMarketDrawings(chart, deps.dirty,()=>sync.value.drawings)
+    disposeDrawings = installMarketDrawings(chart, deps.dirty,()=>sync.value.drawings,viewportDirty)
     // Keep Vela's live controls and history bindings, inside the main header.
     const controlsHost = deps.controlsHost?.value
     const nativeBar = deps.host.value.querySelector<HTMLElement>('.vela-widget-topbar')

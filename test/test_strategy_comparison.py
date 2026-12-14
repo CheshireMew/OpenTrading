@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.contracts.chart_workspace import ChartBars, ChartSymbol
 from app.domain.strategy_comparison import ForwardComparison, INITIAL, FEE, STEP, SYMBOL
-from app.domain.selected_comparison import SelectedComparison, RECIPE_VERSION, PROFILE_IDS
+from app.domain.selected_comparison import SelectedComparison, TRACKING_VERSION, TRACKING_PROFILES
 from app.infra.persistence.strategy_comparison_repository import StrategyComparisonRepository, ComparisonConflict
 from app.public_site import public_route
 from app.routers.strategy_comparison import router, service
@@ -280,6 +280,42 @@ async def test_dormant_runtime_and_reads_do_not_start_or_request_market(installe
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replace_recipe", [False, True])
+async def test_ema_long_backlog_checkpoints_and_resumes_after_restart(installed_database_runtime, monkeypatch, replace_recipe):
+    from app.domain.comparison_ema20_channel import KEY, STEP as EMA_STEP
+    from app.domain import comparison_ema20_channel
+
+    market = FakeMarket()
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    await runtime.begin()
+    initial = repo.read()
+    if replace_recipe:
+        # The old checkpoint above comes from the actual old-version producer.
+        # Upgrade the consumer's version to exercise its persisted replay path.
+        version = comparison_ema20_channel.VERSION + "-upgrade"
+        monkeypatch.setattr(comparison_ema20_channel, "VERSION", version)
+        monkeypatch.setattr("app.services.strategy_comparison_runtime.EMA_VERSION", version)
+    benchmark_fills = [f for f in repo.fills() if f['sleeve'] == 'buy_hold']
+    market.rows = history() + [bar(i, 160, closed=i < 801) for i in range(600, 802)]
+    market.now = BASE + 801 * STEP + 5000
+    try:
+        await runtime.tick()
+    except ValueError as exc:
+        assert '补跑' in str(exc)
+    checkpoint = repo.read()
+    assert checkpoint['state'][KEY]['through'] > initial['state'][KEY]['through'] + 7000 * EMA_STEP
+    restarted = StrategyComparisonRuntime(StrategyComparisonRepository(installed_database_runtime), market, clock=lambda: market.now)
+    await restarted.tick()
+    saved = repo.read()
+    assert market.now - saved['state'][KEY]['observed_at'] <= 120_000
+    assert saved['started_at'] == initial['started_at']
+    assert [f for f in repo.fills(limit=1000) if f['sleeve'] == 'buy_hold'] == benchmark_fills
+    await restarted.stop_tracking()
+    assert repo.read()['status'] == 'stopped'
+
+
+@pytest.mark.asyncio
 async def test_runtime_recovers_positions_without_redeposit_after_restart(installed_database_runtime):
     market = FakeMarket()
     repo = StrategyComparisonRepository(installed_database_runtime)
@@ -307,7 +343,7 @@ async def test_runtime_recovers_positions_without_redeposit_after_restart(instal
 async def test_selected_upgrade_replays_original_run_and_keeps_benchmark(installed_database_runtime):
     market = FakeMarket()
     original_start = market.now
-    expected = SelectedComparison.create(started_at=original_start, price=160, warmup=history())
+    expected = SelectedComparison.create(started_at=original_start, price=160, warmup=history(), tracking=True)
     original = ForwardComparison.create(started_at=original_start, price=160, warmup=history())
     legacy = deepcopy(original.state)
     legacy['accounts'].pop('neutral')
@@ -335,8 +371,8 @@ async def test_selected_upgrade_replays_original_run_and_keeps_benchmark(install
         actual = saved['state']['accounts'][key]
         assert {k:v for k,v in actual.items() if k != 'max_drawdown_pct'} == {k:v for k,v in account.items() if k != 'max_drawdown_pct'}
         assert actual['max_drawdown_pct'] >= account['max_drawdown_pct']
-    assert saved['state']['recipe_version'] == RECIPE_VERSION
-    assert saved['state']['profiles'] == PROFILE_IDS
+    assert saved['state']['recipe_version'] == TRACKING_VERSION
+    assert saved['state']['profiles'] == TRACKING_PROFILES
     assert saved['state']['legs'] == expected.state['legs']
     fills = repo.fills(limit=100)
     neutral = [fill for fill in fills if fill['sleeve'] == 'neutral']
@@ -384,20 +420,20 @@ async def test_selected_upgrade_replays_aroon_entries_once_and_tracks_minute_quo
                bar(601, 174, open=170, low=169, closed=False)]
     market.rows = history()+candles
     market.now = candles[-1]['time']+5000
-    expected = SelectedComparison.create(started_at=original.state['started_at'], price=160, warmup=history())
+    expected = SelectedComparison.create(started_at=original.state['started_at'], price=160, warmup=history(), tracking=True)
     for b in candles:
         expected.process(b, observed_at=b['closeTime'] if b['closed'] else market.now)
     runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
     await runtime.tick()
     saved = repo.read()
     assert saved['started_at'] == original.state['started_at']
-    assert saved['state']['recipe_version'] == RECIPE_VERSION
-    assert set(saved['state']['legs']) >= {'aroon_v2_70', 'aroon_v2_80', 'aroon_v2_90'}
+    assert saved['state']['recipe_version'] == TRACKING_VERSION
+    assert set(saved['state']['legs']) >= {'aroon_v2_82'}
     for key in ('donchian','momentum','neutral','supertrend','buy_hold'):
         assert saved['state']['accounts'][key] == expected.state['accounts'][key]
     fills = repo.fills(limit=100)
     entries = [f for f in fills if f['sleeve']=='aroon_v2' and f['kind']=='entry']
-    assert len(entries) == 3
+    assert len(entries) == 1
     assert sum(f['quantity']*f['price'] for f in entries) == pytest.approx(INITIAL)
     assert sum(f['fee'] for f in entries) == pytest.approx(45.)
     # Additional minute observations use the real recorded quote, including

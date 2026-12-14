@@ -23,6 +23,7 @@ export function createWorkspaceLayouts(deps: {
   const pending = new Map<string, LayoutData>(), observed = new Map<string, LayoutData>()
   const bases = new Map<string, WorkspaceDocument | undefined>()
   const timers = new Map<string, ReturnType<typeof setTimeout>>()
+  let viewportTimer: ReturnType<typeof setTimeout> | undefined
   const document = (id: string) => layouts.value.find(item => item.id === id)
   const baseDocument = (id: string) => bases.has(id) ? bases.get(id) : document(id)
   function remember(saved: WorkspaceDocument) { layouts.value = [saved, ...layouts.value.filter(item => item.id !== saved.id)] }
@@ -43,6 +44,8 @@ export function createWorkspaceLayouts(deps: {
   }
   function capture() {
     if (!ready || restoring || disposed) return
+    clearTimeout(viewportTimer)
+    viewportTimer = undefined
     const data = deps.snapshot(), id = layoutId.value
     if (!data) return
     const snapshot = copy(data)
@@ -54,6 +57,17 @@ export function createWorkspaceLayouts(deps: {
     void draft(id, snapshot, true).catch(deps.onError)
   }
   function dirty() { capture(); if (pending.has(layoutId.value)) schedule(layoutId.value) }
+  // A pan or price-scale drag can fire on every frame. Serializing the entire
+  // workspace (including Pine sources) and writing a local draft must wait
+  // until the gesture settles. Edits, saveNow and disposal still capture now.
+  function viewportDirty() {
+    if (!ready || restoring || disposed) return
+    clearTimeout(viewportTimer)
+    viewportTimer = setTimeout(dirty, 160)
+  }
+  function finishViewport() {
+    if (viewportTimer !== undefined) dirty()
+  }
   async function flush(id: string) {
     // Vela debounces state:changed. Read the live chart before a queued write
     // so an indicator closed during that gap cannot be saved as still open.
@@ -117,6 +131,7 @@ export function createWorkspaceLayouts(deps: {
     try {
       const documents = await chartApi.documents('layouts'), selected = documents.find(item => item.id === id)
       if (!selected || disposed || epoch !== selectionEpoch) return
+      finishViewport()
       const local = pending.get(id)
       const merged = local ? mergeLayout(baseDocument(id)?.data ?? {}, local, selected.data) : selected.data
       layouts.value = documents
@@ -139,6 +154,7 @@ export function createWorkspaceLayouts(deps: {
       if (disposed) return
       remember(saved)
       if (epoch !== selectionEpoch) return
+      finishViewport()
       layoutId.value = saved.id
       observed.set(saved.id, copy(data))
       await writeDraft('last-layout', saved.id)
@@ -221,6 +237,7 @@ export function createWorkspaceLayouts(deps: {
     await saveNow()
     const incoming=await chartApi.documents('layouts')
     if(disposed)return
+    finishViewport()
     const id=layoutId.value,selected=incoming.find(item=>item.id===id),local=pending.get(id),previous=document(id)
     layouts.value=incoming
     if(selected){
@@ -258,5 +275,5 @@ export function createWorkspaceLayouts(deps: {
     // new revision or overwrite another window's more recent preferences.
     for (const id of pending.keys()) void enqueue(id)
   }
-  return { layouts, layoutId, saveStatus, managing, renameLayout, deleteLayout, dirty, saveNow, saveAsLayout, switchLayout, initialize, refreshSynced, dispose }
+  return { layouts, layoutId, saveStatus, managing, renameLayout, deleteLayout, dirty, viewportDirty, saveNow, saveAsLayout, switchLayout, initialize, refreshSynced, dispose }
 }

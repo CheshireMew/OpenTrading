@@ -5,6 +5,7 @@ import asyncio
 import json
 import subprocess
 import time
+from app.infra.async_cleanup import AsyncCleanup
 
 from app.contracts.chart_alerts import TechnicalSpec, TechnicalPreview
 from app.contracts.chart_tpo import TpoCheckpoint
@@ -25,6 +26,8 @@ class ChartTechnicalAlerts:
         self.slots = slots if slots is not None else asyncio.Semaphore(settings.PINE_RUN_CONCURRENCY)
         self.timeout = timeout or settings.PINE_RUN_TIMEOUT_SECONDS
         self.processes = set()
+        self._jobs = {}
+        self.tasks = set()
         self.closed = False
 
     async def history(self, symbol, spec, end, *, after=None):
@@ -121,6 +124,14 @@ class ChartTechnicalAlerts:
         return info, bars
 
     async def compute(self, symbol, spec: TechnicalSpec, *, after=None, end=None, adopt=False, checkpoint=None):
+        task = asyncio.current_task()
+        self.tasks.add(task)
+        try:
+            return await self._compute(symbol, spec, after=after, end=end, adopt=adopt, checkpoint=checkpoint)
+        finally:
+            self.tasks.discard(task)
+
+    async def _compute(self, symbol, spec: TechnicalSpec, *, after=None, end=None, adopt=False, checkpoint=None):
         if self.closed:
             raise ValueError("技术警报计算服务已关闭")
         async with self.slots:
@@ -208,18 +219,11 @@ class ChartTechnicalAlerts:
                 raise ValueError("技术警报计算超时，已终止对应进程") from exc
             finally:
                 if process:
-                    if process.poll() is None:
-                        process.terminate()
-                    try:
-                        await asyncio.to_thread(process.wait, timeout=5)
-                    except subprocess.TimeoutExpired:
-                        process.kill()
-                        await asyncio.to_thread(process.wait)
-                    self.processes.discard(process)
-                    for stream in (process.stdout, process.stderr):
-                        if stream:
-                            stream.close()
-                if job:
+                    self.processes.add(process)
+                    if job:
+                        self._jobs[process] = job
+                    await self._close_process(process)
+                elif job:
                     job.close()
 
     async def preview(self, symbol, spec):
@@ -227,6 +231,38 @@ class ChartTechnicalAlerts:
 
     async def close(self):
         self.closed = True
-        for process in self.processes.copy():
+        if not hasattr(self, "_cleanup"):
+            self._cleanup = AsyncCleanup((("technical.requests", self._close_requests),))
+        await self._cleanup.close()
+
+    async def _close_requests(self):
+        tasks = list(self.tasks)
+        for task in tasks:
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await AsyncCleanup((
+            (f"technical.process.{process.pid}", lambda process=process: self._close_process(process))
+            for process in self.processes.copy()
+        )).close()
+
+    async def _close_process(self, process):
+        try:
             if process.poll() is None:
                 process.terminate()
+            try:
+                await asyncio.to_thread(process.wait, timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                await asyncio.to_thread(process.wait)
+        finally:
+            # Releasing the Windows job is required even if terminate/wait
+            # fails; a later close can still retry the retained process handle.
+            job = self._jobs.get(process)
+            if job:
+                job.close()
+        for stream in (process.stdout, process.stderr):
+            if stream:
+                stream.close()
+        self.processes.discard(process)
+        self._jobs.pop(process, None)

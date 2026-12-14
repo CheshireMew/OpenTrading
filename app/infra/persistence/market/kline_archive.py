@@ -60,7 +60,7 @@ class KlineArchive:
             raise RuntimeError("K-line archive path is outside its configured directory")
         return path
 
-    def write_verified(self, symbol: str, timeframe: str, rows) -> KlineArchiveSegment:
+    def write_verified(self, symbol: str, timeframe: str, rows, *, provenance: dict | None = None) -> KlineArchiveSegment:
         if not rows:
             raise ValueError("Cannot archive an empty batch")
         identity = content_hash(symbol, timeframe, rows)
@@ -72,20 +72,29 @@ class KlineArchive:
         # verification and database maintenance. No copies of the full DB.
         if disk_usage(path.parent).free < max(64 * 1024 * 1024, len(rows) * 256):
             raise RuntimeError("Insufficient disk space for a verified K-line archive batch")
+        metadata = {b"opentrading.kline_archive": b"1", b"symbol": symbol.encode(),
+                    b"timeframe": timeframe.encode(), b"content_sha256": identity.encode()}
+        if provenance:
+            metadata[b"opentrading.source"] = json.dumps(provenance, sort_keys=True).encode()
+            metadata[b"source"] = provenance["source"].encode()
+            if provenance.get("cross_venue_supplement"):
+                metadata.update({b"cross_venue_supplement": b"1", b"source_market": b"spot",
+                                 b"source_exchange": provenance["source"].encode(),
+                                 b"supplement_for": provenance["target"].encode()})
         if not path.exists():
             temporary = path.with_suffix(".parquet.pending")
             table = pa.Table.from_arrays(
                 [pa.array([row[i] for row in rows], type=field.type) for i, field in enumerate(SCHEMA)],
                 schema=SCHEMA,
-            ).replace_schema_metadata({b"opentrading.kline_archive": b"1",
-                                       b"symbol": symbol.encode(), b"timeframe": timeframe.encode(),
-                                       b"content_sha256": identity.encode()})
+            ).replace_schema_metadata(metadata)
             pq.write_table(table, temporary, compression="zstd", compression_level=9,
                            row_group_size=16_384, write_statistics=True)
             with temporary.open("r+b") as stream:
                 os.fsync(stream.fileno())
             temporary.replace(path)
         # Read the durable file back, checking every bit, before a DB row can move.
+        if provenance and pq.ParquetFile(path).schema_arrow.metadata != metadata:
+            raise RuntimeError(f"K-line archive source conflict: {path}")
         restored = self.read_path(path)
         if len(restored) != len(rows) or content_hash(symbol, timeframe, restored) != identity:
             raise RuntimeError(f"K-line archive round-trip failed: {path}")

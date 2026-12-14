@@ -5,6 +5,8 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import re
@@ -36,19 +38,38 @@ HEALTH_DETAILS = {
 
 
 class SessionLog:
-    def __init__(self, folder):
+    def __init__(self, folder, *, max_bytes=10 * 1024 * 1024, max_files=6):
+        if max_bytes < 256 or max_files < 1:
+            raise ValueError("Launcher logs require at least 256 bytes and one file")
         folder.mkdir(parents=True, exist_ok=True)
-        self.path = folder / (datetime.now().strftime('%Y%m%d-%H%M%S') + f'-{os.getpid()}.log')
-        self.file = self.path.open('a', encoding='utf8', buffering=1)
+        self.path = folder / 'launcher.log'
+        self.max_bytes = max_bytes
+        self.file = RotatingFileHandler(self.path, maxBytes=max_bytes, backupCount=max_files-1, encoding='utf8')
         self.lock = threading.Lock()
 
     def write(self, label, message, *, console=True):
         line = ANSI.sub('', str(message)).rstrip()
         if not line:
             return
-        rendered = f'{datetime.now():%H:%M:%S} [{label}] {line}'
+        rendered = f'{datetime.now():%Y-%m-%d %H:%M:%S} [{label}] {line}'
+        encoded = rendered.encode('utf8')
+        budget = self.max_bytes - len(os.linesep.encode())
+        if len(encoded) > budget:
+            marker = ' …[日志过长，已截断]… '
+            remaining = budget - len(marker.encode('utf8'))
+            head = remaining // 3
+            rendered = (encoded[:head].decode('utf8', errors='ignore') + marker
+                        + encoded[-(remaining-head):].decode('utf8', errors='ignore'))
         with self.lock:
-            self.file.write(rendered + '\n')
+            # The standard handler counts characters before rollover. Account
+            # for actual UTF-8 bytes so Chinese diagnostics obey the same cap.
+            if self.file.stream.tell() + len(rendered.encode('utf8')) + len(os.linesep.encode()) > self.max_bytes:
+                if self.file.backupCount:
+                    self.file.doRollover()
+                else:
+                    self.file.stream.seek(0)
+                    self.file.stream.truncate()
+            self.file.emit(logging.LogRecord('launcher', logging.INFO, '', 0, rendered, (), None))
             if console:
                 try:
                     print(rendered, flush=True)
@@ -213,8 +234,8 @@ class Launcher:
         self.log.write('缓存', '使用有容量上限的进程内存缓存。')
         self.run_step('数据库', [sys.executable, '-m', 'scripts.prepare_db'])
         if self.settings.uses_remote_data:
-            self.log.write('数据', f'策略跟踪与公共行情读取 {self.settings.REMOTE_DATA_SERVER_URL}，'
-                           f'每 {self.settings.REMOTE_DATA_REFRESH_SECONDS // 60} 分钟更新，本地保留最近结果。')
+            self.log.write('数据', f'策略跟踪、市场指标和币安全市场快照读取 {self.settings.REMOTE_DATA_SERVER_URL}，'
+                           f'每 {self.settings.REMOTE_DATA_REFRESH_SECONDS // 60} 分钟更新。K 线由本地服务读取，缺口按需从行情源补齐。')
         self.start_api()
         self.wait_ready('API', self.api_url + '/health/live')
         self.start_child('后台', [sys.executable, '-m', 'scripts.run_background_runtime', '--report-ready'], env={'APP_RUNTIME_ROLE':'background'})

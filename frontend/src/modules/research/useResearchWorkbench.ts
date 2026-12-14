@@ -37,6 +37,7 @@ export const useResearchWorkbench = () => {
   rememberPreferences('research-workbench-selection', { activeWatchlistId, activeItemId })
   const notesLoading = ref(false), notesTotal = ref(0), notesOffset = ref(0)
   let notesGeneration = 0
+  let notesSymbol: string | undefined
 
   const watchlists = computed(() => workbench.value.watchlists || [])
   const activeWatchlists = computed(() => watchlists.value.filter((item) => !item.archivedAt))
@@ -58,6 +59,7 @@ export const useResearchWorkbench = () => {
 
   const loadNotes = async (reset = false) => {
     const symbol = activeItem.value?.symbol
+    notesSymbol = symbol
     const generation = ++notesGeneration
     if (!symbol) { workbench.value.notes = []; notesTotal.value = notesOffset.value = 0; notesLoading.value = false; return }
     const offset = reset ? 0 : notesOffset.value
@@ -72,7 +74,11 @@ export const useResearchWorkbench = () => {
       if (generation === notesGeneration) error.value = apiErrorMessage(cause, '研究笔记加载失败')
     } finally { if (generation === notesGeneration) notesLoading.value = false }
   }
-  watch(() => activeItem.value?.symbol, () => { void loadNotes(true) })
+  // load() sets the selection and starts its own refresh before Vue flushes
+  // the watcher. Only a subsequent change of selection needs another read.
+  watch(() => activeItem.value?.symbol, symbol => {
+    if (symbol !== notesSymbol) void loadNotes(true)
+  })
   onScopeDispose(() => { notesGeneration++ })
 
   const load = async () => {

@@ -30,6 +30,8 @@ BUNDLED_LIBRARIES = (
     "frontend/src/modules/chartWorkspace/pineDataCompat.mjs",
     "frontend/src/modules/chartWorkspace/pineVaripCompat.mjs",
     "frontend/src/modules/chartWorkspace/pineTickRuntime.mjs",
+    "frontend/src/modules/chartWorkspace/pineChartTail.mjs",
+    "frontend/src/modules/chartWorkspace/indicatorHistory.mjs",
     "frontend/src/modules/chartWorkspace/pineTickRequests.mjs",
     "frontend/src/modules/chartWorkspace/pineSeedCompat.mjs",
     "frontend/src/modules/chartWorkspace/footprint.mjs",

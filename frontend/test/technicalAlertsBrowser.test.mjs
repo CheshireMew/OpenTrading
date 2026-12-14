@@ -149,6 +149,34 @@ test('browser monitoring triggers saved conditions off-chart and expires rules w
   }finally{await page.close()}
 })
 
+test('mixed technical alerts share market reads and only poll due rules',browser,async()=>{
+  session??=await browserSession({publicSite:false});const page=await session.page(await session.context())
+  try{
+    const result=await page.evaluate(`
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {evaluateBrowserTechnicalAlerts}=await import('/src/modules/research/browserTechnicalAlerts.ts');
+      const {researchTransaction,researchPut}=await import('/src/modules/personal/browserResearchStore.ts');
+      await researchTransaction('readwrite',async tx=>{
+        for(const [i,timeframe] of ['1h','1h','1h','1s'].entries()){
+          const spec={version:1,kind:'conditions',combine:'all',timeframe,conditions:[{left:'close',right:'number',value:100,operator:'gt'}]};
+          await researchPut(tx,'alerts',{id:String(i),version:1,enabled:true,configuration:{chartSymbolId:'TEST',technical:JSON.stringify(spec)}});
+        }
+      });
+      const now=Date.now,initial=now(),calls=[],samples=[];
+      chartApi.replayBars=async q=>{calls.push(q.timeframe);return {bars:[]}};
+      try{
+        for(const second of [0,1,9,10]){
+          Date.now=()=>initial+second*1000;
+          await evaluateBrowserTechnicalAlerts(new AbortController().signal,()=>{});
+          samples.push(calls.splice(0).sort());
+        }
+        return samples;
+      }finally{Date.now=now}
+    `)
+    assert.deepEqual(result,[['1h','1s'],['1s'],['1s'],['1h','1s']])
+  }finally{await page.close()}
+})
+
 test('second technical alerts process consecutive closes before the ordinary polling interval',browser,async()=>{
   session??=await browserSession({publicSite:false});const page=await session.page(await session.context())
   try{

@@ -98,7 +98,9 @@ def read(session, run_id, first, last, limit):
     # blocks use summaries; incomplete edges descend to their exact minute rows.
     left, right, level = first // 60_000, last // 60_000 + 1, 0
     if right - left > limit:
-        while level < LEVELS and (right - left + 4 ** level - 1) // 4 ** level * MAX_REPRESENTATIVES > limit:
+        # Extrema from different lines often share timestamps. Read one finer
+        # level, then enforce the response cap after those overlaps are merged.
+        while level < LEVELS and (right - left + 4 ** level - 1) // 4 ** level * MAX_REPRESENTATIVES > limit * 4:
             level += 1
     blocks = {}
     while left < right:

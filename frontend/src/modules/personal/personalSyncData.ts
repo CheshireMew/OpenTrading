@@ -1,4 +1,4 @@
-import {idbValue,personalTransaction} from './browserDatabase'
+import {idbValue,personalTransaction,markSyncChange,SYNC_CHANGE_KEY} from './browserDatabase'
 import {isBackupPreference} from './browserPreferences'
 import {getLocalStorage} from '@/utils/storage'
 import {canonicalSyncValue,syncValueHash,type SyncConnection} from './personalSyncCrypto'
@@ -8,7 +8,7 @@ import type {WorkspaceDocument} from '@/modules/chartWorkspace/generatedContract
 export const SYNC_CONFIG_KEY='personal-sync'
 export const SYNC_BASE_PREFIX='personal-sync-base:'
 export type PersonalSyncConfiguration=SyncConnection&{device:string;session?:string;lastAt:number;revision:number;bytesUsed:number}
-export type SyncDataSnapshot={objects:Record<string,any>;hashes:SyncHashes;deleted:Set<string>;programDefaults:Set<string>}
+export type SyncDataSnapshot={objects:Record<string,any>;hashes:SyncHashes;deleted:Set<string>;programDefaults:Set<string>;stamp?:string}
 type DocumentKind='layouts'|'watchlists'|'scripts'
 type PortableDocument=Omit<WorkspaceDocument,'version'>
 const kinds=['layouts','watchlists','scripts']
@@ -30,13 +30,41 @@ export function watchPersonalSyncConnection(activate:()=>Promise<unknown>){
   return ()=>channel?.close()
 }
 
+function localPreferences(){
+  const storage=getLocalStorage(),values:Record<string,string>=Object.create(null)
+  if(storage)for(let index=0;index<storage.length;index++){
+    const key=storage.key(index);if(key&&isSyncPreference(key)){const value=storage.getItem(key);if(value!==null)values[preferenceKey(key)]=value}
+  }
+  return values
+}
+
+// Only a completed round with no outstanding local apply can be reused.
+// Preferences live outside IndexedDB and may change without a storage event.
+let settled:{session:string;revision:number;stamp?:string;preferences:string}|undefined
+export async function acknowledgeUnchanged(configuration:PersonalSyncConfiguration,revision:number){
+  const previous=settled
+  if(!previous||previous.session!==configuration.session||previous.revision!==revision||configuration.revision!==revision)return false
+  const {waitForWorkspaceWrites}=await import('@/modules/chartWorkspace/api')
+  await waitForWorkspaceWrites()
+  return personalTransaction(['metadata'],'readwrite',async tx=>{
+    const store=tx.objectStore('metadata')
+    const current=await idbValue<PersonalSyncConfiguration|undefined>(store.get(SYNC_CONFIG_KEY))
+    if(current?.session!==previous.session||current.revision!==revision||
+      await idbValue(store.get(SYNC_CHANGE_KEY))!==previous.stamp||await idbValue(store.get('personal-sync-preferences'))||
+      canonicalSyncValue(localPreferences())!==previous.preferences)return false
+    store.put({...current,lastAt:Date.now()},SYNC_CONFIG_KEY)
+    return true
+  })
+}
+
 export async function captureSyncData():Promise<SyncDataSnapshot>{
+  settled=undefined
   await applySyncPreferences()
   const {browserWorkspaceDocuments,waitForWorkspaceWrites,request}=await import('@/modules/chartWorkspace/api')
-  await waitForWorkspaceWrites();await browserWorkspaceDocuments.snapshot()
+  await waitForWorkspaceWrites();await browserWorkspaceDocuments.ready()
   const defaults=await(initialWatchlists??=request<WorkspaceDocument[]>('/defaults/watchlists',{},5000).catch(()=>{initialWatchlists=undefined;return []}))
   const objects:Record<string,any>=Object.create(null),deleted=new Set<string>(),programDefaults=new Set<string>()
-  await personalTransaction(['documents','metadata'],'readonly',async tx=>{
+  const stamp=await personalTransaction(['documents','metadata'],'readonly',async tx=>{
     const documents=await idbValue<any[]>(tx.objectStore('documents').getAll())
     for(const row of documents)if(!row.archived&&!row.document.readonly){
       const key=documentKey(row.kind,row.id);objects[key]=portable(row.document)
@@ -49,14 +77,12 @@ export async function captureSyncData():Promise<SyncDataSnapshot>{
       if(name.startsWith(removedPrefix))deleted.add(name.slice(removedPrefix.length))
       if(name.startsWith(conflictPrefix))objects[name.slice(conflictPrefix.length)]=values[index]
     })
+    return values[keys.indexOf(SYNC_CHANGE_KEY)] as string|undefined
   })
-  const storage=getLocalStorage()
-  if(storage)for(let index=0;index<storage.length;index++){
-    const key=storage.key(index);if(key&&isSyncPreference(key)){const value=storage.getItem(key);if(value!==null)objects[preferenceKey(key)]=value}
-  }
+  Object.assign(objects,localPreferences())
   const hashes:SyncHashes=Object.fromEntries(await Promise.all(Object.entries(objects).map(async([key,value])=>[key,await syncValueHash(value)])))
   for(const key of Object.keys(objects))deleted.delete(key)
-  return {objects,hashes,deleted,programDefaults}
+  return {objects,hashes,deleted,programDefaults,stamp}
 }
 
 export function syncForkKey(key:string,hash:string){
@@ -92,17 +118,21 @@ export async function applySyncData(configuration:PersonalSyncConfiguration,capt
   for(const [key,value] of Object.entries(objects))validateSyncData(key,value)
   const changed:string[]=[],preferences:Record<string,string|null>={}
   const savedBase={...base}
-  await personalTransaction(['documents','revisions','metadata','drafts'],'readwrite',async tx=>{
+  const checkpoint=await personalTransaction(['documents','revisions','metadata','drafts'],'readwrite',async tx=>{
     const metadata=tx.objectStore('metadata'),current=await idbValue<PersonalSyncConfiguration|undefined>(metadata.get(SYNC_CONFIG_KEY))
     if(!current||current.vault!==configuration.vault||current.secret!==configuration.secret||current.session!==configuration.session)return
+    // An intervening write can introduce an entirely new document outside
+    // the captured keys. Never acknowledge that change as already uploaded.
+    let stable=await idbValue(metadata.get(SYNC_CHANGE_KEY))===captured.stamp
     const documents=tx.objectStore('documents'),revisions=tx.objectStore('revisions')
     for(const [key,hash] of Object.entries(hashes)){
       const choice=choices[key],parts=key.split('/'),value=objects[key]
       if(parts[0]==='doc'){
         const kind=parts[1] as DocumentKind,id=decodeURIComponent(parts[2]!),old=await idbValue<any>(documents.get([kind,id]))
         const live=old&&!old.archived?portable(old.document):undefined
-        if(old?.document.readonly)continue
+        if(old?.document.readonly){stable=false;continue}
         if(!same(live,captured.objects[key])){
+          stable=false
           if(choice?.source==='local'&&!choice.original)savedBase[key]=hash
           continue
         }
@@ -121,20 +151,26 @@ export async function applySyncData(configuration:PersonalSyncConfiguration,capt
         if(same(live,captured.objects[key])&&!same(live,value)){preferences[name]=hash===null?null:value;changed.push(key)}
       }else if(parts[0]==='conflict'){
         const live=await idbValue(metadata.get(conflictPrefix+key))
-        if(!same(live,captured.objects[key]))continue
+        if(!same(live,captured.objects[key])){stable=false;continue}
         savedBase[key]=hash
         if(hash===null)metadata.delete(conflictPrefix+key)
         else metadata.put(value,conflictPrefix+key)
         if(!same(live,value))changed.push(key)
       }
     }
+    const stamp=changed.length?markSyncChange(tx):captured.stamp
     metadata.put(savedBase,SYNC_BASE_PREFIX+configuration.vault)
-    metadata.put({...current,...server,lastAt:Date.now()},SYNC_CONFIG_KEY)
+    metadata.put({...current,revision:server.revision,bytesUsed:server.bytesUsed,lastAt:Date.now()},SYNC_CONFIG_KEY)
     // Recover a committed preference change even if the tab closes before its
     // localStorage mirror is updated. The expected value protects newer edits.
     if(Object.keys(preferences).length)metadata.put({vault:configuration.vault,preferences,expected:Object.fromEntries(Object.keys(preferences).map(key=>[key,captured.objects[preferenceKey(key)]??null]))},'personal-sync-preferences')
+    if(stable&&current.session)return {session:current.session,revision:server.revision,stamp}
   })
   await applySyncPreferences()
+  if(checkpoint){
+    const expected=Object.fromEntries(Object.entries(objects).filter(([key])=>key.startsWith('pref/')))
+    settled={...checkpoint,preferences:canonicalSyncValue(expected)}
+  }
   return changed
 }
 
@@ -167,6 +203,7 @@ export function validateSyncPreferenceCopies(copies:unknown):asserts copies is {
 }
 export async function restoreSyncPreferenceCopies(tx:IDBTransaction,copies:{id:string;key:string;value:string}[]){
   const store=tx.objectStore('metadata')
+  if(copies.length)markSyncChange(tx)
   for(const copy of copies){
     let id=copy.id
     const previous=await idbValue(store.get(conflictPrefix+id)),removed=await idbValue(store.get(removedPrefix+id))
@@ -181,5 +218,5 @@ export async function restoreSyncPreferenceConflict(id:string){
   const key=decodeURIComponent(value.key.slice(5)),storage=getLocalStorage()
   if(!isSyncPreference(key)||!storage)return
   storage.setItem(key,value.value);window.dispatchEvent(new StorageEvent('storage',{key,newValue:value.value}))
-  await personalTransaction(['metadata'],'readwrite',tx=>{tx.objectStore('metadata').delete(conflictPrefix+id);tx.objectStore('metadata').put(Date.now(),removedPrefix+id)})
+  await personalTransaction(['metadata'],'readwrite',tx=>{markSyncChange(tx);tx.objectStore('metadata').delete(conflictPrefix+id);tx.objectStore('metadata').put(Date.now(),removedPrefix+id)})
 }

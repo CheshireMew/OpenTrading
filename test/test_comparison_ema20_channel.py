@@ -79,6 +79,39 @@ def test_gap_loss_starts_24_observed_bar_cooldown_and_discards_pending_entry():
     assert not e.account["quantity"] and e.account["pending"] is None
 
 
+def test_partial_ema_checkpoint_reconciles_trailing_fills_without_future_valuation(installed_database_runtime):
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    start = 650 * STEP
+    broker = SelectedComparison.create(started_at=start, price=160.0, warmup=[])
+    repo.create(broker)
+    broker.fills.clear()
+    broker.mark(200.0, start + 20 * 60_000)
+    repo.commit(1, broker, [repo.sample(broker)])
+    before = repo.curve()
+    benchmark = [fill for fill in repo.fills() if fill['sleeve'] == 'buy_hold']
+    ema = Ema20Channel.attach(broker, [], require_ready=False)
+    ema._open(1, 160.0, start + 60_000)
+    ema.mark(165.0, start + 5 * 60_000)
+    repo.commit_ema(2, broker, cash=INITIAL, quantity=0.0, since=start, peak=INITIAL,
+                    drawdown=0.0, replace=True, until=start + 5 * 60_000)
+    checkpoint = repo.read()
+    assert checkpoint['state'][KEY]['observed_at'] == start + 5 * 60_000
+    assert repo.curve()[-1][KEY] is None
+    previous_cash, previous_quantity = ema.account['cash'], ema.account['quantity']
+    broker.fills.clear()
+    ema._close(170.0, start + 10 * 60_000, 'signal')
+    ema.mark(200.0, broker.state['observed_at'])
+    repo.commit_ema(3, broker, cash=previous_cash, quantity=previous_quantity, since=start + 5 * 60_000,
+                    peak=ema.account['peak'], drawdown=ema.account['max_drawdown_pct'])
+    expected_cash = INITIAL / (1 + FEE) / 160 * 170 * (1 - FEE)
+    assert repo.read()['state']['accounts'][KEY]['cash'] == pytest.approx(expected_cash)
+    after = repo.curve()
+    assert after[-1][KEY] == pytest.approx((expected_cash / INITIAL - 1) * 100)
+    assert [{k: v for k, v in row.items() if k != KEY} for row in before] == [
+        {k: v for k, v in row.items() if k != KEY} for row in after]
+    assert [fill for fill in repo.fills() if fill['sleeve'] == 'buy_hold'] == benchmark
+
+
 def test_ema_replay_replaces_only_its_ledger_and_uses_original_minute_quotes(installed_database_runtime):
     repo = StrategyComparisonRepository(installed_database_runtime)
     broker = SelectedComparison.create(started_at=650 * STEP, price=160.0, warmup=[])

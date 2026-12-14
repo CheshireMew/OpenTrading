@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -47,38 +48,53 @@ async def test_remote_scheduler_skips_unrequested_indicators_and_keeps_explicit_
 
 
 @pytest.mark.asyncio
-async def test_periodic_refresh_skips_old_windows_and_post_calculations_and_advances_one_shared_chart_head(tmp_path):
+async def test_periodic_refresh_only_reloads_live_collections_and_the_active_ledger(tmp_path):
     now, calls = [1_800_000_000.0], []
+
     def server(request):
         calls.append(request)
-        return httpx.Response(200, json={'accounts': [], 'points': [], 'value': len(calls)})
-    gateway = RemoteDataGateway('https://shared.example', RemoteDataCache(tmp_path/'cache.sqlite3'),
-        clock=lambda: now[0], transport=httpx.MockTransport(server))
+        return httpx.Response(200, json={"accounts": [], "points": [], "value": len(calls)})
+
+    gateway = RemoteDataGateway("https://shared.example", RemoteDataCache(tmp_path / "cache.sqlite3"),
+                                clock=lambda: now[0], transport=httpx.MockTransport(server))
     try:
         await gateway.start()
-        for index in range(20):
-            await gateway.read('GET', '/api/v1/chart-workspace/bars',
-                f'symbol=BTCUSDT&timeframe=1m&end={1700000000000 + index*60000}', b'', 'chart_bars')
-        calculation = ('POST', '/api/v1/tools/dca/simulate', '', b'{"days":365}', 'dca_simulate')
-        await gateway.read(*calculation)
-        async def head():
-            return await gateway.read('GET', '/api/v1/chart-workspace/bars',
-                f'symbol=BTCUSDT&timeframe=1m&end={int(now[0]*1000)}', b'', 'chart_bars')
-        first = (await head()).body
+        for index in range(5):
+            await gateway.read("GET", "/api/v1/strategy-comparison/curve",
+                               f"until={1700000000000 + index * 60000}", b"", "get_strategy_comparison_curve")
+        await gateway.read("GET", "/api/v1/strategy-comparison/history", "", b"", "get_strategy_comparison_history")
+        indicators = ("GET", "/api/v1/indicators", "days=30", b"", "get_market_indicators")
+        first = await gateway.read(*indicators)
         now[0] += 10
-        assert (await head()).body == first  # wall-clock URLs share a snapshot
+        assert (await gateway.read(*indicators)).body == first.body
         before = len(calls)
         now[0] += 1800
         await gateway.update()
         refreshed = calls[before:]
-        assert len(refreshed) == 4  # three ledger reads and one chart head
-        assert all(request.method == 'GET' for request in refreshed)
-        bars = [request for request in refreshed if request.url.path.endswith('/bars')]
-        assert len(bars) == 1 and int(bars[0].url.params['end']) == int(now[0]*1000)
-        await gateway.read(*calculation)  # explicit demand may recompute stale input
-        assert len(calls) == before + 5
+        assert len(refreshed) == 4
+        assert {request.url.path for request in refreshed} == {
+            "/api/v1/strategy-comparison", "/api/v1/strategy-comparison/curve",
+            "/api/v1/strategy-comparison/fills", "/api/v1/indicators",
+        }
+        assert all("until" not in request.url.params for request in refreshed)
     finally:
         await gateway.close()
+
+
+def test_only_the_tracker_and_server_collectors_use_the_remote_gateway():
+    from app.web import remote_data_routes
+
+    assert {(method, path) for path, methods, _ in remote_data_routes() for method in methods} == {
+        ("GET", "/api/v1/strategy-comparison"),
+        ("GET", "/api/v1/strategy-comparison/curve"),
+        ("GET", "/api/v1/strategy-comparison/fills"),
+        ("GET", "/api/v1/strategy-comparison/history"),
+        ("POST", "/api/v1/strategy-comparison/start"),
+        ("POST", "/api/v1/strategy-comparison/stop"),
+        ("GET", "/api/v1/indicators"),
+        ("GET", "/api/v1/binance/market/page"),
+        ("GET", "/api/v1/binance/market/observations"),
+    }
 
 
 @pytest.fixture
@@ -99,8 +115,8 @@ async def test_shared_routes_cache_server_results_and_leave_private_routes_local
         if request.url.path == "/api/v1/strategy-comparison":
             return httpx.Response(200, json={"status": "running", "updated_at": 1000, "can_start": True,
                                            "can_stop": True, "last_error": None, "accounts": []})
-        if request.url.path.endswith("/bars"):
-            return httpx.Response(200, json={"bars": [{"time": 1, "close": 123}]})
+        if request.url.path == "/api/v1/indicators":
+            return httpx.Response(200, json=[])
         return httpx.Response(200, json={"items": []})
 
     gateway = remote_app.state.remote_data
@@ -116,9 +132,9 @@ async def test_shared_routes_cache_server_results_and_leave_private_routes_local
             assert first.headers["x-opentrading-data-source"] == "https://shared.example"
             assert (await client.get("/api/v1/strategy-comparison")).content == first.content
             assert len(calls) == 1
-            bars = "/api/v1/chart-workspace/bars?symbol=binance%3Aspot%3ABTCUSDT&timeframe=4h&limit=20"
-            assert (await client.get(bars)).json()["bars"][0]["close"] == 123
-            assert (await client.get(bars)).status_code == 200
+            indicators = "/api/v1/indicators?days=30"
+            assert (await client.get(indicators)).headers["x-opentrading-data-source"] == "https://shared.example"
+            assert (await client.get(indicators)).json() == []
             assert len(calls) == 2
             for action in ("start", "stop"):
                 blocked = await client.post("/api/v1/strategy-comparison/" + action, json={})
@@ -127,6 +143,52 @@ async def test_shared_routes_cache_server_results_and_leave_private_routes_local
             assert (await client.get("/api/v1/tools/contract")).status_code == 200
             assert len(calls) == 2
     finally:
+        await gateway.close()
+
+
+@pytest.mark.asyncio
+async def test_chart_and_replay_read_local_candles_and_fill_only_gaps_without_the_server(
+    remote_app, installed_database_runtime,
+):
+    from app.contracts.chart_workspace import ChartSymbol
+    from app.infra.persistence.market.kline_store import KlineStore
+    from app.services.chart_workspace_market import ChartWorkspaceMarket
+
+    step = 300_000
+    start = int(time.time() // 300 - 12) * step
+    info = ChartSymbol(id="binance:spot:ETHUSDT", symbol="ETHUSDT", name="ETH/USDT",
+                       exchange="binance", market="spot", currency="USDT", timeframes=["5m"])
+    store = KlineStore(database_runtime=installed_database_runtime)
+    storage = ChartWorkspaceMarket._storage_symbol(info)
+    store.save(storage, "5m", [[start, 100, 110, 90, 101, 10], [start + 2 * step, 100, 110, 90, 103, 10]])
+    exchange_calls = []
+
+    async def exchange(path, *, params, use_cache):
+        exchange_calls.append((path, params["startTime"], params["endTime"]))
+        return [[start + step, 100, 110, 90, 102, 10]]
+
+    market = ChartWorkspaceMarket(SimpleNamespace(spot=SimpleNamespace(client=SimpleNamespace(get_json=exchange))),
+                                  None, kline_store=store)
+    market.catalog[info.id] = info
+    market.catalog_at = time.time()
+    workspace = SimpleNamespace(market=market, closed=False)
+    remote_app.state.runtime_services = SimpleNamespace(require_api=lambda: SimpleNamespace(chart_workspace=workspace))
+    gateway = remote_app.state.remote_data
+    gateway.transport = httpx.MockTransport(lambda request: pytest.fail(f"Unexpected relay: {request.url}"))
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=remote_app), base_url="http://local") as client:
+            for route, cutoff in (("bars", start + 3 * step - 1), ("replay/bars", start + 3 * step)):
+                response = await client.get(f"/api/v1/chart-workspace/{route}", params={
+                    "symbol": info.id, "timeframe": "5m", "end": cutoff, "limit": 3,
+                })
+                assert response.status_code == 200
+                assert "x-opentrading-data-source" not in response.headers
+                assert [row["close"] for row in response.json()["bars"]] == [101, 102, 103]
+            assert exchange_calls == [("/api/v3/klines", start + step, start + 2 * step - 1)]
+            assert [row[4] for row in store.get_range(storage, "5m", start, start + 2 * step)] == [101, 102, 103]
+            assert not gateway.requests
+    finally:
+        await market.close()
         await gateway.close()
 
 
@@ -202,7 +264,7 @@ async def test_failure_keeps_snapshot_throttles_retries_and_recovers(tmp_path):
         assert "更新失败" in json.loads(stale.body)["last_error"]
         assert (await gateway.read(*request)).body == stale.body
         assert len(calls) == 2
-        missing = await gateway.read("GET", "/api/v1/chart-workspace/quotes", "symbols=BTCUSDT", b"", "chart_quotes")
+        missing = await gateway.read("GET", "/api/v1/indicators", "days=365", b"", "get_market_indicators")
         assert missing.status_code == 503
         now[0] += 1800
         failing[0] = False

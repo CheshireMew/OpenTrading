@@ -38,7 +38,6 @@ class RemoteDataGateway:
         self.client: httpx.AsyncClient | None = None
         self.inflight: dict[str, asyncio.Task] = {}
         self.requests: dict[str, tuple] = {}
-        self.windows: dict[str, dict[str, int]] = {}
         self.requested_at: dict[str, float] = {}
         self.bootstrap: set[str] = set()
         self.periodic: asyncio.Task | None = None
@@ -77,16 +76,9 @@ class RemoteDataGateway:
                 and key not in self.bootstrap
             ):
                 self.requests.pop(key, None)
-                self.windows.pop(key, None)
                 self.requested_at.pop(key, None)
                 continue
-            method, path, query, body, name = request
-            if key in self.windows:
-                params = dict(parse_qsl(query, keep_blank_values=True))
-                for field, offset in self.windows[key].items():
-                    params[field] = str(int(self.clock() * 1000) + offset)
-                query = urlencode(sorted(params.items()))
-            requests.append((method, path, query, body, name))
+            requests.append(request)
         # A bounded burst followed by pacing respects the upstream's request
         # budget even when many symbols were opened during the previous period.
         for offset in range(0, len(requests), 4):
@@ -98,39 +90,19 @@ class RemoteDataGateway:
 
     def _remember(self, method, path, query, body, route_name, *, touch=True):
         params = dict(parse_qsl(query, keep_blank_values=True))
-        now = int(self.clock() * 1000)
-        windows = {}
         bounded = any(params.get(field) for field in ("end", "before", "until", "to"))
-        # Only a chart head ending at "now" is a sliding window. Explicit
-        # historical ranges, frozen backtests and POST calculations stay cached.
-        if path.endswith("/bars") and params.get("end"):
-            try:
-                if abs(int(params["end"]) - now) <= 120_000:
-                    windows = {field: int(params[field]) - now for field in ("start", "end") if params.get(field)}
-            except ValueError:
-                pass
-        mutable = method == "GET" and not path.endswith("/history") and (not bounded or bool(windows))
+        mutable = method == "GET" and not path.endswith("/history") and not bounded
         query = urlencode(sorted(params.items()))
         url = self.origin + path + ("?" + query if query else "")
-        canonical = {**params}
-        if windows:
-            # Chart polling changes wall-clock end on every read. Share one
-            # cached head per symbol/period/window, refreshed only by the timer.
-            canonical["end"] = "latest"
-            if "start" in windows:
-                canonical["start"] = str((windows["start"] - windows["end"]) // 60_000)
-        identity = self.origin + path + "?" + urlencode(sorted(canonical.items()))
+        identity = self.origin + path + "?" + query
         key = hashlib.sha256(method.encode() + b"\0" + identity.encode() + b"\0" + body).hexdigest()
         active = key in self.requests
         if mutable:
             if not active and len(self.requests) >= 512:
                 oldest = next((key for key in self.requests if key not in self.bootstrap), next(iter(self.requests)))
                 self.requests.pop(oldest)
-                self.windows.pop(oldest, None)
                 self.requested_at.pop(oldest, None)
             self.requests[key] = (method, path, query, body, route_name)
-            if windows:
-                self.windows[key] = windows
             if touch or key not in self.requested_at:
                 self.requested_at[key] = self.clock()
         return key, url, mutable, active

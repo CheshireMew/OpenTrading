@@ -11,7 +11,7 @@ import { installPineCurrencyCompat, preparePineCurrency } from './pineCurrencyCo
 import { installPineDataCompat } from './pineDataCompat.mjs'
 import { installPineSeedCompat } from './pineSeedCompat.mjs'
 import {pineVaripKeys,retainPineVarip,capturePineObjects,restorePineObjects,lowerPineVaripFields,bindPineVaripFields} from './pineVaripCompat.mjs'
-import {runPineOrderedTicks} from './pineTickRuntime.mjs'
+import {runPineWindow} from './pineChartTail.mjs'
 import {installPineTickRequests} from './pineTickRequests.mjs'
 import {installPineFootprintCompat,installPineFootprintCompiler} from './pineFootprintCompat.mjs'
 import {installPineTaCompat,capturePineTaState,restorePineTaState} from './pineTaCompat.mjs'
@@ -24,6 +24,9 @@ export function setPineReplayTime(time){replayTime=Number.isFinite(time)?time:un
 const observationTime=()=>replayTime??Date.now()
 export function setPineSymbolCatalog(catalog){symbolCatalog=catalog}
 export function setPinePrimaryBars(symbol,timeframe,bars,style='standard'){primaryIdentity=`${symbol}|${timeframe}`;primarySequence=bars;primaryStyle=style;primaryBars=new Map(bars.map(b=>[b.time,b]))}
+// In the worker the primary array is updated in place. Only the fallback
+// timestamp lookup needs patching until a complete replacement arrives.
+export function updatePinePrimaryBar(bar){primaryBars.set(bar.time,bar)}
 function closingTime(bar,timeframe){
   if(Number.isFinite(bar?.closeTime))return bar.closeTime
   const open=bar?.openTime??bar?.time
@@ -37,7 +40,7 @@ export function installPineRuntimeCompat(){
   // request.* uses this value only to compare interval ranks. Tick counts
   // have their own ordering; this never becomes a timestamp or wall duration.
   globalThis[Symbol.for('opentrading.pine.intervals')]={normalize:velaTimeframe,start:periodStart,duration(value){if(isTickTimeframe(value))return Number(value.slice(0,-1))/1000000;try{return periodDuration(value)}catch{return -1}}}
-  globalThis[Symbol.for('opentrading.pine.orderedTicks')]=runPineOrderedTicks
+  globalThis[Symbol.for('opentrading.pine.orderedTicks')]=runPineWindow
   if(Indicator.prototype[installed])return
   const prepare=Indicator.prototype.prepare,restore=PineTS.prototype._restoreVarState,initialize=PineTS.prototype._initializeContext
   const snapshot=PineTS.prototype._snapshotVarState,objectSnapshots=new WeakMap(),taSnapshots=new WeakMap()

@@ -33,6 +33,7 @@ def test_long_curve_keeps_extrema_gaps_and_exact_zoom_boundaries(installed_datab
     repo = StrategyComparisonRepository(database)
     points = repo.curve(limit=1200)
     assert len(points) <= 1201
+    assert len(points) >= 150
     assert points[0]['time'] == BASE and points[-1]['time'] == BASE + 19999 * 60000
     assert max(p['donchian'] for p in points) == 50
     assert min(p['donchian'] for p in points) == -50

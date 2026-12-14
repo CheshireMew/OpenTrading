@@ -23,6 +23,122 @@ const bar = i => ({ time: i * 3600000, closeTime: (i + 1) * 3600000, closed: tru
 const query = { symbol: info.id, timeframe: '1h', end: 1000 * 3600000, limit: 200 }
 const response = { symbol: info, bars: [bar(1)] }
 
+test('large crypto ranges reuse only closed pages, preserve real gaps and always refresh the live edge',async t=>{
+  const step=300000,now=18000*step+100
+  t.mock.method(Date,'now',()=>now)
+  const market={...info,market:'spot',session:'24x7',timeframes:['5m']}
+  let calls=0,active=0,peak=0,price=130
+  const source=Array.from({length:18001},(_,i)=>({...bar(i),time:i*step,closeTime:(i+1)*step,closed:i<18000}))
+  source.splice(4510,1)
+  const {OpenTradingProvider}=load('provider',{
+    './api':{chartApi:{bars:async q=>{
+      calls++;peak=Math.max(peak,++active);await Promise.resolve();active--
+      const bars=source.filter(row=>row.time<=q.end).slice(-q.limit).map(row=>row.closed?{...row}:{...row,close:price})
+      return {symbol:market,bars}
+    }}},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{},
+  })
+  const provider=new OpenTradingProvider(()=>{});provider.catalog=[market]
+  t.after(()=>provider.destroy())
+  const fetch=async(end,n)=>{
+    calls=0
+    const rows=await provider.getBars(market.id,'5',{to:end,limit:n})
+    assert.deepEqual(rows.map(r=>r.time),source.filter(r=>r.time<=end).slice(-n).map(r=>r.time))
+    return rows
+  }
+  assert.equal((await fetch(now+step*5,10000)).at(-1).close,130)
+  assert.equal(calls,10);assert.equal(peak,4)
+  price=140
+  assert.equal((await fetch(now+step*5,10000)).at(-1).close,140)
+  assert.equal(calls,1)
+  await fetch(now-500*step,10000);assert.equal(calls,1)
+  await fetch(6300*step,4000)
+  await fetch(6300*step,4000)
+})
+
+test('a slow first page does not block later history and adjacent windows reuse stable URLs',async t=>{
+  const step=300000,now=30000*step
+  t.mock.method(Date,'now',()=>now)
+  const market={...info,market:'spot',session:'24x7',timeframes:['5m']}
+  const head=deferred(),calls=[]
+  const cache=createBarRequests(async q=>{
+    calls.push(q)
+    if(calls.length===1)await head.promise
+    const last=Math.floor(q.end/step)
+    return {symbol:market,bars:Array.from({length:q.limit},(_,i)=>{
+      const index=last-q.limit+1+i
+      return {...bar(index),time:index*step,closeTime:(index+1)*step}
+    })}
+  })
+  const {OpenTradingProvider}=load('provider',{
+    './api':{chartApi:{bars:cache.load}},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{},
+  })
+  const read=async end=>{
+    const provider=new OpenTradingProvider(()=>{});provider.catalog=[market]
+    try{
+      const rows=await provider.getBars(market.id,'5',{to:end*step,limit:6200})
+      assert.equal(rows.length,6200)
+      assert.ok(rows.every((row,i)=>row.time===(end-6199+i)*step))
+    }finally{provider.destroy()}
+  }
+  const pending=read(20230)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(calls.length,7)
+  head.resolve();await pending
+  await read(20229)
+  assert.equal(calls.length,8,'a new provider should only need the changed leading partial page')
+})
+
+test('a continuous market uses one default page and starts older pages together on deeper charts',async t=>{
+  const market={...info,market:'usdm',session:'24x7'}
+  t.mock.method(Date,'now',()=>bar(6000).time+100)
+  let peak=0,active=0
+  const calls=[]
+  const {OpenTradingProvider}=load('provider',{
+    './api':{chartApi:{bars:async q=>{
+      calls.push(q);peak=Math.max(peak,++active);await Promise.resolve();active--
+      const last=Math.floor(q.end/3600000)
+      return {symbol:market,bars:Array.from({length:q.limit},(_,i)=>bar(last-q.limit+1+i))}
+    }}},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{},
+  })
+  for(const limit of [1000,5000]){
+    const provider=new OpenTradingProvider(()=>{});provider.catalog=[market]
+    const batches=[]
+    try{
+      calls.length=0
+      const rows=await provider.getBarsProgressive(market.id,'60',{limit},batch=>batches.push(batch.length))
+      assert.equal(calls.length,limit/1000)
+      assert.deepEqual(batches,limit===1000?[1000]:[1000,5000])
+      assert.equal(rows.length,limit)
+      assert.ok(rows.every((row,i)=>row.time===bar(6001-limit+i).time))
+    }finally{provider.destroy()}
+  }
+  assert.equal(peak,4)
+})
+
+test('Pine transport restores overlapping data, replacements and shortened plots without losing style changes',()=>{
+  const {PineBarSender,PineBarReceiver,PinePlotTransfer}=load('pineTransfer')
+  const sender=new PineBarSender(),receiver=new PineBarReceiver()
+  const rows=Array.from({length:2000},(_,i)=>bar(i))
+  for(const data of [rows.slice(200),rows.slice(0,1600),[bar(-1)],rows.slice(150)]){
+    const message=structuredClone(sender.pack(data))
+    assert.deepEqual(receiver.unpack(message.bars,message.spans),data)
+  }
+  const updated=rows.slice(150)
+  updated[150]={...updated[150],close:555}
+  updated[151]={...updated[151],closed:false}
+  const message=structuredClone(sender.pack(updated))
+  assert.equal(message.bars.length,2)
+  assert.deepEqual(receiver.unpack(message.bars,message.spans),updated)
+  const writer=new PinePlotTransfer(),reader=new PinePlotTransfer()
+  for(const n of [610,610,609,651]){
+    const points=rows.slice(0,n).map(({time},i)=>({time,value:i,color:i===n-1?'red':'blue'}))
+    const model={series:[{id:'line',points},{id:'candles',bars:rows.slice(-2)}],labels:[{x:n}]}
+    const packed=structuredClone(writer.pack(model))
+    if(n===609)assert.equal(packed.model.series[0].points.length,1)
+    assert.deepEqual(reader.unpack(packed.model,packed.prefixes),model)
+  }
+})
+
 test('reconnecting the live feed repairs missing candles before releasing buffered chart updates', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   t.mock.method(Date, 'now', () => 4 * 3600000)

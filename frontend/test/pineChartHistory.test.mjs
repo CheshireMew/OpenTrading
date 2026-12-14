@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {PineEngine} from '@luxalgo/vela-pinets'
+import {PineTS} from 'pinets'
 import {createPineChartSession,pineChartWindow,pineChartWarmup} from '../src/modules/chartWorkspace/pineChartHistory.mjs'
 import {installPineRuntimeCompat} from '../src/modules/chartWorkspace/pineRuntimeCompat.mjs'
 installPineRuntimeCompat()
@@ -53,6 +54,108 @@ test('chart windows cache history, retain one live state and append every new ba
   session.stop();assert.ok(calls.every(call=>call.stopped));assert.ok(models.length>=4)
 })
 
+test('static viewport subscription retains intrabar state across ticks, zoom, history and a new bar',async()=>{
+  const engine=new PineEngine(),source='//@version=6\nindicator("Live tail")\nvarip int ticks=0\nif barstate.isnew\n    ticks:=0\nticks+=1\nplot(ticks,"Ticks")\nplot(close,"Close")\nplotshape(barstate.isrealtime,"Live")'
+  const prepared=await engine.prepare(source,'live-tail'),rows=candles(2500)
+  rows.at(-1).closed=false
+  const range=(width,offset=0)=>({left:rows.at(-width-offset).time,right:rows.at(-1-offset).time})
+  let session,receive,fail
+  const next=async action=>{
+    let timer
+    const result=new Promise((resolve,reject)=>{receive=resolve;fail=reject;timer=setTimeout(()=>reject(Error('no chart output')),3500)})
+    try{await action();return await result}finally{clearTimeout(timer)}
+  }
+  const read=(model,name)=>model.series.find(s=>s.title===name).points.at(-1).value
+  try{
+    const initial=await next(()=>{
+      session=createPineChartSession(engine,{prepared,bars:rows,getBars:()=>rows,market:{symbol:'TEST',timeframe:'5'},
+        mode:'static',visibleRange:range(100)},{onModel:model=>receive(model),onError:error=>fail(error)},{source})
+    })
+    assert.equal(read(initial,'Ticks'),1)
+    rows[2499]={...rows[2499],close:9999}
+    const updated=await next(()=>session.notifyBars())
+    assert.equal(read(updated,'Ticks'),2);assert.equal(read(updated,'Close'),9999)
+    const wider=await next(()=>session.setVisibleRange(range(900)))
+    assert.equal(read(wider,'Ticks'),2)
+    assert.ok(wider.series[0].points.some(p=>p.time===rows.at(-900).time))
+    assert.equal(new Set(wider.series[0].points.map(p=>p.time)).size,wider.series[0].points.length)
+    const third=await next(()=>session.notifySource({changed:true,closed:false}))
+    assert.equal(read(third,'Ticks'),3)
+    await next(()=>session.setVisibleRange(range(100,1800)))
+    const back=await next(()=>session.setVisibleRange(range(100)))
+    assert.equal(read(back,'Ticks'),3)
+    rows[2499]={...rows[2499],closed:true}
+    rows.push({...candles(1,300000,2500)[0],closed:false})
+    const appended=await next(()=>session.notifyBars())
+    assert.equal(read(appended,'Ticks'),1)
+    assert.equal(read(appended,'Close'),rows.at(-1).close)
+    rows[2498]={...rows[2498],close:555}
+    const corrected=await next(()=>session.notifyBars('complete'))
+    assert.equal(corrected.series.find(s=>s.title==='Close').points.at(-3).value,555)
+  }finally{session?.stop()}
+})
+
+test('comments and strings do not disable incremental execution, but real chart references track the viewport',async t=>{
+  const engine=new PineEngine(),rows=candles(1500)
+  rows.at(-1).closed=false
+  const run=t.mock.method(PineTS.prototype,'run'),tail=t.mock.method(PineTS.prototype,'updateTail')
+  const range=width=>({left:rows.at(-width).time,right:rows.at(-1).time})
+  for(const dependent of [false,true]){
+    const source=['//@version=6','indicator("chart.right_visible_bar_time")','// chart.left_visible_bar_time',
+      dependent?'plot(chart.left_visible_bar_time)':'plot(close)'].join('\n')
+    const prepared=await engine.prepare(source,'test-'+dependent)
+    let session,receive,fail
+    const next=action=>new Promise((resolve,reject)=>{receive=resolve;fail=reject;action()})
+    try{
+      await next(()=>{session=createPineChartSession(engine,{prepared,bars:rows,market:{symbol:'TEST',timeframe:'5'},
+        visibleRange:range(100),mode:'static'},{onModel:model=>receive(model.series[0].points.at(-1).value),onError:error=>fail(error)},{source})})
+      const before=run.mock.callCount()
+      if(dependent){
+        assert.equal(await next(()=>session.setVisibleRange(range(120))),range(120).left)
+        assert.equal(run.mock.callCount(),before+1)
+      }else{
+        for(let i=1;i<=12;i++){
+          rows[1499]={...rows[1499],close:1600+i/16}
+          assert.equal(await next(()=>session.notifyBars('update')),rows.at(-1).close)
+        }
+        assert.equal(run.mock.callCount(),before)
+        assert.equal(tail.mock.callCount(),12)
+      }
+    }finally{session?.stop()}
+  }
+})
+
+test('a live five-minute update and a correction to a closed hour reach an unchanged hourly candle',async()=>{
+  const source='//@version=6\nindicator("Intrabars")\n[times,prices]=request.security_lower_tf(syminfo.tickerid,"5",[time,close])\nplot(array.size(prices)>0?array.last(prices):na,"Last")'
+  const engine=new PineEngine(),prepared=await engine.prepare(source,'five-minute')
+  const rows=candles(620,3600000),lower=candles(619*12+2)
+  rows.at(-1).closed=false;lower.at(-1).closed=false
+  let session,notify,reject,requests=0
+  const read=async action=>{
+    let timer
+    const model=new Promise((resolve,fail)=>{notify=resolve;reject=fail;timer=setTimeout(()=>fail(Error('no lower chart update')),4000)})
+    try{await action();return (await model).series[0].points.slice(-2).map(point=>point.value)}
+    finally{clearTimeout(timer)}
+  }
+  try{
+    const first=await read(()=>{
+      session=createPineChartSession(engine,{prepared,bars:rows,market:{symbol:'TEST',timeframe:'60'},
+        mode:'static',visibleRange:{left:rows[520].time,right:rows.at(-1).time},
+        fetchSeries:async()=>{requests++;return structuredClone(lower)}},{onModel:model=>notify(model),onError:error=>reject(error)},{source})
+    })
+    assert.deepEqual(first,[lower.at(-3).close,lower.at(-1).close])
+    lower.at(-1).close=12345
+    const changed=await read(()=>session.notifySource({...lower.at(-1),changed:true}))
+    assert.deepEqual(changed,[first[0],12345])
+    const before=requests
+    for(let i=0;i<10;i++)assert.deepEqual(await read(()=>session.notifySource({...lower.at(-1),changed:false})),changed)
+    assert.equal(requests,before)
+    lower.at(-3).close=8888
+    const corrected=await read(()=>session.notifySource({...lower.at(-3),changed:true}))
+    assert.deepEqual(corrected,[8888,12345])
+  }finally{session?.stop()}
+})
+
 test('unchanged completed history settles without starting another computation',async()=>{
   const rows=candles(2000),calls=[]
   let settled=0
@@ -94,6 +197,52 @@ test('extra primary warm-up is fetched by candle count and secondary requests av
   await calls[0].fetchSeries('OTHER','1',{from:start-30*86400000,to:rows[200].time})
   assert.equal(queries.at(-1).from,calls[0].bars[0].time-200*60000)
   session.stop()
+})
+
+test('a Binance chart overlaps primary and lower timeframe reads and reuses the prefix without changing the calculation window',async()=>{
+  const step=3600000,rows=candles(1000,step),requests=[],executions=[]
+  const source='//@version=6\nindicator("History",max_bars_back=850)\n[t,p]=request.security_lower_tf(syminfo.tickerid,"5",[time,close],calc_bars_count=12000)\nplot(close)'
+  let release
+  const pending=new Promise(resolve=>{release=resolve})
+  const session=createPineChartSession({execute(r,h){executions.push(r);queueMicrotask(()=>h.onModel({series:[]}));return {stop(){}}}},
+    {prepared:{props:[{key:'max_bars_back',defval:850}]},bars:rows,market:{symbol:'BINANCE:ETHUSDT',timeframe:'60'},mode:'static',
+      visibleRange:{left:rows[800].time,right:rows.at(-1).time},
+      fetchSeries:async(s,tf,range)=>{requests.push([tf,range]);return tf==='60'?pending:[]}},
+    {onModel(){}},{source})
+  try{
+    await tick()
+    assert.deepEqual(requests.map(([tf,r])=>[tf,r.limit]),[['60',1000],['5',12000]])
+    assert.equal(executions.length,0)
+    release(candles(1000,step,-1000));await tick()
+    assert.equal(executions[0].bars.length,1178)
+    assert.equal(executions[0].bars[0].time,requests[1][1].from)
+    await executions[0].fetchSeries('BINANCE:ETHUSDT','5',requests[1][1])
+    assert.equal(requests.length,2)
+    await session.setVisibleRange({left:rows[460].time,right:rows[659].time})
+    assert.equal(executions[1].bars.length,1306)
+    assert.deepEqual(requests.map(([tf])=>tf),['60','5','5'])
+  }finally{session.stop()}
+})
+
+test('a fixed intrabar request starts during warmup and a conditional request stays lazy',async()=>{
+  const rows=candles(700,3600000),from=rows[100].time,to=rows.at(-1).closeTime
+  for(const condition of ['close>0 or barstate.islastconfirmedhistory','close>0']){
+    const source='//@version=6\nindicator("Prefetch")\nif '+condition+'\n    [t,p]=request.security_lower_tf(syminfo.tickerid,"5",[time,close],calc_bars_count=12000)\nplot(close)'
+    const calls=[]
+    let request
+    const session=createPineChartSession({execute(r){request=r;return {stop(){}}}},
+      {prepared:{props:[]},bars:rows,market:{symbol:'TEST',timeframe:'60'},mode:'static',
+       visibleRange:{left:rows[600].time,right:rows.at(-1).time},
+       fetchSeries:async(s,tf,range)=>{calls.push([s,tf,range]);return [rows[0]]}},{onModel(){}},{source})
+    await tick()
+    assert.equal(calls.length,condition.includes('barstate')?1:0)
+    const bounds={from,to,limit:12000}
+    assert.deepEqual(await request.fetchSeries('TEST','5',bounds),[rows[0]])
+    assert.deepEqual(calls,[['TEST','5',bounds]])
+    await request.fetchSeries('TEST','5',bounds)
+    assert.equal(calls.length,2,'subsequent live reads must see fresh data')
+    session.stop()
+  }
 })
 
 test('a long daily SMA has its full required context without computing five thousand chart candles',async()=>{

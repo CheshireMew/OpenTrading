@@ -194,3 +194,50 @@ async def test_screener_applies_rsi_and_web3_risk_filters():
     assert exchange == [{"symbol": "BTCUSDT", "rsi": 68.0}]
     assert web3[0]["contractAddress"] == "0xabc"
     assert web3[0]["web3RiskLevel"] == 2
+
+
+@pytest.mark.asyncio
+async def test_screener_filters_entire_universe_before_limit_and_saves_snapshot(installed_database_runtime):
+    from app.contracts.research import MarketScreenerRunCommand
+    from test.screener_support import full_universe_screener
+
+    service = full_universe_screener(installed_database_runtime)
+    created = service.create(SavedMarketScreenerCreateCommand(name="Full universe", filters={
+        "market": "spot", "quoteAsset": "USDT", "minRsi": 70, "limit": 1}))
+    result = await service.run(created.id, MarketScreenerRunCommand())
+    assert [item["symbol"] for item in result.resultItems] == ["C0500USDT"]
+    reopened = MarketScreenerRepository(installed_database_runtime).get_run_as_of(created.id, result.snapshotAsOf)
+    assert reopened["resultItems"] == result.resultItems
+    assert reopened["resultCount"] == 1
+
+
+def test_screener_cli_saves_the_same_full_universe_result(installed_database_runtime, monkeypatch, capsys):
+    import json
+    import sys
+    from unittest.mock import AsyncMock
+    import scripts.research_cli as cli
+    from test.screener_support import full_universe_screener
+
+    service = full_universe_screener(installed_database_runtime)
+    created = service.create(SavedMarketScreenerCreateCommand(name="CLI universe", filters={
+        "market": "spot", "minRsi": 70, "limit": 1}))
+    api = SimpleNamespace(market_screeners=service, market=SimpleNamespace(binance_intel=SimpleNamespace(start=AsyncMock())))
+    runtime = SimpleNamespace(require_api=lambda: api, shutdown=AsyncMock())
+    monkeypatch.setattr(cli, "build_app_runtime_services", lambda role: runtime)
+    monkeypatch.setattr(sys, "argv", ["research_cli", "screener", created.id])
+    assert cli.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] is True
+    assert [item["symbol"] for item in result["data"]["resultItems"]] == ["C0500USDT"]
+    stored, total = MarketScreenerRepository(installed_database_runtime).list_runs(created.id, offset=0, limit=10)
+    assert total == 1 and stored[0]["id"] == result["data"]["id"]
+
+
+def test_screener_zero_change_sorts_ahead_of_negative_change():
+    snapshot = {"spot_ticker": {"items": [
+        {"symbol": symbol, "last_price": 100, "price_change_pct": change, "quote_volume": 1000}
+        for symbol, change in (("FLATUSDT", 0), ("DOWNUSDT", -1))
+    ]}}
+    page = SimpleNamespace(monitor=SimpleNamespace(items=[]), contract_boards={})
+    result = MarketScreenerService._filter(snapshot, page, {"market": "spot", "limit": 1})
+    assert result[0]["symbol"] == "FLATUSDT"

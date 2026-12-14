@@ -18,6 +18,23 @@ from scripts.dev_launcher import Child, Launcher, read_endpoint
 from scripts.launcher_windows import LauncherLock, ProcessJob, StopEvent, hidden_console_options, request_stop
 
 
+def test_session_logs_are_bounded_across_restarts_and_keep_error_tail(tmp_path, capsys):
+    from scripts.dev_launcher import SessionLog
+
+    folder = tmp_path / "launcher"
+    for _ in range(6):
+        log = SessionLog(folder, max_bytes=512, max_files=3)
+        for index in range(12):
+            log.write("API", f"record {index} " + "诊断" * 30, console=False)
+        log.write("失败", "过长输入" * 300 + "final-error-evidence", console=False)
+        log.close()
+    files = list(folder.glob("*.log*"))
+    assert len(files) <= 3
+    assert all(path.stat().st_size <= 512 for path in files)
+    assert "final-error-evidence" in log.path.read_text(encoding="utf-8")
+    assert not capsys.readouterr().out
+
+
 def test_health_check_explains_startup_503_and_rejects_failed_worker(monkeypatch):
     opener = Mock()
     monkeypatch.setattr("scripts.dev_launcher.build_opener", lambda *_: opener)

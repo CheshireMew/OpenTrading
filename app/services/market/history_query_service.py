@@ -15,9 +15,19 @@ from app.contracts.dto.market_history import KlineTailResponse, MarketHistoryBat
 from app.infra.executor import run_database, run_external_io
 from app.services.market.app_service_support import validate_market_request
 from app.services.market.market_data_service import MarketDataService
+from app.services.market.public_history_sync import historical_feed
+from app.infra.market_data.public_history import INTERVALS
 from app.domain.market.constants import timeframe_to_milliseconds
 from app.domain.market.candles import RecentCandles, candle_end_ms
 from config import settings
+
+
+def _validate_history(symbol: str, timeframe: str):
+    source = historical_feed(symbol)
+    if source is None:
+        validate_market_request(symbol, timeframe)
+    elif timeframe not in (("1m",) if source in {"histdata", "dukascopy"} else INTERVALS):
+        raise InvalidRequestError("该历史数据源不支持此周期")
 
 
 class MarketHistoryQueryService:
@@ -32,7 +42,7 @@ class MarketHistoryQueryService:
         end_ts: int,
         limit: int,
     ) -> MarketHistoryResponse:
-        validate_market_request(symbol, timeframe)
+        _validate_history(symbol, timeframe)
         rows = await run_database(
             lambda: self.market_data_service.get_history_data(symbol, timeframe, end_ts, limit)
         )
@@ -98,7 +108,7 @@ class MarketHistoryQueryService:
         fetch_policy: Literal["cache_only", "hydrate"] = "hydrate",
         persist_klines: Callable[[str, str, list[list[float]]], None] | None = None,
     ) -> MarketHistoryResponse:
-        validate_market_request(symbol, timeframe)
+        _validate_history(symbol, timeframe)
         rows, missing_ranges = await self._load_full_history_rows(
             symbol=symbol,
             timeframe=timeframe,
@@ -126,7 +136,7 @@ class MarketHistoryQueryService:
         normalized_symbols: list[str] = []
         seen_symbols: set[str] = set()
         for symbol in symbols:
-            validate_market_request(symbol, timeframe)
+            _validate_history(symbol, timeframe)
             if symbol in seen_symbols:
                 continue
             seen_symbols.add(symbol)

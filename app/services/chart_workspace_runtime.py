@@ -1,5 +1,6 @@
 """One startup-owned chart workspace and run owner, never built by requests."""
 from app.infra.executor import run_workspace
+from app.infra.async_cleanup import AsyncCleanup
 from app.infra.research_files import lock
 from app.services.chart_workspace_seed import seed_workspace
 from app.infra.persistence.chart_workspace_repository import ChartWorkspaceStore
@@ -42,16 +43,24 @@ class ChartWorkspaceRuntime:
             raise
 
     async def close(self):
-        if self.closed:
-            return
+        # closed stops admission; cleanup completion is tracked separately so
+        # a failed release can be retried without reopening the workspace.
         self.closed = True
-        try:
-            await self.push.close()
-            await self.technical.close()
-            await self.patterns.close()
-            await self.runs.close()
-        finally:
-            try:
-                await self.market.close()
-            finally:
-                await run_workspace(lambda: self._ownership.__exit__(None, None, None))
+        if not hasattr(self, "_worker_cleanup"):
+            self._worker_cleanup = AsyncCleanup((
+                ("workspace.push", self.push.close),
+                ("workspace.technical", self.technical.close),
+                ("workspace.patterns", self.patterns.close),
+                ("workspace.runs", self.runs.close),
+            ))
+            self._market_cleanup = AsyncCleanup((("workspace.market", self.market.close),))
+            self._ownership_cleanup = AsyncCleanup((("workspace.ownership",
+                lambda: run_workspace(lambda: self._ownership.__exit__(None, None, None))),))
+            self._cleanup = AsyncCleanup((("workspace", self._close_resources),))
+        await self._cleanup.close()
+
+    async def _close_resources(self):
+        # Market access and process ownership outlive every worker using them.
+        await self._worker_cleanup.close()
+        await self._market_cleanup.close()
+        await self._ownership_cleanup.close()

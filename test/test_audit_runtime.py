@@ -85,6 +85,18 @@ def test_all_generator_outputs_have_a_drift_gate(tmp_path):
         path.write_text(content, encoding="utf-8")
 
 
+@pytest.mark.parametrize("option", ["--help", "--check"])
+def test_contract_cli_never_initializes_remote_runtime(tmp_path, option):
+    runtime_root = tmp_path / "contract-runtime"
+    environment = {**os.environ, "REMOTE_DATA_SERVER_URL": "https://example.invalid", "PUBLIC_SITE": "false",
+                   "APP_RUNTIME_ROLE": "api", "RUNTIME_ROOT_DIR": str(runtime_root), "LOG_FILE": "",
+                   "DATABASE_URL": f"sqlite:///{(tmp_path / 'unused.db').as_posix()}", "PYTHONDONTWRITEBYTECODE": "1"}
+    result = subprocess.run([sys.executable, "-B", "-m", "scripts.generate_frontend_contracts", option],
+                            cwd=BASE_DIR, env=environment, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not runtime_root.exists(), list(runtime_root.rglob("*"))
+
+
 def test_prepare_db_never_logs_connection_credentials(tmp_path, caplog):
     from app.infra.db.database import DatabaseRuntime
     from app.infra.db.schema_runtime import prepare_db

@@ -7,6 +7,14 @@ import { PAPER_HISTORY, PAPER_STATS, upgradePaperHistory } from './paperHistory'
 
 let pending: Promise<IDBDatabase> | undefined
 let migration: Promise<void> | undefined
+// Invalidate snapshots in the same transaction as the data, including writes
+// by other tabs. A notification or a millisecond timestamp can miss an edit.
+export const SYNC_CHANGE_KEY = 'personal-sync-change'
+export function markSyncChange(tx: IDBTransaction) {
+  const stamp = crypto.getRandomValues(new Uint32Array(4)).join('-')
+  tx.objectStore('metadata').put(stamp, SYNC_CHANGE_KEY)
+  return stamp
+}
 export function idbValue<T = any>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
 }

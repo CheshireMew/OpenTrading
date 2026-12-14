@@ -1,10 +1,10 @@
 import type {SeriesDataEngine,SeriesDataEngineHost} from '@luxalgo/vela/plugin'
-import type {OHLCV,DataControl} from '@luxalgo/vela'
+import type {OHLCV} from '@luxalgo/vela'
 import {chartApi,type ChartBar,type ChartTickBar,type ChartSymbol,type NativeFootprint,type FootprintWindow} from './api'
 import {fromVela,type OpenTradingProvider} from './provider'
 import {backendTimeframe,isTickTimeframe,periodDuration,periodEnd} from './intervals.mjs'
 import {loadPineTickBars} from './tickData.mjs'
-import {volumeProfileRuntime} from './volumeProfile'
+import {ProfileEngine,createProfileChannel} from './profileEngine'
 import {sharedMarketStream} from './marketStream'
 import {footprintSourceTimeframes} from './footprintSources.mjs'
 import {classifyFootprintBars,estimatedFootprint,finishFootprint,footprintIdentity,footprintRowTicks,footprintSettings,mergeNativeFootprint,validateNativeFootprint,type Footprint,type FootprintOptions} from './footprint.mjs'
@@ -12,10 +12,8 @@ import {classifyFootprintBars,estimatedFootprint,finishFootprint,footprintIdenti
 export type FootprintStatus={loading:boolean;error?:string;partial:boolean;sessionPartial?:boolean;sources:string[];calculation:'aggregated'|'ticks';ticksPerRow:number}
 export type FootprintData={active:boolean;revision:number;footprints:Map<string,Footprint>;settings:Required<FootprintOptions>;status:FootprintStatus;onFrame:(bars:readonly OHLCV[],from:number,to:number)=>void;retry:()=>void}
 type Samples={bars:Map<number,ChartBar>;live:Map<number,ChartBar>;from:number;to:number;exhausted:boolean}
-const channels=new WeakMap<DataControl,{source?:FootprintData;listeners:Set<()=>void>}>()
-export function footprintChannel(data:DataControl){let channel=channels.get(data);if(!channel){channel={listeners:new Set()};channels.set(data,channel)}return channel}
+export const footprintChannel = createProfileChannel<FootprintData>()
 const stamp=(bar:ChartBar&{key?:string;lastTradeId?:string})=>JSON.stringify([bar.key,bar.time,bar.closeTime,bar.open,bar.high,bar.low,bar.close,bar.volume,bar.closed,bar.lastTradeId])
-const abortError=(error:unknown)=>error instanceof DOMException&&error.name==='AbortError'
 const dayOf=(time:number)=>Math.floor(time/86400000)*86400000
 function range<T>(rows:T[],from:number|bigint,to:number|bigint,first:(row:T)=>number|bigint,last=first){
   let low=0,high=rows.length
@@ -26,18 +24,10 @@ function range<T>(rows:T[],from:number|bigint,to:number|bigint,first:(row:T)=>nu
 }
 
 /** One style engine owns requests and subscriptions; the chart owns its OHLC bars. */
-export class FootprintEngine implements SeriesDataEngine{
-  private host?:SeriesDataEngineHost
+export class FootprintEngine extends ProfileEngine implements SeriesDataEngine{
   private info?:ChartSymbol
   private settings=footprintSettings()
-  private active=false
-  private stopped=false
-  private abort?:AbortController
-  private timer?:ReturnType<typeof setTimeout>
   private releases=new Map<string,()=>void>()
-  private generation=0
-  private dirty=false
-  private desired=''
   private target:ChartBar[]=[]
   private viewport={from:0,to:Infinity}
   private samples=new Map<string,Samples>()
@@ -49,19 +39,27 @@ export class FootprintEngine implements SeriesDataEngine{
   private rowTicks?:number
   private refreshRowSize=false
   private revision=0
-  private retryAt=0
-  private runtime?:ReturnType<typeof volumeProfileRuntime>
-  private status:FootprintStatus={loading:false,partial:false,sources:[],calculation:'aggregated',ticksPerRow:1}
+  protected status:FootprintStatus={loading:false,partial:false,sources:[],calculation:'aggregated',ticksPerRow:1}
   private data:FootprintData={active:false,revision:0,footprints:this.footprints,settings:this.settings,status:this.status,onFrame:(bars,from,to)=>this.frame(bars,from,to),retry:()=>{this.status.error=undefined;this.retryAt=0;this.dirty=true;this.schedule()}}
-  private activity=()=>{if(this.runtime?.paused)this.cancel();else if(this.active){this.desired='';this.dirty=true;this.schedule()}}
-  start(host:SeriesDataEngineHost){
-    this.host=host;this.runtime=volumeProfileRuntime(host.data);this.runtime.actions.add(this.activity);this.active=true
-    const bars=host.bars();this.frame(bars,Math.max(0,bars.length-60),bars.length-1);this.publish();this.schedule()
+  protected readonly delay = 120
+  protected initialFrame(host: SeriesDataEngineHost) {
+    const bars = host.bars()
+    this.frame(bars, Math.max(0, bars.length - 60), bars.length - 1)
   }
-  suspend(){this.active=false;this.cancel();this.publish()}
-  resume(){if(this.stopped)return;this.active=true;this.refreshRowSize=this.settings.rowSize==='auto';this.desired='';this.dirty=true;if(this.host)this.frame(this.host.bars(),this.viewport.from,this.viewport.to);this.publish();this.schedule()}
-  stop(){this.stopped=true;this.active=false;this.cancel();this.runtime?.actions.delete(this.activity);this.footprints.clear();this.native.clear();this.samples.clear();this.tickSamples=[];this.publish()}
-  onViewport(){if(this.active)this.schedule()}
+  protected refreshSettings() {
+    this.refreshRowSize = this.settings.rowSize === 'auto'
+    if (this.host) this.frame(this.host.bars(), this.viewport.from, this.viewport.to)
+  }
+  protected release() {
+    for (const release of this.releases.values()) release()
+    this.releases.clear()
+  }
+  protected clearCache() {
+    this.footprints.clear(); this.native.clear(); this.samples.clear(); this.tickSamples = []
+  }
+  protected ready() { return this.target.length > 0 }
+  protected canSchedule() { return !this.status.error || this.dirty && super.canSchedule() }
+  protected settled() { this.desired = JSON.stringify([this.target.map(stamp), this.revision, this.clock() === 0]) }
   onSettings(values:Record<string,unknown>){
     try{
       const next=footprintSettings(values as FootprintOptions),key=(options:Required<FootprintOptions>)=>JSON.stringify([options.calculation,options.rowSize,options.ticksPerRow,options.atrLength,options.maxTicks])
@@ -74,8 +72,6 @@ export class FootprintEngine implements SeriesDataEngine{
       this.status.error=undefined;this.retryAt=0;this.desired='';this.dirty=true;this.publish();this.schedule()
     }catch(error){this.status.error=error instanceof Error?error.message:String(error);this.publish()}
   }
-  private cancel(){this.generation++;this.abort?.abort();this.abort=undefined;clearTimeout(this.timer);this.timer=undefined;for(const release of this.releases.values())release();this.releases.clear();this.status.loading=false}
-  private enabled(){return this.active&&!this.stopped&&!this.runtime?.paused}
   private clock(){return /^replay\d*:/.test(this.host?.symbol??'')?this.runtime?.replayTime?.()??0:Date.now()}
   private frame(raw:readonly OHLCV[],from:number,to:number){
     if(!this.active||!raw.length)return
@@ -86,11 +82,7 @@ export class FootprintEngine implements SeriesDataEngine{
     if(key===this.desired)return
     this.desired=key;this.target=selected;this.dirty=true;this.schedule()
   }
-  private schedule(){
-    if(!this.enabled()||!this.host||this.timer||this.abort||!this.target.length||this.status.error&&(!this.dirty||Date.now()<this.retryAt))return
-    this.timer=setTimeout(()=>{this.timer=undefined;void this.load()},120)
-  }
-  private publish(){
+  protected publish(){
     if(!this.host)return
     this.data.active=this.active;this.data.settings=this.settings;this.data.status=this.status
     this.data.revision++
@@ -112,37 +104,30 @@ export class FootprintEngine implements SeriesDataEngine{
       }))
     }
   }
-  private async load(){
-    if(!this.enabled()||!this.host||this.abort||!this.target.length)return
-    const abort=this.abort=new AbortController(),generation=this.generation,target=this.target.map(bar=>({...bar}));this.dirty=false;this.status.loading=true;this.publish()
-    try{
-      const provider=this.host.data.providerInstance('opentrading') as OpenTradingProvider|undefined
-      if(!this.info){if(!provider)throw Error('footprintUnavailable');this.info=await provider.resolve(this.host.symbol)}
-      if(!this.enabled()||abort.signal.aborted)return
-      if(this.settings.calculation==='aggregated'&&this.host.bars().every(bar=>(bar.volume??0)===0))throw Error('footprintNoVolume')
-      if(this.rowTicks===undefined||this.refreshRowSize){
-        const ticks=footprintRowTicks(this.host.bars() as ChartBar[],Number(this.info.metadata?.mintick),this.settings)
-        if(this.rowTicks!==undefined&&ticks!==this.rowTicks){this.native.clear();this.computed.clear();this.footprints.clear()}
-        this.rowTicks=ticks;this.refreshRowSize=false
-      }
-      this.status={...this.status,calculation:this.settings.calculation,ticksPerRow:this.rowTicks,error:undefined}
-      if(this.settings.calculation==='ticks')await this.loadNative(target,abort.signal)
-      else await this.loadEstimated(target,abort.signal)
-      if(!this.enabled()||abort.signal.aborted||generation!==this.generation)return
-      this.status.partial=target.some(bar=>!this.footprints.get(footprintIdentity(bar))?.complete)
-      this.cumulative(target)
-      this.status.sessionPartial=this.extended()&&target.some(bar=>!this.footprints.get(footprintIdentity(bar))?.sessionComplete)
-      const identities=new Set((this.host.bars() as ChartBar[]).map(footprintIdentity))
-      for(const key of this.footprints.keys())if(!identities.has(key)){this.footprints.delete(key);this.native.delete(key);this.computed.delete(key)}
-      if(target.reduce((sum,bar)=>sum+(this.footprints.get(footprintIdentity(bar))?.rows.length??0),0)>40000)throw Error('footprintTooManyRows')
-      let cells=[...this.footprints.values()].reduce((sum,item)=>sum+item.rows.length,0)
-      const visible=new Set(target.map(footprintIdentity))
-      for(const [key,item] of this.footprints){if(this.footprints.size<=2000&&cells<=60000)break;if(visible.has(key))continue;cells-=item.rows.length;this.footprints.delete(key);this.native.delete(key);this.computed.delete(key)}
-    }catch(error){if(!abort.signal.aborted&&!abortError(error)&&generation===this.generation){this.status.error=error instanceof Error?error.message:String(error);this.retryAt=Date.now()+5000}}
-    finally{
-      if(this.abort===abort)this.abort=undefined
-      if(generation===this.generation){if(!this.dirty)this.desired=JSON.stringify([this.target.map(stamp),this.revision,this.clock()===0]);this.status.loading=false;this.publish();if(this.dirty)this.schedule()}
+  protected async compute(host: SeriesDataEngineHost, signal: AbortSignal) {
+    const target = this.target.map(bar => ({...bar}))
+    const provider=host.data.providerInstance('opentrading') as OpenTradingProvider|undefined
+    if(!this.info){if(!provider)throw Error('footprintUnavailable');this.info=await provider.resolve(host.symbol)}
+    if(!this.enabled()||signal.aborted)return
+    if(this.settings.calculation==='aggregated'&&host.bars().every(bar=>(bar.volume??0)===0))throw Error('footprintNoVolume')
+    if(this.rowTicks===undefined||this.refreshRowSize){
+      const ticks=footprintRowTicks(host.bars() as ChartBar[],Number(this.info.metadata?.mintick),this.settings)
+      if(this.rowTicks!==undefined&&ticks!==this.rowTicks){this.native.clear();this.computed.clear();this.footprints.clear()}
+      this.rowTicks=ticks;this.refreshRowSize=false
     }
+    this.status={...this.status,calculation:this.settings.calculation,ticksPerRow:this.rowTicks,error:undefined}
+    if(this.settings.calculation==='ticks')await this.loadNative(target,signal)
+    else await this.loadEstimated(target,signal)
+    if(!this.enabled()||signal.aborted)return
+    this.status.partial=target.some(bar=>!this.footprints.get(footprintIdentity(bar))?.complete)
+    this.cumulative(target)
+    this.status.sessionPartial=this.extended()&&target.some(bar=>!this.footprints.get(footprintIdentity(bar))?.sessionComplete)
+    const identities=new Set((host.bars() as ChartBar[]).map(footprintIdentity))
+    for(const key of this.footprints.keys())if(!identities.has(key)){this.footprints.delete(key);this.native.delete(key);this.computed.delete(key)}
+    if(target.reduce((sum,bar)=>sum+(this.footprints.get(footprintIdentity(bar))?.rows.length??0),0)>40000)throw Error('footprintTooManyRows')
+    let cells=[...this.footprints.values()].reduce((sum,item)=>sum+item.rows.length,0)
+    const visible=new Set(target.map(footprintIdentity))
+    for(const [key,item] of this.footprints){if(this.footprints.size<=2000&&cells<=60000)break;if(visible.has(key))continue;cells-=item.rows.length;this.footprints.delete(key);this.native.delete(key);this.computed.delete(key)}
   }
   private async loadNative(target:ChartBar[],signal:AbortSignal){
     const info=this.info!,tf=backendTimeframe(this.host!.timeframe)

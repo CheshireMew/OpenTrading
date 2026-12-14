@@ -176,7 +176,7 @@ async def test_chart_and_cli_reuse_each_others_history(installed_database_runtim
 
 @pytest.mark.asyncio
 async def test_chart_live_candle_is_visible_without_entering_confirmed_history(installed_database_runtime, monkeypatch):
-    import app.services.chart_workspace_market as chart_module
+    import app.services.chart_bar_service as chart_module
 
     now = START_MS + 3_600_000 + 450_000
     monkeypatch.setattr(chart_module.time, "time", lambda: now / 1000)

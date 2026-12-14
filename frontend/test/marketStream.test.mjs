@@ -1,21 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readFileSync } from 'node:fs'
-import ts from 'typescript'
+import { chartLoader } from './helpers/chartModule.mjs'
 import * as vue from 'vue'
-import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
-import * as tickData from '../src/modules/chartWorkspace/tickData.mjs'
 
 const sharedModules = new Map()
 function load(name, modules = {}) {
-  if (name === 'marketObservation' && sharedModules.has(name)) return sharedModules.get(name)
-  const code = ts.transpileModule(readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const exports = {}
-  new Function('require', 'exports', code)(id => id==='@/composables/rememberPreferences'?{rememberPreferences:()=>()=>{}}:id==='./intervals.mjs'?intervals:id==='./tickData.mjs'?tickData:['./tickSeries','./paperMargin','./marketSeriesCache', './marketObservation', './quoteFreshness', './paperCapital', './executionCosts', './fundingHistory'].includes(id) ? load(id.slice(2), modules) : modules[id], exports)
-  if (name === 'marketObservation') sharedModules.set(name, exports)
-  return exports
+  return chartLoader({ '@/modules/personal/browserPaperStore': { paperStore: { accounts: async () => [], fundingChecked: async () => {} } }, ...modules }, sharedModules)(name)
 }
-const { createMarketStream } = load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } })
+const { createMarketStream } = load('marketStream', {})
 const bar = time => ({ time, open: 100, high: 102, low: 99, close: 101, volume: 10 })
 
 test('live cache replaces and appends without traversing history; old observations and global eviction stay correct', () => {
@@ -110,6 +102,19 @@ test('a missing tick-channel envelope repairs before the next bar and rejects ol
   wires[0].emit({...channel,type:'bar',sequence:3,bar:bar(3)})
   wires[0].emit({...channel,type:'bar',sequence:2,bar:bar(2)})
   assert.deepEqual(events,[1,'repair',3]);release();t.mock.timers.tick(250)
+})
+
+test('capacity errors retry just the affected channel until its last listener leaves', t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const wires=sockets(t), stream=createMarketStream()
+  const release=stream.subscribe('BTC','1m',{bar(){},status(){},reset(){}})
+  wires[0].open()
+  const denied=()=>wires[0].emit({...wires[0].sent.at(-1),type:'status',status:'error',retryable:true})
+  denied();t.mock.timers.tick(5000)
+  assert.equal(wires[0].sent.length,2)
+  assert.notEqual(wires[0].sent[0].generation,wires[0].sent[1].generation)
+  denied();release();t.mock.timers.tick(5000)
+  assert.equal(wires[0].sent.at(-1).type,'unsubscribe')
 })
 
 test('reconnect resubscribes once, rejects old generations and releases its retry after the last consumer', t => {

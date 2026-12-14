@@ -382,6 +382,8 @@ def build_app_runtime_services(role: RuntimeRole | None = None) -> AppRuntimeSer
 
         )
         trade_signal_service = TradeSignalService(trade_signal_repository)
+        if not settings.PUBLIC_SITE:
+            market_query.realtime.signal_recorder = trade_signal_service.record_analysis
         trade_signal_evaluation_runtime = TradeSignalEvaluationRuntime(
             repository=trade_signal_repository,
             market_query_service=market_query,

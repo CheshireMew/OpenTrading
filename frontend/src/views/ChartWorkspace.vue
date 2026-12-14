@@ -14,6 +14,7 @@
       <button type="button" class="cw-toolbar-action cw-floating-toggle" :class="{active:floating.active.value}" :aria-pressed="floating.active.value" :disabled="!floating.supported || floating.opening.value" :title="cw(!floating.supported?'floatingUnsupported':floating.active.value?'restoreChart':'floatingHint')" @click="floating.active.value?floating.close():floating.open()"><IconPictureInPicture class="cw-icon" :stroke-width="1.5" aria-hidden="true" /><span>{{ cw('floatingWindow') }}</span></button>
       <div ref="nativeToolsHost" class="cw-native-tools vela-ui" />
       <WorkspaceExport :workspace="workspace" @error="fail" />
+      <button v-if="otConnected" type="button" class="cw-toolbar-action active" @click="disconnectOt">{{ cw('otDisconnect') }}</button>
       <button v-if="snapshotRun" type="button" @click="returnLive">{{ cw('returnLive') }}</button>
       <span class="cw-spacer" /><button @click="saveNow(true)">{{ cw(saveStatus) }}</button><WorkspacePopover :label="cw('manageLayout')"><div class="cw-document-actions"><button type="button" @click="saveAsLayout">{{ cw('saveLayoutAs') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="layoutsController.renameLayout()">{{ cw('renameLayout') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="removeLayout">{{ cw('deleteLayout') }}</button></div></WorkspacePopover>
       <select v-if="layouts.length>1" :aria-label="cw('savedLayouts')" :value="layoutId" @change="switchLayout(($event.target as HTMLSelectElement).value)"><option v-for="item in layouts" :key="item.id" :value="item.id">{{ item.name }}</option></select>
@@ -86,7 +87,6 @@ import IconChartLine from '@tabler/icons-vue/icons/IconChartLine'
 import IconLayoutSidebarRight from '@tabler/icons-vue/icons/IconLayoutSidebarRight'
 import IconPictureInPicture from '@tabler/icons-vue/icons/IconPictureInPicture'
 import { useI18n } from 'vue-i18n'
-import { useRoute } from 'vue-router'
 import { useModalDialog } from '@/composables/useModalDialog'
 import { useTheme } from '@/composables/useTheme'
 import WorkspaceWatchlist from '@/components/chartWorkspace/WorkspaceWatchlist.vue'
@@ -100,13 +100,12 @@ import AppConfirmDialog from '@/components/AppConfirmDialog.vue'
 import WorkspaceSymbolPicker from '@/components/chartWorkspace/WorkspaceSymbolPicker.vue'
 import WorkspaceComparisons from '@/components/chartWorkspace/WorkspaceComparisons.vue'
 import StrategyTester from '@/components/chartWorkspace/StrategyTester.vue'
-import { chartApi, type ChartBar,type PineCapabilities } from '@/modules/chartWorkspace/api'
-import {WorkspaceRenderer} from '@/modules/chartWorkspace/chartPresentation'
-import {periodEnd} from '@/modules/chartWorkspace/replayModel'
-import type {PineProfileContext} from '@/modules/chartWorkspace/pineProfile'
-import {chartSeriesForStyle} from '@/modules/chartWorkspace/chartSeriesContext.mjs'
-import { timeframes,velaTimeframe } from '@/modules/chartWorkspace/provider'
-import {supportsTimeframe} from '@/modules/chartWorkspace/intervals.mjs'
+import { chartApi, type PineCapabilities } from '@/modules/chartWorkspace/api'
+import { timeframes } from '@/modules/chartWorkspace/provider'
+import { useChartPairing } from '@/modules/chartWorkspace/cli/pairing'
+import { useWorkspaceRoute } from '@/modules/chartWorkspace/workspaceRoute'
+import { workspaceProfileContext } from '@/modules/chartWorkspace/workspaceProfileContext'
+import { useWorkspaceDocumentSync } from '@/modules/chartWorkspace/workspaceDocumentSync'
 import { marketLabelKey } from '@/modules/chartWorkspace/symbolSearch'
 import { cw, messageText, formatDate, formatNumber, symbolName, symbolUnit } from '@/modules/chartWorkspace/locale'
 import { createWorkspaceChart } from '@/modules/chartWorkspace/workspaceChart'
@@ -156,17 +155,7 @@ const chart = createWorkspaceChart({ host: chartHost, controlsHost: nativeToolsH
 })
 async function retryPaperStorage() { try { await chart.journal.retry(); await chart.paper.initialize() } catch { /* The journal keeps the save error visible. */ } }
 const { workspace, symbols, activeCell, activeSymbolId, activeTimeframe, activeSymbol, backendPeriod, layout, historyText, feedText, feedError, sync, snapshotRun, selectSymbol, setPeriod, setLayout, setSync, returnLive, locateTrade } = chart
-function pineProfileContext():PineProfileContext|undefined{
-  const cell=workspace.value?.active,info=activeSymbol.value
-  if(!cell||!info)return
-  const clock=chart.replay.active.value?chart.replay.now.value:undefined,tf=backendPeriod.value
-  const renderer=WorkspaceRenderer.forHost(cell.host),style=String(cell.chart.renderer.get('priceStyle')??'candles')
-  const readBars=(input:readonly import('@luxalgo/vela').OHLCV[])=>input.filter(bar=>clock===undefined||bar.time<=clock).map(bar=>{
-    const data=bar as ChartBar,closeTime=data.closeTime??periodEnd(bar.time,tf,Number((info.metadata?.candle_offset_ms as Record<string,number>|undefined)?.[tf])||0)
-    return {...data,volume:data.volume??0,closeTime,closed:data.closed??closeTime<=(clock??Date.now())}
-  })
-  return {symbol:info,timeframe:tf,bars:readBars(renderer?.drawingBars??[]),rawBars:readBars(renderer?.sourceBars??[]),clock,chartStyle:style,chart:chartSeriesForStyle(style,renderer?.getConfig().chartTypes[style])}
-}
+const pineProfileContext = () => workspaceProfileContext(chart)
 const alertsController = createWorkspaceAlerts({ workspace, symbols, activeCell, replay: chart.replay })
 const patternsController = createWorkspacePatterns({ workspace, symbols, activeCell, replay: chart.replay })
 const derivativesOpen=ref(false)
@@ -209,20 +198,14 @@ async function editIndicatorScript(id: string) { scriptId.value = id; await open
 function toggleFavorite(type: string) { favoriteIndicators.value = favoriteIndicators.value.includes(type) ? favoriteIndicators.value.filter(value => value !== type) : [...favoriteIndicators.value, type]; layoutsController.dirty() }
 function addNative(type: string) { try { workspace.value?.context().addNativeIndicator(type); indicatorsOpen.value = false } catch (cause) { fail(cause) } }
 let disposed = false, initializing = false, routeActive = true
-const route = useRoute()
-let routeSelection = ''
-async function applyRouteSelection() {
-  if (disposed || !routeActive || loading.value || !workspace.value || route.name !== 'Dashboard') return
-  const symbol = typeof route.query.symbol === 'string' ? route.query.symbol : ''
-  const period = typeof route.query.timeframe === 'string' ? route.query.timeframe : ''
-  const selection = JSON.stringify([symbol, period])
-  if (!symbol || selection === routeSelection) return
-  routeSelection = selection
-  await selectSymbol(symbol)
-  if (disposed || !routeActive || selection !== routeSelection || activeSymbolId.value !== symbol) return
-  if (supportsTimeframe(activeSymbol.value,period)) await setPeriod(velaTimeframe(period))
-}
-watch(() => [route.name, route.query.symbol, route.query.timeframe, loading.value], () => { void applyRouteSelection().catch(fail) })
+const isActive = () => routeActive && !disposed
+const { otConnected, disconnectOt } = useChartPairing({
+  chart, layouts: layoutsController, lists: listsController, documents, alerts: alertsController,
+}, {
+  loading, active: isActive, fail,
+  confirm: () => confirmation.value?.ask({ title:cw('otConnect'), message:cw('otAccess'), confirmLabel:cw('otConnect'), destructive:false }),
+})
+const applyRouteSelection = useWorkspaceRoute(chart, loading, isActive, fail)
 const floatingLabel = computed(() => [symbolName(activeSymbol.value), periodLabel(activeTimeframe.value)].filter(Boolean).join(' · '))
 const floating = createChartFloatingWindow({
   title: computed(() => `${floatingLabel.value} · OpenTrading`),
@@ -256,30 +239,13 @@ async function initialize() {
   } catch (cause) { if (!disposed) { chart.initializationFailed(); fail(cause) } }
   finally { initializing = false; if (!disposed) loading.value = false }
 }
-let syncReloadPending=false,syncReload:Promise<void>|undefined
-function flushForSync(event:Event){
-  const detail=(event as CustomEvent).detail
-  detail?.waitUntil(Promise.all([layoutsController.saveNow(),documents.flushDraft()]))
-}
-function refreshSyncedDocuments(){
-  if(syncReload||disposed||initializing)return
-  syncReload=(async()=>{
-    while(syncReloadPending&&!disposed){
-      syncReloadPending=false
-      await listsController.loadWatchlists()
-      if(disposed)return
-      await layoutsController.refreshSynced()
-      if(disposed)return
-      await documents.refreshSynced(await chartApi.documents('scripts'))
-    }
-  })().catch(fail).finally(()=>{syncReload=undefined})
-}
-function receivedSync(event:Event){
-  if(!(event as CustomEvent).detail?.keys?.some((key:string)=>key.startsWith('doc/')))return
-  syncReloadPending=true;refreshSyncedDocuments()
-}
-function flushWorkspace() { void layoutsController.saveNow(); void documents.flushDraft().catch(fail) }
-onMounted(() => { window.addEventListener('pagehide',flushWorkspace);window.addEventListener('opentrading:sync-flush',flushForSync);window.addEventListener('opentrading:personal-sync',receivedSync);document.addEventListener('visibilitychange', syncActivity); syncActivity(); void initialize().then(()=>{if(syncReloadPending)refreshSyncedDocuments()}) })
+const { flushWorkspace, refreshSyncedDocuments } = useWorkspaceDocumentSync(
+  layoutsController, listsController, documents, () => initializing, fail)
+onMounted(() => {
+  document.addEventListener('visibilitychange', syncActivity)
+  syncActivity()
+  void initialize().then(refreshSyncedDocuments)
+})
 onActivated(async () => {
   await nextTick()
   if (disposed) return
@@ -296,8 +262,6 @@ onDeactivated(() => {
 onBeforeUnmount(() => {
   disposed = true
   floating.dispose()
-  window.removeEventListener('opentrading:sync-flush',flushForSync);window.removeEventListener('opentrading:personal-sync',receivedSync)
-  window.removeEventListener('pagehide',flushWorkspace)
   document.removeEventListener('visibilitychange', syncActivity)
   patternsController.dispose(); alertsController.dispose(); execution.dispose(); documents.dispose(); listsController.dispose()
   layoutsController.dispose(); chart.dispose()

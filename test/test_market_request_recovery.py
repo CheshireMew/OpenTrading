@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.infra.executor import check_external_cancellation
-from app.infra.market_requests import MarketReadMiddleware
+from app.market_http import MarketReadMiddleware
 from app.services.chart_daily_history import ChartDailyHistory
 from app.services.chart_index_market import ChartIndexMarket
 from app.services.chart_workspace_market import ChartWorkspaceMarket
@@ -158,6 +158,10 @@ async def test_replay_callers_release_the_last_shared_history_read():
         finally:
             finished.set()
 
+    async def resolve(_key):
+        return SimpleNamespace(market="spot")
+
+    market.resolve = resolve
     market.bars = bars
     first = asyncio.create_task(market.replay_bars("BTC", "1m", 1, None, 100))
     second = asyncio.create_task(market.replay_bars("BTC", "1m", 1, None, 100))

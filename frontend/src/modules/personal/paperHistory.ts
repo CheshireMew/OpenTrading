@@ -1,4 +1,5 @@
-import { PAPER_TRADES_STORE, recordEntries, recordProfit, recordQuantity, recordPriceCosts, paperUnit, type PaperRecord } from '@/modules/chartWorkspace/paperJournalModel'
+import { idbValue } from './browserPersistence'
+import { PAPER_TRADES_STORE, recordEntries, recordProfit, recordQuantity, recordPriceCosts, paperUnit, type PaperRecord } from '../paper/records'
 
 export const PAPER_HISTORY = 'paper-history', PAPER_STATS = 'paper-history-stats'
 export function historyRow(row: PaperRecord) {
@@ -30,19 +31,16 @@ function adjust(old: Cell | undefined, row: PaperHistoryRow, direction: number):
   }
   return cell
 }
-const value = <T>(request: IDBRequest<T>): Promise<T> => new Promise((resolve, reject) => {
-  request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error)
-})
 export async function saveHistory(tx: IDBTransaction, record: PaperRecord) {
   const history = tx.objectStore(PAPER_HISTORY), stats = tx.objectStore(PAPER_STATS)
-  const previous: PaperHistoryRow | undefined = await value(history.get(record.id))
+  const previous: PaperHistoryRow | undefined = await idbValue(history.get(record.id))
   const row = historyRow(record)
   row.fundingThrough = previous?.fundingThrough ?? 0
   // Keep the same 24-hour overlap as the live funding loader, including after
   // a reload: a settlement may be published after its position has closed.
   if (row.fundingEnd + 86_400_000 <= row.fundingThrough) row.fundingPending = undefined
   for (const [item, direction] of [[previous, -1], [row, 1]] as const) if (item) {
-    const cell = adjust(await value(stats.get(cellKey(item))), item, direction)
+    const cell = adjust(await idbValue(stats.get(cellKey(item))), item, direction)
     if (cell.count) stats.put(cell); else stats.delete(cell.key)
   }
   history.put(row)
@@ -73,7 +71,7 @@ const matches = (row: PaperHistoryRow, filter: PaperHistoryFilter) => (!filter.m
   && (!filter.symbolId || row.symbolId === filter.symbolId) && (!filter.state || row.state === filter.state)
   && row.entryAt >= (filter.from ?? -Infinity) && row.entryAt < (filter.to ?? Infinity)
 export async function historyPage(tx: IDBTransaction, filter: PaperHistoryFilter, offset = 0, limit = 50) {
-  const history = tx.objectStore(PAPER_HISTORY), cells: Cell[] = await value(tx.objectStore(PAPER_STATS).getAll())
+  const history = tx.objectStore(PAPER_HISTORY), cells: Cell[] = await idbValue(tx.objectStore(PAPER_STATS).getAll())
   const symbols = [...new Map(cells.map(cell => [cell.symbol.id, cell.symbol])).values()]
   const dates = filter.from != null || filter.to != null
   const summaries = new Map<string, Omit<Cell, 'key' | 'symbol' | 'state'>>()

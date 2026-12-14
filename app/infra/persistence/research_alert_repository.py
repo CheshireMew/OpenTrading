@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from typing import Any
 
@@ -11,6 +11,7 @@ from sqlalchemy import select, text, or_, and_
 from app.domain.research import ResearchRevisionConflictError
 from app.domain.research_alerts import should_trigger, alert_expired
 import json
+from app.domain.technical_progress import advance_technical, event_message
 from app.domain.chart_alerts import read_technical_spec
 from app.domain.market.candles import utc_datetime
 
@@ -32,6 +33,12 @@ from app.infra.persistence.research_rows import (
     alert_payload,
     alert_runtime_payload,
 )
+
+
+def _milliseconds(value):
+    if value is None:
+        return None
+    return round(value.replace(tzinfo=timezone.utc).timestamp() * 1000)
 
 
 class ResearchAlertRepository:
@@ -159,21 +166,25 @@ class ResearchAlertRepository:
                 if spec.initial_through is not None
                 else -8_640_000_000_000_000,
             )
-            if result.through <= through:
+            progress = advance_technical(
+                state["symbols"], symbol, result, through=through,
+                cooldown_minutes=row.cooldown_minutes, once=row.configuration.get("once", True),
+                triggered_at=_milliseconds(row.last_triggered_at), evaluated_at=_milliseconds(row.last_evaluated_at),
+            )
+            if progress is None:
                 return None
-            last = saved.get("last_triggered")
             now = utc_now_naive()
             if alert_expired(row.configuration, now):
                 row.enabled = 0
                 touch(row)
                 session.flush()
                 return alert_payload(row)
-            for event in result.alerts:
-                if event.time <= through or last is not None and event.time - last < row.cooldown_minutes * 60_000:
-                    continue
+            if progress.latest is not None:
+                row.last_triggered_at = utc_datetime(progress.latest).replace(tzinfo=None)
+            row.last_evaluated_at = utc_datetime(progress.evaluated).replace(tzinfo=None)
+            row.last_value = int(progress.latest is not None)
+            for event in progress.events:
                 occurred = utc_datetime(event.time).replace(tzinfo=None)
-                row.last_triggered_at = occurred
-                last = event.time
                 add_event(
                     session,
                     entity_type="alert",
@@ -181,8 +192,7 @@ class ResearchAlertRepository:
                     symbol=symbol,
                     kind="alert_triggered",
                     title=f"技术警报：{row.name}",
-                    body=f"{symbol} · {spec.timeframe} · {event.title or event.type}"
-                    + (f" · {event.message}" if event.message else ""),
+                    body=event_message(symbol, spec.timeframe, event),
                     payload={
                         "metric": "chart_technical",
                         "value": 1,
@@ -201,23 +211,14 @@ class ResearchAlertRepository:
                     },
                     occurred_at=occurred,
                 )
-                if row.configuration.get("once", True):
+                if not progress.enabled:
                     row.enabled = 0
                     touch(row)
                     result_row = alert_payload(row)
                     session.delete(row)
                     session.flush()
                     return result_row
-            state["symbols"][symbol] = {
-                "through": result.through,
-                "seed_start": result.spec.seed_start,
-                "last_triggered": last,
-                **(
-                    {"checkpoint": result.checkpoint.model_dump(exclude_none=True)}
-                    if result.checkpoint is not None
-                    else {}
-                ),
-            }
+            state["symbols"][symbol] = progress.cursor
             configuration = {**row.configuration, "technicalState": json.dumps(state, separators=(",", ":"))}
             try:
                 errors = json.loads(str(configuration.get("technicalErrors", "{}")))
@@ -227,8 +228,6 @@ class ResearchAlertRepository:
             configuration["technicalErrors"] = json.dumps(errors, ensure_ascii=False)
             configuration["technicalError"] = "\n".join(f"{key}: {value}" for key, value in errors.items())
             row.configuration = configuration
-            row.last_value = 1 if last else 0
-            row.last_evaluated_at = utc_datetime(result.through).replace(tzinfo=None)
             session.flush()
             return alert_payload(row)
 

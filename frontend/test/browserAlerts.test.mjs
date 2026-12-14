@@ -382,12 +382,27 @@ test('explicit repeating rules stay active and paused rules are preserved',optio
     {repeat:true,paused:false,pausedTrigger:null,stored:2})
 })
 
-test('research alerts retain perpetual identities while keeping legacy spot response keys',options,async()=>{
+test('research RSI evaluates the fresh hourly indicator without model calls and skips stale values',options,async()=>{
+  const result=await run(`
+    let status='fresh'
+    window.fetch=async url=>{
+      const params=new URL(String(url),location.origin).searchParams
+      if(params.get('timeframe')!=='1h'||params.get('use_ai')!=='false')throw Error('invalid RSI request')
+      return new Response(JSON.stringify({indicators:{rsi:70},status}))
+    }
+    await api.createAlert({...rule(),metric:'rsi',threshold:65,operator:'gt',configuration:{once:false}})
+    const first=await evaluateBrowserAlerts();status='stale'
+    const second=await evaluateBrowserAlerts()
+    return [first.triggeredCount,second.unavailableCount]`)
+  assert.deepEqual(result,[1,1])
+})
+
+test('research alerts qualify spot before requesting a price and retain perpetual identities',options,async()=>{
   const result=await run(`
     const requested=[];
     window.fetch=async url=>{
       const symbols=new URL(String(url),location.origin).searchParams.get('symbols').split(',');requested.push(...symbols);
-      return new Response(JSON.stringify(Object.fromEntries(symbols.map(symbol=>[symbol,{price:symbol==='BTC/USDT:PERPETUAL'?105:symbol==='BTCUSDT'?95:null}]))));
+      return new Response(JSON.stringify(Object.fromEntries(symbols.map(symbol=>[symbol,{price:symbol==='BTC/USDT:PERPETUAL'?105:symbol==='BINANCE:SPOT:BTC/USDT'?95:null}]))));
     };
     await api.createAlert({...rule(),name:'Spot',operator:'gt',configuration:{}});
     await api.createAlert({...rule(),name:'Perpetual',symbol:'BTC/USDT:PERPETUAL',operator:'gt',configuration:{}});
@@ -395,7 +410,7 @@ test('research alerts retain perpetual identities while keeping legacy spot resp
     return {requested:requested.sort(),triggered:evaluated.triggeredCount,unavailable:evaluated.unavailableCount,
       spot:rows.find(row=>row.name==='Spot').lastValue,perpetual:rows.find(row=>row.name==='Perpetual').lastValue};
   `)
-  assert.deepEqual(result,{requested:['BTC/USDT:PERPETUAL','BTCUSDT'],triggered:1,unavailable:0,spot:95,perpetual:105})
+  assert.deepEqual(result,{requested:['BINANCE:SPOT:BTC/USDT','BTC/USDT:PERPETUAL'],triggered:1,unavailable:0,spot:95,perpetual:105})
 })
 test('one failed market source leaves its alerts pending while other prices still trigger',options,async()=>{
   assert.deepEqual(await run(`

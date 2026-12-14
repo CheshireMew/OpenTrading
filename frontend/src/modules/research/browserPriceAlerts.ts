@@ -1,5 +1,5 @@
-import { sharedMarketStream, type MarketBarMessage } from '@/modules/chartWorkspace/marketStream'
-import { freshAlertQuote } from '@/modules/chartWorkspace/quoteFreshness'
+import { sharedMarketStream, type MarketBarMessage } from '../chartData/marketStream'
+import { freshAlertQuote } from '../chartData/quoteFreshness'
 import { researchAll, researchTransaction } from '@/modules/personal/browserResearchStore'
 import { evaluateBrowserPriceAlerts } from './browserResearch'
 import type { ResearchAlertResponse } from './contracts'

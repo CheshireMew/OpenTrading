@@ -1,5 +1,10 @@
-import type { ChartBar } from './api'
-import type { PatternMatch } from './api'
+import type { ChartBar, PatternMatch } from './api'
+
+function linePath(x: (index: number) => number, y: (value: number) => number) {
+  return (values: number[], offset = 0) => values.map((value, index) =>
+    `${index ? 'L' : 'M'}${x(index + offset).toFixed(2)},${y(value).toFixed(2)}`
+  ).join(' ')
+}
 
 export function patternProjection(query: readonly ChartBar[], matches: readonly PatternMatch[]) {
   const anchor=query[query.length-1]?.close
@@ -22,7 +27,7 @@ export function projectionPlot(projection: NonNullable<ReturnType<typeof pattern
   const padding=Math.max(.05,(rawHigh-rawLow)*.14),low=rawLow-padding,high=rawHigh+padding
   const x=(i:number)=>inset.left+i/count*(width-inset.left-inset.right)
   const y=(v:number)=>height-inset.bottom-(v-low)/(high-low)*(height-inset.top-inset.bottom)
-  const path=(values:number[],offset=0)=>values.map((value,i)=>`${i?'L':'M'}${x(i+offset).toFixed(2)},${y(value).toFixed(2)}`).join(' ')
+  const path = linePath(x, y)
   const offset=projection.query.length-1
   const band=path(projection.upper,offset)+' '+projection.lower.map((value,i)=>[value,i] as const).reverse().map(([value,i])=>`L${x(i+offset).toFixed(2)},${y(value).toFixed(2)}`).join(' ')+' Z'
   return {width,height,boundary:x(offset),current:path(projection.query),median:path(projection.median,offset),band,
@@ -43,6 +48,6 @@ export function patternPlot(query: readonly ChartBar[], past: readonly ChartBar[
   const count = Math.max(query.length, past.length + future.length, 2) - 1
   const x = (index: number) => padding + index / count * (width - 2 * padding)
   const y = (value: number) => height - padding - (value - low) / (high - low) * (height - 2 * padding)
-  const path = (array: number[], offset = 0) => array.map((value, index) => `${index ? 'L' : 'M'}${x(index + offset).toFixed(2)},${y(value).toFixed(2)}`).join(' ')
+  const path = linePath(x, y)
   return { current: path(current), previous: path(previous), future: path(previous.length ? [previous[previous.length - 1]!, ...following] : [], Math.max(0, past.length - 1)), boundary: x(Math.max(0, query.length - 1)), width, height }
 }

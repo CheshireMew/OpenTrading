@@ -277,6 +277,10 @@ async def test_replay_downloads_only_missing_minutes_near_the_start_and_reuses_t
         assert [bar.time for bar in first.bars] == [row[0] for row in source]
         assert second == first
         assert requests == [(start + cached_count * step, start + 5 * step - 1)]
+        for cutoff in (start + 5 * step, start + 5 * step + 15000):
+            latest = await market.replay_bars(symbol.id, "1m", 1, None, cutoff)
+            assert [b.time for b in latest.bars] == [start + 4 * step]
+            assert latest.bars[0].closed
     finally:
         await market.close()
 
@@ -286,7 +290,7 @@ async def test_replay_downloads_only_missing_minutes_near_the_start_and_reuses_t
 async def test_chart_pages_reuse_partial_cache_at_calendar_boundaries_without_persisting_forming_bars(
     timeframe, monkeypatch
 ):
-    import app.services.chart_workspace_market as module
+    import app.services.chart_bar_service as module
 
     first = current_candle_open_ms(1709164800000, timeframe)  # February 29, 2024.
     times = [first]
@@ -346,7 +350,7 @@ async def test_chart_pages_reuse_partial_cache_at_calendar_boundaries_without_pe
 
 @pytest.mark.asyncio
 async def test_cold_chart_page_fetches_confirmed_and_forming_candles_together_then_reuses_history(monkeypatch):
-    import app.services.chart_workspace_market as module
+    import app.services.chart_bar_service as module
 
     start, step = 1577836800000, 60000
     source = [[start + i * step, 100, 102, 99, 101, 2] for i in range(200)]

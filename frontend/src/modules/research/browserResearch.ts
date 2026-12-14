@@ -1,8 +1,8 @@
 import { ApiRequestError } from '@/api/request'
-import { freshAlertQuote } from '@/modules/chartWorkspace/quoteFreshness'
+import { freshAlertQuote } from '../chartData/quoteFreshness'
 import type { serverResearchApi } from './api'
 import type { ResearchAlertResponse } from './contracts'
-import type { MarketBarMessage } from '@/modules/chartWorkspace/marketStream'
+import type { MarketBarMessage } from '../chartData/marketStream'
 import { idbValue } from '@/modules/personal/browserDatabase'
 import { browserJson } from '@/modules/personal/browserRequest'
 import { researchTransaction, researchGet, researchPut, researchAll, researchPage, researchObjectStore, researchCreate, researchUpdate, researchSetArchived, researchRemove, researchEvent, prefixRange } from '@/modules/personal/browserResearchStore'
@@ -11,7 +11,9 @@ import { finishedAlert, missingRecord, revisionConflict, type ResearchKind } fro
 const now = () => new Date().toISOString()
 const observationSymbol = (symbol: string) => {
   const value = symbol.trim().toUpperCase()
-  return value.includes(':') ? value : value.replace(/\//g, '')
+  // Older collectors resolve an unqualified pair to perpetual when spot
+  // is unavailable. Preserve the explicit venue and market on the wire.
+  return value.includes(':') ? value : 'BINANCE:SPOT:' + value
 }
 const archive = (kind: ResearchKind, id: string, expectedVersion: number, archived: boolean) => researchSetArchived(kind, id, expectedVersion, archived)
 
@@ -91,13 +93,26 @@ async function evaluateAlerts(signal?: AbortSignal) {
     for (const quote of quotes) if (!quote.error && Number.isFinite(quote.price) && freshAlertQuote(quote)) prices.set(quote.id, quote)
   }
   const researchRules = rules.filter(row => !row.configuration?.chartSymbolId)
-  const symbols = [...new Set(researchRules.map(row => observationSymbol(row.symbol)))]
+  const symbols = [...new Set(researchRules.filter(row=>row.metric!=='rsi'&&!row.symbol.toUpperCase().startsWith('OKX:')).map(row => observationSymbol(row.symbol)))]
   for (let index = 0; index < symbols.length; index += 100) {
     const observations = await browserJson<Record<string, Record<string, any>>>('/api/v1/binance/market/observations?' + new URLSearchParams({
       symbols: symbols.slice(index, index + 100).join(','), extended: String(researchRules.some(row => ['breakout_score', 'oi_change_1h_pct'].includes(row.metric))) }), {}, 15000, signal)
       .catch(error => { if (signal?.aborted) throw error; return {} })
     for (const [symbol, observation] of Object.entries(observations)) prices.set(symbol, observation)
   }
+  const local = new Set(researchRules.filter(row=>row.metric==='rsi'||row.symbol.toUpperCase().startsWith('OKX:')).map(row=>row.symbol))
+  const queue = local.values()
+  async function loadIndicators(){
+    for(const symbol of queue){
+      if(signal?.aborted)throw signal.reason
+      const data=await browserJson<any>('/api/v1/realtime?'+new URLSearchParams({symbol,timeframe:'1h',limit:'200',use_ai:'false'}),{},15000,signal)
+        .catch(error=>{if(signal?.aborted)throw error})
+      if(data?.status!=='fresh')continue
+      const key=observationSymbol(symbol)
+      prices.set(key,{...prices.get(key),rsi:data.indicators?.rsi,...(key.startsWith('OKX:')?{price:data.current_price}:{})})
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(4,local.size)},loadIndicators))
   if (signal?.aborted) throw signal.reason
   return researchTransaction('readwrite', async tx => {
     const evaluatedAt = new Date(started).toISOString()

@@ -1,3 +1,7 @@
+export function idbValue<T = any>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+}
+
 export function browserStorageError(cause: unknown): Error {
   if (cause instanceof Error && cause.name !== 'QuotaExceededError') return cause
   return new Error((cause as { name?: string } | null)?.name === 'QuotaExceededError'

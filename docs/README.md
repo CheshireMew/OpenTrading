@@ -8,6 +8,7 @@
 | --- | --- |
 | [启动指南](GETTING_STARTED.md) | 数据库、可选配置、手动启动与常见故障 |
 | [图表工作台](CHART_WORKSPACE.md) | 布局、自选、绘图、Pine 编辑器、策略测试器与兼容范围 |
+| [ot 命令](OT_CLI.md) | 给外部 Agent 和脚本使用的行情、图表、自选、警报和 Pine 操作 |
 | [数据源](DATA_SOURCES.md) | 行情来源、降级路径和数据诊断 |
 | [股票相关品种](EQUITY_CATALOG.md) | Binance、OKX、Bitget 的目录覆盖与支持标签 |
 | [研究工作流](RESEARCH_WORKFLOWS.md) | 研究记录、信号复盘、筛选器、数据检查与 CLI |

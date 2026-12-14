@@ -1,29 +1,27 @@
 """Atomically commit broker checkpoint, executions and minute equity samples."""
 
 from __future__ import annotations
-
 import math
 from copy import deepcopy
-
-from sqlalchemy import select, update, delete, insert
+from sqlalchemy import select, update, insert
 from sqlalchemy.exc import IntegrityError
-
-from app.domain.strategy_comparison import ForwardComparison, INITIAL
+from app.domain.comparison_valuation import Valuation, updated_risk
+from app.domain.strategy_comparison import ForwardComparison, empty_account, equity
 from app.domain.comparison_seven import KEYS as SLEEVES, initial
 from app.infra.db.schema import StrategyComparisonRun, StrategyComparisonPoint, StrategyComparisonFill
 from app.infra.db.schema import StrategyComparisonCurveState
 from app.infra.persistence import comparison_curve
-
-RUN_ID = "btc-4h-comparison"
-
-
-class ComparisonConflict(ValueError):
-    pass
+from app.infra.persistence.comparison_samples import ComparisonConflict, RUN_ID, sample, save_samples
+from app.infra.persistence.comparison_repairs import ComparisonRepairs
 
 
 class StrategyComparisonRepository:
     def __init__(self, database):
         self.database = database
+        self.repairs = ComparisonRepairs(database)
+        self.commit_ema = self.repairs.commit_ema
+        self.replace_selected = self.repairs.replace_selected
+        self.replace_aroon = self.repairs.replace_aroon
 
     @staticmethod
     def _run(row):
@@ -45,6 +43,75 @@ class StrategyComparisonRepository:
     def read(self):
         with self.database.session_scope() as session:
             return self._run(session.get(StrategyComparisonRun, RUN_ID))
+
+    def upgrade_pattern_equity(self):
+        """Reprice the old hourly paper ledger once, without replaying any signals."""
+        from app.domain.comparison_seven import (
+            FIXED_PROFILES, FIXED_VERSION, PATTERN, PROFILES, VERSION, SevenComparison,
+        )
+
+        with self.database.session_scope() as session:
+            row = session.scalar(select(StrategyComparisonRun).where(
+                StrategyComparisonRun.id == RUN_ID).with_for_update())
+            if not row or row.state.get("recipe_version") != FIXED_VERSION:
+                return
+            if row.state.get("profiles") != FIXED_PROFILES:
+                raise ValueError("技术分析原策略配置不匹配，未转换跟踪账本")
+
+            # Only the replay copy may clear stops and pending pattern state.
+            state = deepcopy(row.state)
+            state.update(recipe_version=VERSION, profiles=PROFILES.copy())
+            original = state["accounts"][PATTERN]
+            replay = SevenComparison(state)
+            account = replay.state["accounts"][PATTERN] = empty_account()
+            fills = list(session.scalars(select(StrategyComparisonFill).where(
+                StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve == PATTERN
+            ).order_by(StrategyComparisonFill.time, StrategyComparisonFill.sequence)))
+            points = session.scalars(select(StrategyComparisonPoint).where(
+                StrategyComparisonPoint.run_id == RUN_ID).order_by(StrategyComparisonPoint.bucket))
+            previous = Valuation.initial(initial(PATTERN, FIXED_VERSION))
+            cursor, last = 0, None
+            for point in points:
+                while cursor < len(fills) and fills[cursor].time <= point.time:
+                    f = fills[cursor]
+                    direction = 1 if f.side == "buy" else -1
+                    previous.trade(f.side, f.quantity, f.price, f.fee)
+                    if f.kind == "entry":
+                        replay._enter(PATTERN, direction, f.price, f.time, None)
+                    else:
+                        replay._close(PATTERN, f.price, f.time, f.reason)
+                    if (len(replay.fills) != cursor + 1 or replay.fills[-1]["side"] != f.side
+                            or replay.fills[-1]["kind"] != f.kind
+                            or not math.isclose(previous.cash + previous.quantity * f.price, f.equity, abs_tol=1e-6)):
+                        raise ValueError("技术分析原成交无法对账，未转换跟踪账本")
+                    new = replay.fills[-1]
+                    for key in ("quantity", "fee", "equity", "realized_pnl"):
+                        setattr(f, key, new[key])
+                    cursor += 1
+
+                # A minute may end at a different quote from the stop fill.
+                # Recover its actual mark from the old cash and signed units.
+                if point.structure_1h is None or (not previous.quantity and not math.isclose(
+                        point.structure_1h, previous.cash, abs_tol=1e-6)):
+                    raise ValueError("技术分析原分钟净值不完整，未转换跟踪账本")
+                mark = (point.structure_1h - previous.cash) / previous.quantity if previous.quantity else 0.
+                if previous.quantity and (not math.isfinite(mark) or mark <= 0):
+                    raise ValueError("技术分析原持仓估值无效，未转换跟踪账本")
+                value = point.structure_1h = equity(account, mark)
+                account["peak"], account["max_drawdown_pct"] = updated_risk(
+                    account["peak"], account["max_drawdown_pct"], value
+                )
+                last = point
+            if (last is None or last.time != row.updated_at or cursor != len(fills)
+                    or original["closed_trades"] != account["closed_trades"]
+                    or not previous.matches(original)
+                    or not math.isclose(last.structure_1h, equity(account, state["price"]), abs_tol=1e-6)):
+                raise ValueError("技术分析原账本与跟踪进度不符，未转换跟踪账本")
+            for key in ("cash", "quantity", "entry_equity", "entry_fee", "fees", "realized_pnl", "peak", "max_drawdown_pct"):
+                original[key] = account[key]
+            row.state = state
+            row.version += 1
+            comparison_curve.rebuild(session, RUN_ID, row.version)
 
     def install_unused_aroon82(self, expected_version, replacement):
         """Atomic checkpoint-only switch;never add past fills or rewrite points."""
@@ -92,34 +159,13 @@ class StrategyComparisonRepository:
                 )
                 session.add(row)
                 session.flush()
-                self._samples(session, engine, [self.sample(engine)])
+                save_samples(session, engine, [self.sample(engine)])
                 comparison_curve.maintain(session, RUN_ID, 1)
                 return self._run(row)
         except IntegrityError as exc:
             raise ComparisonConflict("跟踪已经由另一个请求启动") from exc
 
-    @staticmethod
-    def sample(engine: ForwardComparison, *, sleeves=None, at=None):
-        return dict(
-            time=engine.state["observed_at"] if at is None else at,
-            **{a["id"]: a["equity"] for a in engine.snapshot() if sleeves is None or a["id"] in sleeves},
-        )
-
-    @staticmethod
-    def _samples(session, engine, points):
-        for fill in engine.fills:
-            session.add(StrategyComparisonFill(run_id=RUN_ID, **fill))
-        # A recovery batch can contain multiple samples in the same minute.
-        unique = {p["time"] // 60_000: p for p in points}
-        for bucket, point in unique.items():
-            row = session.get(StrategyComparisonPoint, (RUN_ID, bucket))
-            if row is None:
-                row = StrategyComparisonPoint(run_id=RUN_ID, bucket=bucket)
-                session.add(row)
-            row.time = max(row.time or point["time"], point["time"])
-            for key in SLEEVES:
-                if key in point:
-                    setattr(row, key, point[key])
+    sample = staticmethod(sample)
 
     def replace_minutes(self, expected_version, engine, points):
         """Switch only after a complete replay. Keep the previous ledger under its own id."""
@@ -185,8 +231,9 @@ class StrategyComparisonRepository:
             )
             if saved.rowcount != 1:
                 raise ComparisonConflict("跟踪状态已更新，请重新读取")
-            self._samples(session, engine, points)
-            repaired = self._complete_neutral_curve(session, engine)
+            self.repairs.join_ahead_ema(session, s, points)
+            save_samples(session, engine, points)
+            repaired = self.repairs.complete_neutral_curve(session, engine)
             if repaired:
                 session.execute(
                     update(StrategyComparisonRun).where(StrategyComparisonRun.id == RUN_ID).values(state=deepcopy(s))
@@ -195,64 +242,6 @@ class StrategyComparisonRepository:
                 session, RUN_ID, expected_version + 1, None if repaired else {p["time"] // 60_000 for p in points}
             )
 
-    @staticmethod
-    def _complete_neutral_curve(session, engine):
-        """Value missed observations from recorded quotes and actual executions.
-
-        The four-hour replay determines trades. Existing buy/hold equity gives
-        the exact price observed at every older minute; it is NOT interpolated
-        between candle closes. Account cash/positions/fees are never changed.
-        """
-        state = engine.state
-        if "neutral" not in state["accounts"] or state.get("neutral_curve_version") == 1:
-            return False
-        session.flush()
-        fills = list(
-            session.scalars(
-                select(StrategyComparisonFill)
-                .where(
-                    StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve.in_(("neutral", "buy_hold"))
-                )
-                .order_by(StrategyComparisonFill.time, StrategyComparisonFill.sequence)
-            )
-        )
-        cash = {key: state["initial"] for key in ("neutral", "buy_hold")}
-        quantity = {key: 0.0 for key in cash}
-        cursor, unresolved = 0, 0
-        peak, drawdown = state["initial"], 0.0
-        rows = session.scalars(
-            select(StrategyComparisonPoint)
-            .where(StrategyComparisonPoint.run_id == RUN_ID)
-            .order_by(StrategyComparisonPoint.time, StrategyComparisonPoint.bucket)
-        )
-        for point in rows:
-            while cursor < len(fills) and fills[cursor].time <= point.time:
-                fill = fills[cursor]
-                delta = fill.quantity * (1 if fill.side == "buy" else -1)
-                cash[fill.sleeve] -= delta * fill.price + fill.fee
-                quantity[fill.sleeve] += delta
-                if fill.kind == "exit":
-                    quantity[fill.sleeve] = 0.0
-                cursor += 1
-            if point.neutral is None:
-                if not quantity["neutral"]:
-                    point.neutral = cash["neutral"]
-                elif point.buy_hold is not None and quantity["buy_hold"]:
-                    price = (point.buy_hold - cash["buy_hold"]) / quantity["buy_hold"]
-                    if math.isfinite(price) and price > 0:
-                        point.neutral = cash["neutral"] + quantity["neutral"] * price
-            if point.neutral is None:
-                unresolved += 1
-            else:
-                peak = max(peak, point.neutral)
-                drawdown = max(drawdown, (1 - point.neutral / peak) * 100)
-        account = state["accounts"]["neutral"]
-        account["peak"] = max(account["peak"], peak)
-        account["max_drawdown_pct"] = max(account["max_drawdown_pct"], drawdown)
-        if not unresolved:
-            state["neutral_curve_version"] = 1
-        return True
-
     def record_error(self, message: str):
         with self.database.session_scope() as session:
             session.execute(
@@ -260,253 +249,6 @@ class StrategyComparisonRepository:
                 .where(StrategyComparisonRun.id == RUN_ID, StrategyComparisonRun.status == "running")
                 .values(last_error=message[:1000])
             )
-
-    def commit_ema(self, expected_version, engine, *, cash, quantity, since, peak, drawdown, replace=False, until=None):
-        """Join the independent 5m clock to the original recorded minute quotes."""
-        key = "ema20_5m"
-        state = engine.state
-        events = sorted(engine.fills, key=lambda f: (f["time"], f["sequence"]))
-        if any(f["sleeve"] != key for f in events):
-            raise ValueError("EMA20提交混入其他策略成交")
-        with self.database.session_scope() as session:
-            saved = session.execute(
-                update(StrategyComparisonRun)
-                .where(
-                    StrategyComparisonRun.id == RUN_ID,
-                    StrategyComparisonRun.version == expected_version,
-                    StrategyComparisonRun.status == "running",
-                )
-                .values(
-                    state=deepcopy(state),
-                    version=expected_version + 1,
-                    updated_at=state["observed_at"],
-                    last_error=None,
-                )
-            )
-            if saved.rowcount != 1:
-                raise ComparisonConflict("跟踪状态已更新，请重新读取")
-            if replace:
-                session.execute(
-                    delete(StrategyComparisonFill).where(
-                        StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve == key
-                    )
-                )
-                # A recipe replay can span several restartable pages. Old
-                # recipe values must not survive beyond the replay checkpoint.
-                session.execute(update(StrategyComparisonPoint).where(
-                    StrategyComparisonPoint.run_id == RUN_ID).values(ema20_5m=None))
-            self._samples(session, engine, [self.sample(engine)] if until is None else [])
-            session.flush()
-            benchmark = state["accounts"]["buy_hold"]
-            a = state["accounts"][key]
-            dd = drawdown
-            cursor = 0
-            statement = select(StrategyComparisonPoint)
-            statement = statement.where(StrategyComparisonPoint.run_id == RUN_ID, StrategyComparisonPoint.time >= since)
-            if until is not None:
-                statement = statement.where(StrategyComparisonPoint.time <= until)
-            rows = session.scalars(
-                statement
-                .order_by(StrategyComparisonPoint.time, StrategyComparisonPoint.bucket)
-            )
-            for point in rows:
-                while cursor < len(events) and events[cursor]["time"] <= point.time:
-                    f = events[cursor]
-                    delta = f["quantity"] * (1 if f["side"] == "buy" else -1)
-                    cash -= delta * f["price"] + f["fee"]
-                    quantity += delta
-                    cursor += 1
-                if point.buy_hold is None or not benchmark["quantity"]:
-                    raise ValueError("EMA20补跑缺少原分钟报价，未提交")
-                price = (point.buy_hold - benchmark["cash"]) / benchmark["quantity"]
-                if not math.isfinite(price) or price <= 0:
-                    raise ValueError("EMA20补跑分钟报价无效，未提交")
-                value = cash + quantity * price
-                point.ema20_5m = value
-                peak = max(peak, value)
-                dd = max(dd, (1 - value / peak) * 100)
-            # A page may finish between recorded quotes. Reconcile its trailing
-            # real fills without valuing them against a future quote.
-            if until is not None:
-                while cursor < len(events) and events[cursor]['time'] <= until:
-                    f = events[cursor]
-                    delta = f['quantity'] * (1 if f['side'] == 'buy' else -1)
-                    cash -= delta * f['price'] + f['fee']
-                    quantity += delta
-                    cursor += 1
-            if (
-                cursor != len(events)
-                or not math.isclose(cash, a["cash"], rel_tol=1e-11, abs_tol=1e-6)
-                or not math.isclose(quantity, a["quantity"], rel_tol=1e-11, abs_tol=1e-10)
-            ):
-                raise ValueError("EMA20补跑成交与账户不一致，未提交")
-            a["peak"], a["max_drawdown_pct"] = max(a["peak"], peak), max(a["max_drawdown_pct"], dd)
-            session.execute(
-                update(StrategyComparisonRun).where(StrategyComparisonRun.id == RUN_ID).values(state=deepcopy(state))
-            )
-            comparison_curve.maintain(session, RUN_ID, expected_version + 1)
-
-    def replace_selected(self, expected_version, old, replay):
-        """Atomically replay all five recipes at the original run/quote history.
-
-        Existing benchmark executions and minute observations remain untouched.
-        A stale writer or a missing quote rolls back every replacement together.
-        """
-        from app.domain.selected_comparison import RECIPE_VERSION, TRACKING_VERSION
-
-        state = replay.state
-        if state["recipe_version"] not in (RECIPE_VERSION, TRACKING_VERSION) or any(
-            state[field] != old.state[field] for field in ("started_at", "observed_at")
-        ):
-            raise ValueError("新策略重放尚未追上原跟踪观察时刻")
-        benchmark = deepcopy(old.state["accounts"]["buy_hold"])
-        if not benchmark["quantity"] or benchmark["closed_trades"]:
-            raise ValueError("运行中的买入持有基准异常，尚未替换策略")
-        state["accounts"]["buy_hold"] = benchmark
-        sequence = old.state["next_fill"]
-        events = []
-        for fill in replay.fills:
-            if fill["sleeve"] == "buy_hold":
-                continue
-            sequence += 1
-            events.append(dict(fill, sequence=sequence))
-        state["next_fill"] = sequence
-        replay.fills = events
-        keys = replay.strategies
-        cash = {k: INITIAL for k in keys}
-        quantity = {k: 0.0 for k in keys}
-        peaks = {k: INITIAL for k in keys}
-        drawdowns = {k: 0.0 for k in keys}
-        events = sorted(events, key=lambda f: (f["time"], f["sequence"]))
-        with self.database.session_scope() as session:
-            saved = session.execute(
-                update(StrategyComparisonRun)
-                .where(
-                    StrategyComparisonRun.id == RUN_ID,
-                    StrategyComparisonRun.version == expected_version,
-                    StrategyComparisonRun.status == "running",
-                )
-                .values(
-                    version=expected_version + 1,
-                    updated_at=state["observed_at"],
-                    state=deepcopy(state),
-                    last_error=None,
-                )
-            )
-            if saved.rowcount != 1:
-                raise ComparisonConflict("跟踪状态已更新，请重新读取")
-            session.execute(
-                delete(StrategyComparisonFill).where(
-                    StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve.in_(keys)
-                )
-            )
-            self._samples(session, replay, [])
-            session.flush()
-            rows = list(
-                session.scalars(
-                    select(StrategyComparisonPoint)
-                    .where(StrategyComparisonPoint.run_id == RUN_ID)
-                    .order_by(StrategyComparisonPoint.time, StrategyComparisonPoint.bucket)
-                )
-            )
-            cursor = 0
-            for point in rows:
-                while cursor < len(events) and events[cursor]["time"] <= point.time:
-                    fill = events[cursor]
-                    key = fill["sleeve"]
-                    delta = fill["quantity"] * (1 if fill["side"] == "buy" else -1)
-                    cash[key] -= delta * fill["price"] + fill["fee"]
-                    quantity[key] += delta
-                    cursor += 1
-                if point.buy_hold is None:
-                    raise ValueError("原分钟行情缺失，尚未提交策略替换")
-                price = (point.buy_hold - benchmark["cash"]) / benchmark["quantity"]
-                if not math.isfinite(price) or price <= 0:
-                    raise ValueError("原分钟行情价格无效，尚未提交策略替换")
-                for key in keys:
-                    value = cash[key] + quantity[key] * price
-                    setattr(point, key, value)
-                    peaks[key] = max(peaks[key], value)
-                    drawdowns[key] = max(drawdowns[key], (1 - value / peaks[key]) * 100)
-            if cursor != len(events):
-                raise ValueError("原曲线尚未覆盖新策略成交时刻，尚未提交替换")
-            for key in keys:
-                a = state["accounts"][key]
-                if not math.isclose(cash[key], a["cash"], abs_tol=1e-6) or not math.isclose(
-                    quantity[key], a["quantity"], abs_tol=1e-10
-                ):
-                    raise ValueError("新策略成交与账户对账不一致，尚未提交替换")
-                a["peak"] = max(a["peak"], peaks[key])
-                a["max_drawdown_pct"] = max(a["max_drawdown_pct"], drawdowns[key])
-            session.execute(
-                update(StrategyComparisonRun).where(StrategyComparisonRun.id == RUN_ID).values(state=deepcopy(state))
-            )
-            comparison_curve.maintain(session, RUN_ID, expected_version + 1)
-
-    def replace_aroon(self, expected_version, engine, replay):
-        """Replace only Aroon at the original start, with atomic minute valuations."""
-        state = engine.state
-        if state["started_at"] != replay.state["started_at"] or state["observed_at"] != replay.state["observed_at"]:
-            raise ValueError("Aroon重放尚未追上原跟踪观察时刻")
-        state["aroon_portfolio"] = deepcopy(replay.state["aroon_portfolio"])
-        state["accounts"]["aroon_v2"] = deepcopy(replay.state["accounts"]["aroon_v2"])
-        for fill in replay.fills:
-            state["next_fill"] += 1
-            engine.fills.append(dict(fill, sequence=state["next_fill"]))
-        with self.database.session_scope() as session:
-            saved = session.execute(
-                update(StrategyComparisonRun)
-                .where(
-                    StrategyComparisonRun.id == RUN_ID,
-                    StrategyComparisonRun.version == expected_version,
-                    StrategyComparisonRun.status == "running",
-                )
-                .values(version=expected_version + 1, state=deepcopy(state), last_error=None)
-            )
-            if saved.rowcount != 1:
-                raise ComparisonConflict("跟踪状态已更新，请重新读取")
-            session.execute(
-                delete(StrategyComparisonFill).where(
-                    StrategyComparisonFill.run_id == RUN_ID, StrategyComparisonFill.sleeve == "aroon_v2"
-                )
-            )
-            self._samples(session, engine, [self.sample(engine)])
-            session.flush()
-            benchmark = state["accounts"].get("buy_hold")
-            cash, quantity, cursor = INITIAL, 0.0, 0
-            events = sorted(replay.fills, key=lambda f: (f["time"], f["sequence"]))
-            peak, drawdown = INITIAL, 0.0
-            rows = session.scalars(
-                select(StrategyComparisonPoint)
-                .where(StrategyComparisonPoint.run_id == RUN_ID)
-                .order_by(StrategyComparisonPoint.time, StrategyComparisonPoint.bucket)
-            )
-            for point in rows:
-                while cursor < len(events) and events[cursor]["time"] <= point.time:
-                    f = events[cursor]
-                    delta = f["quantity"] * (1 if f["side"] == "buy" else -1)
-                    cash -= delta * f["price"] + f["fee"]
-                    quantity += delta
-                    cursor += 1
-                if abs(quantity) < 1e-12:
-                    value = cash
-                elif benchmark and benchmark["quantity"] and point.buy_hold is not None:
-                    price = (point.buy_hold - benchmark["cash"]) / benchmark["quantity"]
-                    if not math.isfinite(price) or price <= 0:
-                        raise ValueError("Aroon分钟观察价格无效")
-                    value = cash + quantity * price
-                else:
-                    raise ValueError("Aroon重放缺少原分钟价格，未提交替换")
-                point.aroon_v2 = value
-                peak = max(peak, value)
-                drawdown = max(drawdown, (1 - value / peak) * 100)
-            account = state["accounts"]["aroon_v2"]
-            account["peak"] = max(account["peak"], peak)
-            account["max_drawdown_pct"] = max(account["max_drawdown_pct"], drawdown)
-            session.execute(
-                update(StrategyComparisonRun).where(StrategyComparisonRun.id == RUN_ID).values(state=deepcopy(state))
-            )
-            comparison_curve.maintain(session, RUN_ID, expected_version + 1)
 
     def curve(self, since: int | None = None, limit: int = 1800, *, until: int | None = None):
         with self.database.session_scope() as session:
@@ -532,10 +274,11 @@ class StrategyComparisonRepository:
             )
             limit = max(44, min(4000, limit))
             rows = comparison_curve.read(session, RUN_ID, first, last, limit)
+            bases = {k: initial(k, run.state.get("recipe_version")) for k in SLEEVES if k in run.state["accounts"]}
             points = [
                 dict(
                     time=r["time"],
-                    **{key: (r[key] / initial(key) - 1) * 100 if r.get(key) is not None else None for key in SLEEVES if key in run.state["accounts"]},
+                    **{key: (r[key] / base - 1) * 100 if r.get(key) is not None else None for key, base in bases.items()},
                 )
                 for r in rows
             ]

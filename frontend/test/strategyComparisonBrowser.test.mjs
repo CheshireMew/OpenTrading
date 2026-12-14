@@ -4,7 +4,7 @@ import {browserSession} from './helpers/browserSession.mjs'
 
 const options = {timeout:90_000, skip:!process.env.OPENTRADING_TEST_BROWSER || process.env.OPENTRADING_TEST_COLLECT === '1'}
 const names={donchian:'唐奇安趋势跟随',momentum:'时间序列动量组合',neutral:'中性区时间序列动量',aroon_v2:'Aroon 趋势策略',supertrend:'超级趋势策略',buy_hold:'买入持有'}
-const historyNames=Object.values(names)
+const historyNames=[names.buy_hold,...Object.values(names).slice(0,-1)]
 function draft(){return {status:'not_started',symbol:'binance:spot:BTCUSDT',timeframe:'4h',initial_equity:100000,
   commission_pct:.045,recipe_version:'btc-4h-full-equity-v2',started_at:null,updated_at:null,stopped_at:null,
   price:null,last_error:null,can_start:true,can_stop:false,accounts:Object.keys(names).map(id=>({id,name:names[id],
@@ -93,7 +93,7 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
         startButton:Array.from(document.querySelectorAll('button')).some(b=>b.textContent==='开始跟踪'),
         selected:document.querySelector('#comparison-tab-history').getAttribute('aria-selected')};
     `)
-    assert.deepEqual(historical.names,historyNames);assert.deepEqual(historical.last,[2.5,4,-.7,1.5,2,-1])
+    assert.deepEqual(historical.names,historyNames);assert.deepEqual(historical.last,[-1,2.5,4,-.7,1.5,2])
     assert.equal(historical.startButton,false);assert.equal(historical.selected,'true');assert.equal(writes.length,0)
     assert.equal(await page.evaluate(`return !!document.querySelector('.comparison-sidebar')`),false)
     await page.evaluate(`const {nextTick}=await import('/test/helpers/vuePage.ts');Array.from(document.querySelectorAll('.strategy-ranges button')).find(b=>b.textContent==='7天').click();await nextTick();for(let n=0;n<100&&document.querySelector('[role=tabpanel]').getAttribute('aria-busy')==='true';n++)await new Promise(r=>setTimeout(r,50));`)
@@ -110,9 +110,9 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
         connectsMissing:option.series.some(s=>s.connectNulls),
         popup:Array.from(option.tooltip[0].formatter([{axisValue:option.series[0].data[1][0]}]).querySelectorAll('strong'),el=>el.textContent)};
     `)
-    assert.deepEqual(chart.names,Object.values(names));assert.equal(chart.length,3)
-    assert.deepEqual(chart.values,[[0,1,2.5],[0,2,4],[0,-.3,-.7],[0,.6,1.5],[0,.8,2],[0,-.5,-1]])
-    assert.equal(chart.connectsMissing,false);assert.deepEqual(chart.popup,['1%','2%','-0.3%','0.6%','0.8%','-0.5%'])
+    assert.deepEqual(chart.names,historyNames);assert.equal(chart.length,3)
+    assert.deepEqual(chart.values,[[0,-.5,-1],[0,1,2.5],[0,2,4],[0,-.3,-.7],[0,.6,1.5],[0,.8,2]])
+    assert.equal(chart.connectsMissing,false);assert.deepEqual(chart.popup,['-0.5%','1%','2%','-0.3%','0.6%','0.8%'])
     assert.ok(chart.text.includes('跟踪中'))
     assertStableLayout(await layout(page),initialLayout,'live running')
     const sidebar=await page.evaluate(`
@@ -194,13 +194,14 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
 
 test('seven strategy chart keeps current returns visible while the white tooltip reads the cursor time',options,async()=>{
   const browser=await browserSession(),page=await browser.page(await browser.context())
-  const ids=['donchian','momentum','neutral','aroon_v2','supertrend','ema20_5m','structure_1h','buy_hold']
+  const ids=['buy_hold','donchian','momentum','neutral','aroon_v2','supertrend','ema20_5m','structure_1h']
+  const returns=[12345.125,-2.322,0,3.062,0,-3.766,-2.661,0]
   const start=Date.UTC(2017,10,17,4),end=Date.UTC(2026,11,14,12,30)
   const points=[start,(start+end)/2,end].map((time,i)=>({time,...Object.fromEntries(
-    ids.map((key,n)=>[key,i===0?0:i===1?-25+n:12345.125+n]))}))
+    ids.map((key,n)=>[key,i===0?0:i===1?-25+n:returns[n]]))}))
   const base=draft()
   const status={...base,can_start:false,status:'running',started_at:start,updated_at:end,timeframe:'1m',
-    accounts:ids.map((id,n)=>({...base.accounts[0],id,return_pct:12345.125+n,initial_equity:id==='structure_1h'?10000:100000}))}
+    accounts:[...ids.slice(1),ids[0]].map(id=>({...base.accounts[0],id,return_pct:returns[ids.indexOf(id)],initial_equity:100000}))}
   browser.respond('/api/v1/strategy-comparison',()=>status)
   browser.respond('/api/v1/strategy-comparison/curve',()=>({points}))
   browser.respond('/api/v1/strategy-comparison/fills',()=>({items:[]}))
@@ -229,15 +230,20 @@ test('seven strategy chart keeps current returns visible while the white tooltip
         const tip=document.querySelector('.returns-tooltip')
         return {color:getComputedStyle(tip.parentElement).backgroundColor,visible:tip.getBoundingClientRect().height>0,
           values:Array.from(tip.querySelectorAll('strong'),el=>el.textContent),
+          negative:getComputedStyle(tip.querySelector('strong')).color,
           unfaded:chart.getModel().getSeries().every(s=>!s.isBlurred&&s.get('emphasis.disabled')===true)}
       }
       const hover=await readHover()
       return {fits:fits(),values:legend().map(b=>b.querySelector('strong').innerText),
-        scale:option.yAxis[0].type,hover,
+        scale:option.yAxis[0].type,hover,labels:legend().map(b=>b.querySelector('span').textContent),
+        colors:legend().slice(0,3).map(b=>getComputedStyle(b.querySelector('strong')).color===getComputedStyle(b).color?'neutral':getComputedStyle(b.querySelector('strong')).color),
+        first:document.querySelector('.strategy-table-panel tbody th').innerText.trim(),
         matches:legend().every((b,i)=>b.querySelector('path').getAttribute('stroke')===option.series[i].lineStyle.color)}
     `)
-    const hover={color:'rgb(255, 255, 255)',visible:true,values:ids.map((_,n)=>(-25+n)+'%'),unfaded:true}
-    assert.deepEqual(live,{fits:true,values:ids.map((_,n)=>(12345.125+n).toLocaleString('en-US')+'%'),scale:'value',hover,matches:true})
+    const hover={color:'rgb(255, 255, 255)',visible:true,values:ids.map((_,n)=>(-25+n)+'%'),negative:'rgb(242, 54, 69)',unfaded:true}
+    assert.deepEqual(live,{fits:true,values:returns.map(v=>v.toLocaleString('en-US')+'%'),scale:'value',hover,matches:true,
+      labels:['买入持有','唐奇安趋势跟随','时间序列动量组合','中性区时间序列动量','Aroon 趋势策略','超级趋势＋动量退出','EMA20通道突破','技术分析'],
+      colors:['rgb(8, 153, 129)','rgb(242, 54, 69)','neutral'],first:'买入持有'})
     const history=await page.evaluate(`
       document.querySelector('#comparison-tab-history').click()
       await (await import('/test/helpers/vuePage.ts')).nextTick()
@@ -245,8 +251,8 @@ test('seven strategy chart keeps current returns visible while the white tooltip
       const c=currentChart(),option=c.getOption()
       const view={fits:fits(),scale:option.yAxis[0].type,middle:option.series[0].data[1][1],hover:await readHover(),
         readout:legend()[0].querySelector('strong').innerText,
-        basis:document.body.innerText.includes('4,772,670 根 1 分钟线'),name:option.series[4].name}
-      legend()[3].dispatchEvent(new MouseEvent('click',{detail:2}))
+        basis:document.body.innerText.includes('4,772,670 根 1 分钟线'),name:option.series[5].name}
+      legend()[4].dispatchEvent(new MouseEvent('click',{detail:2}))
       await new Promise(r=>setTimeout(r,50))
       view.visible=c.getModel().getSeries().filter(s=>!c.getModel().isSeriesFiltered(s)).map(s=>s.id)
       const button=text=>Array.from(document.querySelectorAll('.strategy-ranges button')).find(b=>b.innerText===text)

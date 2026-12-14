@@ -3,7 +3,7 @@ import type {ChartCell,VelaWorkspace} from '@luxalgo/vela/workspace'
 import type {ChartBar,ChartSymbol} from './api'
 import {fromVela,timeframes,velaSymbol} from './provider'
 import {aggregateMinute,periodStart} from './replayModel'
-import {replaySourceTimeframe} from './intervals.mjs'
+import {candleOffset, replaySourceTimeframe} from './intervals.mjs'
 
 type Peer={cell:ChartCell;chart:Vela;info:ChartSymbol;timeframe:string;base:string;history:ChartBar[];buffer:ChartBar[];offset:number;next:number;listeners:Set<(bar:OHLCV)=>void>;pulses:Set<(time:number)=>void>;providerName:string}
 
@@ -18,7 +18,6 @@ export function createReplayPeers(deps:{
 }) {
   const peers=new Map<Vela,Peer>()
   let generation=0,abort=new AbortController(),disposed=false,sequence=0
-  const offset=(info:ChartSymbol,tf:string)=>Number((info.metadata?.candle_offset_ms as Record<string,number>|undefined)?.[tf])||0
   async function release(peer:Peer,live=true){
     peers.delete(peer.chart);peer.listeners.clear()
     try{
@@ -96,7 +95,7 @@ export function createReplayPeers(deps:{
       for(const {peer,buffer,position,cursor,revealed,bounds} of plans){
         peer.buffer=buffer.slice(position);peer.offset=0;peer.next=cursor
         for(const [index,bar] of revealed.entries()){
-          const previous=peer.history[peer.history.length-1],next=aggregateMinute(previous,bar,peer.timeframe,offset(peer.info,peer.timeframe),bounds[index])
+          const previous=peer.history[peer.history.length-1],next=aggregateMinute(previous,bar,peer.timeframe,candleOffset(peer.info,peer.timeframe),bounds[index])
           if(previous?.time===next.time)peer.history[peer.history.length-1]=next;else peer.history.push(next)
           for(const callback of peer.listeners)callback(next)
         }

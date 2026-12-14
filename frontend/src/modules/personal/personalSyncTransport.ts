@@ -1,4 +1,4 @@
-import {request} from '@/modules/chartWorkspace/api'
+import {request} from '@/api/workspaceRequest'
 import {ApiRequestError} from '@/api/request'
 
 function pause(milliseconds:number,signal?:AbortSignal|null){

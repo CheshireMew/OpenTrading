@@ -26,7 +26,7 @@ const load = (path, modules) => {
 }
 
 test('default candle spacing remains about 6px across chart widths and history depths', () => {
-  const { readableCandleRange } = load('chartPresentation.ts', {
+  const { readableCandleRange } = load('chartGrid.ts', {
     '@luxalgo/vela': { NativeRenderer: class {} }, '@luxalgo/vela/plugin': { registerRendererLayer() {}, registerRendererDefaults() {} },
     '@/theme/palette.mjs': {}, './priceAlertLayer': {}, './canvasLocale': {},
   })

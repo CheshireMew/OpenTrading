@@ -262,7 +262,7 @@ def test_email_confirmation_attempts_are_durable_and_required_before_public_deli
     body.expectedRevision = state.revision
     with pytest.raises(ValueError, match="验证"):
         repo.save("device", "a" * 64, body, require_email_verification=True)
-    import app.infra.persistence.web_push_repository as module
+    import app.infra.persistence.push_email as module
 
     monkeypatch.setattr(module.time, "time", lambda: datetime.now(timezone.utc).timestamp() + 61)
     challenge = repo.begin_email_verification("device", "a" * 64, "reader@example.test", "654321")

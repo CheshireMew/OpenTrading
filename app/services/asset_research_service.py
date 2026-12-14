@@ -11,6 +11,7 @@ from app.contracts.dto.market_history import MarketHistoryResponse, build_market
 from app.domain.market.constants import timeframe_to_milliseconds
 from app.infra.executor import run_database, run_tool
 from app.services.market.binance_market_observations import BinanceMarketObservations
+from app.services.market.research_inputs import research_page, research_snapshot
 from app.services.market.symbol_catalog import resolve_market_asset
 from app.services.market.history_ranges import merge_missing_ranges
 from config import settings
@@ -175,8 +176,8 @@ class AssetResearchService:
         realtime_result, history_result, context_result, page_result, compare_result = await asyncio.gather(
             self._market_query.get_realtime(symbol=symbol, timeframe=timeframe, limit=500, use_ai=False),
             self._load_crypto_history(symbol, timeframe, history_days),
-            self._binance.snapshot_service.get_market_page_snapshot_data(),
-            self._binance.page.get_page(min_rise_pct=0, limit=100, quote_asset="USDT"),
+            research_snapshot(self._binance, symbols=[symbol]),
+            research_page(self._binance),
             run_tool(lambda: self._pair_compare.compare_pairs(symbol, benchmark, 90, timeframe)),
             return_exceptions=True,
         )

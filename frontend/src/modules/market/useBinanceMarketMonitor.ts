@@ -1,3 +1,4 @@
+import { nextBoardSort } from './boardSort'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
@@ -58,25 +59,11 @@ export function useBinanceMarketMonitor(snapshot: BinanceMarketSnapshot) {
   })
 
   const toggleContractSort = (field: ContractSortField) => {
-    if (contractSort.value.field === field) {
-      contractSort.value = {
-        ...contractSort.value,
-        direction: contractSort.value.direction === 'desc' ? 'asc' : 'desc',
-      }
-      return
-    }
-    contractSort.value = { field, direction: 'desc' }
+    contractSort.value = nextBoardSort(contractSort.value, field)
   }
 
   const toggleSpotSort = (field: SpotSortField) => {
-    if (spotSort.value.field === field) {
-      spotSort.value = {
-        ...spotSort.value,
-        direction: spotSort.value.direction === 'desc' ? 'asc' : 'desc',
-      }
-      return
-    }
-    spotSort.value = { field, direction: 'desc' }
+    spotSort.value = nextBoardSort(spotSort.value, field)
   }
 
   const openMonitorDetail = (item: BinanceBreakoutMonitorItemResponse) => {

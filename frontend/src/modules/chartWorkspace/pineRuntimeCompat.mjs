@@ -12,6 +12,7 @@ import { installPineDataCompat } from './pineDataCompat.mjs'
 import { installPineSeedCompat } from './pineSeedCompat.mjs'
 import {pineVaripKeys,retainPineVarip,capturePineObjects,restorePineObjects,lowerPineVaripFields,bindPineVaripFields} from './pineVaripCompat.mjs'
 import {runPineWindow} from './pineChartTail.mjs'
+import {installMomentumMinutes} from './momentumMinutes.mjs'
 import {installPineTickRequests} from './pineTickRequests.mjs'
 import {installPineFootprintCompat,installPineFootprintCompiler} from './pineFootprintCompat.mjs'
 import {installPineTaCompat,capturePineTaState,restorePineTaState} from './pineTaCompat.mjs'
@@ -124,6 +125,7 @@ export function installPineRuntimeCompat(){
     installPineSeedCompat(context,observationTime,bar=>closingTime(bar,context.timeframe))
     installPineTickRequests(context,observationTime)
     installPineFootprintCompat(context,observationTime,symbolCatalog.find(info=>info.symbol===context.pine.syminfo.ticker&&info.exchange.toLowerCase()===String(context.pine.syminfo.prefix).toLowerCase()&&(String(context.tickerId).includes('.P')?info.market==='usdm':info.market!=='usdm'))??{},()=>replayTime!==undefined)
+    installMomentumMinutes(context)
     return context
   }
   Indicator.prototype.prepare=function(...args){

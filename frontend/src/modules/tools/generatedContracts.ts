@@ -134,6 +134,7 @@ export interface ComparisonAccount {
   annualized_return_pct?: number | null
   timeframe?: "4h" | "5m" | "1h"
   initial_equity?: number
+  observed_at?: number | null
 }
 
 export interface ComparisonCurvePoint {

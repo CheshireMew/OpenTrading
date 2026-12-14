@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
+from operator import ge, le
 from typing import Any
 
 from app.application.persistence_ports import MarketScreenerRepositoryPort
@@ -17,6 +18,8 @@ from app.contracts.research import (
 )
 from app.infra.executor import run_database
 from app.services.market.binance_market_observations import BinanceMarketObservations
+from app.services.market.research_inputs import research_page, research_snapshot
+from app.exceptions import ServiceUnavailableError
 
 
 class MarketScreenerService:
@@ -71,12 +74,22 @@ class MarketScreenerService:
 
     async def preview(self, filters: dict[str, Any]) -> dict[str, Any]:
         """Evaluate filters without saving a visitor's configuration or results."""
-        page = await self._binance.page.get_ready_page(
-            min_rise_pct=0, limit=100, quote_asset=filters.get("quoteAsset", "USDT")
-        )
+        page = await research_page(self._binance, quote=filters.get("quoteAsset", "USDT"), ready=True)
         required = {"spot_ticker", "usdm_ticker"} if filters.get("market", "all") == "all" else {filters["market"] + "_ticker"}
-        snapshot = await self._binance.snapshot_service.get_ready_snapshot(required)
-        exchange_items = self._filter(snapshot, page, filters, apply_limit=False)
+        if filters.get("minOiChange1hPct") is not None:
+            required.add("usdm_ticker")
+        snapshot = await research_snapshot(self._binance, required=required)
+        observations = BinanceMarketObservations(snapshot, page)
+        if any(not observations.groups[source] for source in required):
+            raise ServiceUnavailableError("筛选所需的行情快照为空，未保存本次筛选")
+        basic = {**filters, "minOiChange1hPct": None, "minBreakoutScore": None}
+        candidates = self._filter(snapshot, page, basic, apply_limit=False, observations=observations, strict=True)
+        await observations.enrich(
+            self._binance.page, [(item["market"], item["symbol"]) for item in candidates],
+            quote=filters.get("quoteAsset", "USDT"), oi=filters.get("minOiChange1hPct") is not None,
+            breakout=filters.get("minBreakoutScore") is not None,
+        )
+        exchange_items = self._filter(snapshot, page, filters, apply_limit=False, observations=observations, strict=True)
         exchange_items = await self._apply_rsi_filters(exchange_items, filters)
         web3_items = await self._load_web3_items(filters)
         items = sorted(
@@ -114,7 +127,7 @@ class MarketScreenerService:
         if minimum is None and maximum is None:
             return items
         if self._market_query is None:
-            return []
+            raise ServiceUnavailableError("RSI 行情服务尚未就绪")
         semaphore = asyncio.Semaphore(8)
 
         async def enrich(item: dict[str, Any]) -> dict[str, Any] | None:
@@ -128,8 +141,9 @@ class MarketScreenerService:
                     response = await self._market_query.get_realtime(symbol=normalized, timeframe="1h", limit=200, use_ai=False)
                     rsi = self._number(response.indicators.rsi if response.indicators else None)
                 except Exception as exc:
-                    from app.exceptions import ServiceUnavailableError
                     raise ServiceUnavailableError(f"{normalized} 的 RSI 暂时无法计算，请稍后重试") from exc
+                if getattr(response, "status", "fresh") != "fresh" or rsi is None or not 0 <= rsi <= 100:
+                    raise ServiceUnavailableError(f"{normalized} 的 RSI 缺失或过期，未保存本次筛选")
                 if minimum is not None and (rsi is None or rsi < minimum):
                     return None
                 if maximum is not None and (rsi is None or rsi > maximum):
@@ -226,9 +240,10 @@ class MarketScreenerService:
         }
 
     @classmethod
-    def _filter(cls, snapshot: dict[str, Any], page, filters: dict[str, Any], *, apply_limit=True) -> list[dict[str, Any]]:
+    def _filter(cls, snapshot: dict[str, Any], page, filters: dict[str, Any], *, apply_limit=True,
+                observations=None, strict=False) -> list[dict[str, Any]]:
         market = filters.get("market", "all")
-        observations = BinanceMarketObservations(snapshot, page)
+        observations = observations or BinanceMarketObservations(snapshot, page)
         quote = str(filters.get("quoteAsset") or "USDT").upper()
         allow = set(filters.get("symbols") or [])
         result = []
@@ -237,29 +252,27 @@ class MarketScreenerService:
                 continue
             change, volume = metrics["price_change_24h"], metrics["quote_volume"]
             funding, breakout, oi_change = metrics["funding_rate_pct"], metrics["breakout_score"], metrics["oi_change_1h_pct"]
-            if filters.get("minPriceChangePct") is not None and (
-                change is None or change < filters["minPriceChangePct"]
-            ):
+            # A known failed condition rules out the instrument. Only require
+            # extra observations for candidates which could still match.
+            checks = [
+                ("minPriceChangePct", change, ge, "涨跌幅"), ("maxPriceChangePct", change, le, "涨跌幅"),
+                ("minQuoteVolume", volume, ge, "成交额"), ("minBreakoutScore", breakout, ge, "突破评分"),
+                ("minOiChange1hPct", oi_change, ge, "持仓量变化"),
+            ]
+            if source == "usdm":
+                checks.append(("maxFundingRatePct", funding, le, "资金费率"))
+            active = [(value, compare, filters[key], label)
+                      for key, value, compare, label in checks if filters.get(key) is not None]
+            if any(value is not None and not compare(value, limit) for value, compare, limit, _ in active):
                 continue
-            if filters.get("maxPriceChangePct") is not None and (
-                change is None or change > filters["maxPriceChangePct"]
-            ):
+            if strict and filters.get("minOiChange1hPct") is not None and symbol not in observations.groups["usdm_ticker"]:
+                if allow:
+                    raise ServiceUnavailableError(f"{symbol} 未取得对应合约的持仓量，未保存本次筛选")
                 continue
-            if filters.get("minQuoteVolume") is not None and (volume is None or volume < filters["minQuoteVolume"]):
-                continue
-            if (
-                source == "usdm"
-                and filters.get("maxFundingRatePct") is not None
-                and (funding is None or funding > filters["maxFundingRatePct"])
-            ):
-                continue
-            if filters.get("minBreakoutScore") is not None and (
-                breakout is None or breakout < filters["minBreakoutScore"]
-            ):
-                continue
-            if filters.get("minOiChange1hPct") is not None and (
-                oi_change is None or oi_change < filters["minOiChange1hPct"]
-            ):
+            missing = next((label for value, _, _, label in active if value is None), None)
+            if missing:
+                if strict:
+                    raise ServiceUnavailableError(f"{symbol} 缺少{missing}，未保存不完整的筛选结果")
                 continue
             result.append(
                 {

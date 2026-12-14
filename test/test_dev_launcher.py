@@ -44,6 +44,11 @@ def test_health_check_explains_startup_503_and_rejects_failed_worker(monkeypatch
 
     opener.open.side_effect = response({"detail": "Initial market indicator collection has not succeeded"})
     assert read_endpoint("http://127.0.0.1/health") == (False, "等待首次市场数据采集完成")
+    for detail in ("Binance market snapshot is not ready", "Initial market indicator collection has not succeeded"):
+        opener.open.side_effect = response({"detail": detail, "components": {
+            "database": "ready", "background_runtime": {"status": "ready"}}})
+        ready, message = read_endpoint("http://127.0.0.1/health")
+        assert ready and "本地功能已就绪" in message
     opener.open.side_effect = response(
         {"detail": "worker failed", "components": {"background_runtime": {"status": "failed"}}}
     )
@@ -134,7 +139,8 @@ async def test_runtime_starts_market_tasks_with_memory_cache(monkeypatch):
         events.append("workspace")
         return SimpleNamespace(market=workspace_market, push=SimpleNamespace(start=push_start))
 
-    def comparison_runtime(repository, market, *, autostart):
+    def comparison_runtime(repository, market, *, autostart, minute_store):
+        assert minute_store is shared_store
         assert repository.database is services.infra.database_runtime
         assert market is workspace_market
         return SimpleNamespace(start=comparison_start)

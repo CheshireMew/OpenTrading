@@ -15,7 +15,7 @@ from app.infra.worker_process import start_worker
 from app.services.chart_history_validation import validate_chart_history_page
 from app.services.chart_custom_intervals import supports_timeframe
 from app.domain.market.chart_intervals import has_trading_sessions
-from app.services.chart_workspace_market import close_boundary
+from app.services.chart_bar_service import close_boundary
 from config import settings
 from config.settings import BASE_DIR
 

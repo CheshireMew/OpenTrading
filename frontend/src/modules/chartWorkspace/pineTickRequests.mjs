@@ -1,3 +1,4 @@
+import { lowerBound } from '../chartData/barSearch.mjs'
 import {PineTS} from 'pinets'
 import {backendTimeframe,velaTimeframe,isTickTimeframe,periodDuration} from './intervals.mjs'
 import {pineRequestArguments,pineRawRequestArguments} from './pineCurrencyCompat.mjs'
@@ -20,7 +21,6 @@ function tickRows(rows){
 const open=bar=>bar.openTime??bar.time
 const end=bar=>bar.closeTime??open(bar)
 const upper=(rows,value,of)=>{let low=0,high=rows.length;while(low<high){const middle=(low+high)>>>1;if(of(rows[middle])<=value)low=middle+1;else high=middle}return low}
-const lowerBound=(rows,value,of)=>{let low=0,high=rows.length;while(low<high){const middle=(low+high)>>>1;if(of(rows[middle])<value)low=middle+1;else high=middle}return low}
 const resolve=value=>Array.isArray(value)?value.map(resolve):value?.data&&typeof value.get==='function'?resolve(value.get(0)):value&&typeof value==='object'&&'__value' in value?resolve(value.__value):value
 const tuple=value=>Array.isArray(value)?[value]:value
 const missing=value=>tuple(Array.isArray(value)?value.map(()=>NaN):NaN)

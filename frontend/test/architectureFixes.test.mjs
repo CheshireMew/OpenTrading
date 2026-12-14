@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import fs from 'node:fs'
+import { posix as path } from 'node:path'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import * as vue from 'vue'
@@ -80,4 +81,46 @@ test('index comparison normalizes its period before starting a cancellable reque
   assert.equal(requested.signal.aborted, false)
   assert.equal(page.hasData.value, true)
   unmount()
+})
+
+test('chart, paper and alert runtime dependencies stay acyclic and independent of workspace UI', () => {
+  const root = new URL('../src/modules/', import.meta.url)
+  const areas = ['chartData', 'paper', 'personal', 'research', 'chartWorkspace']
+  const files = new Set(areas.flatMap(area =>
+    fs.readdirSync(new URL(area + '/', root), { recursive: true })
+      .filter(name => /\.(?:ts|mjs)$/.test(name) && !name.endsWith('.d.ts'))
+      .map(name => area + '/' + name.replaceAll('\\', '/'))))
+  const done = new Set(), stack = []
+  function visit(file) {
+    if (done.has(file)) return
+    assert.ok(!stack.includes(file), [...stack, file].join(' -> '))
+    stack.push(file)
+    const tree = ts.createSourceFile(file, fs.readFileSync(new URL(file, root), 'utf8'), ts.ScriptTarget.Latest)
+    function follow(specifier) {
+      if (!specifier || !(specifier.startsWith('.') || specifier.startsWith('@/modules/'))) return
+      const name = specifier.startsWith('.') ? path.join(path.dirname(file), specifier) : specifier.slice(10)
+      const target = [name, name + '.ts', name + '/index.ts'].find(key => files.has(key))
+      if (!target) return
+      if (!file.startsWith('chartWorkspace/')) {
+        assert.ok(!target.startsWith('chartWorkspace/'), file + ' -> ' + target)
+      }
+      visit(target)
+    }
+    function inspect(node) {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        const clause = node.importClause
+        if (clause?.isTypeOnly || node.isTypeOnly) return
+        const elements = clause?.namedBindings?.elements ?? node.exportClause?.elements
+        if (!clause?.name && elements?.length && elements.every(item => item.isTypeOnly)) return
+        follow(node.moduleSpecifier?.text)
+      } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        follow(node.arguments[0]?.text)
+      }
+      ts.forEachChild(node, inspect)
+    }
+    inspect(tree)
+    stack.pop()
+    done.add(file)
+  }
+  for (const file of files) visit(file)
 })

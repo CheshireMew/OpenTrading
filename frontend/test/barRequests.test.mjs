@@ -1,20 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import ts from 'typescript'
-import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
-import * as tickData from '../src/modules/chartWorkspace/tickData.mjs'
+import { chartLoader } from './helpers/chartModule.mjs'
 
 const sharedModules = new Map()
 function load(name, modules = {}) {
-  if (name === 'marketObservation' && sharedModules.has(name)) return sharedModules.get(name)
-  const exports = {}
-  const code = ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  new Function('require', 'exports', code)(id => id === './intervals.mjs' ? intervals : id === './tickData.mjs' ? tickData : ['./marketSeriesCache', './marketObservation', './quoteFreshness', './tickSeries'].includes(id) ? load(id.slice(2)) : modules[id], exports)
-  if (name === 'marketObservation') sharedModules.set(name, exports)
-  return exports
+  return chartLoader({ ...modules }, sharedModules)(name)
 }
 const { createBarRequests } = load('barRequests')
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no }); return { promise, resolve, reject } }
@@ -156,7 +146,7 @@ test('reconnecting the live feed repairs missing candles before releasing buffer
   globalThis.location = { protocol: 'http:', host: 'localhost' }
   t.after(() => { globalThis.WebSocket = originalSocket; globalThis.location = originalLocation })
   const { OpenTradingProvider } = load('provider', {
-    './marketStream': load('marketStream', { './api': { BASE: '/api/v1/chart-workspace' } }),
+    './marketStream': load('marketStream', {}),
     './api': { chartApi: { bars: async query => {
       calls.push(query)
       return query.start === undefined ? { symbol: info, bars: [bar(1)] }

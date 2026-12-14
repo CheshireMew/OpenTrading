@@ -157,7 +157,12 @@ export const apiGet = <TRoute extends ApiRouteName>(
     const options = (args[0] || {}) as ApiOptions<TRoute>
     const endpoint = apiEndpoint(name, options.path)
     return resolveClient(options).get<ApiRouteResponse<TRoute>>(endpoint.url, buildRequestConfig(name, options))
-        .then((response) => response.data)
+        .then((response) => {
+            if (response.headers?.['x-opentrading-data-stale'] === 'true' && name !== 'get_strategy_comparison') {
+                throw new ApiRequestError('服务器数据更新失败，当前数据已过期', { status: 503 })
+            }
+            return response.data
+        })
 }
 
 export const apiPost = <TRoute extends ApiRouteName>(

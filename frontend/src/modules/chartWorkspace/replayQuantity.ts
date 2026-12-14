@@ -1,6 +1,11 @@
 import {openingCost,openingFillCost,orderReached,orderReference,type ExecutionCosts,type ExecutionLiquidity} from './executionCosts'
 import type {MarginSettings} from './paperMargin'
 
+export function roundToTick(price: number, minTick: unknown): number {
+  const tick = Number(minTick) || 0.00000001
+  return Number((Math.round(price / tick) * tick).toPrecision(12))
+}
+
 /** Plain decimal text keeps small contract sizes readable in inputs and labels. */
 export function formatQuantity(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value)) return ''
@@ -69,4 +74,16 @@ export function quantityForOrder(amount:number,side:1|-1,kind:'market'|'limit'|'
   if(required(high)<=amount)low=high
   else for(let count=0;count<64;count++){const mid=(low+high)/2;if(required(mid)<=amount)low=mid;else high=mid}
   return quantityForAmount(low,1,step)
+}
+
+export function sizeTrade(input: {
+  amount: number; side: 1 | -1; kind: 'market' | 'limit' | 'stop'; price: number; current: number
+  position?: { side: 1 | -1 }; costs: ExecutionCosts; margin: MarginSettings
+  minContract: unknown; pointValue: number; liquidity?: ExecutionLiquidity
+}) {
+  const { amount, side, kind, price, current, position, costs, margin, liquidity, pointValue } = input
+  const step = Number(input.minContract)
+  return position?.side === -side
+    ? quantityForAmount(amount, price, step, pointValue)
+    : quantityForOrder(amount, side, kind, price, current, costs, margin, step, liquidity, pointValue)
 }

@@ -198,6 +198,19 @@ export class OpenTradingPineEngine implements ScriptingEngine {
       }
       const tf=backendTimeframe(timeframe),streaming=cutoff===undefined&&(!modifier||modifier==='standard')
       if(streaming&&(info.id!==primary.id||tf!==backendTimeframe(request.market.timeframe)))worker.followSource(info.id,tf)
+      const minutePage=(range as typeof range & {minutePage?:'closed'|'bars'}).minutePage
+      if(minutePage&&(streaming||cutoff!=null&&!modifier)&&tf==='1m'&&info.exchange==='binance'&&['spot','usdm'].includes(info.market)
+        &&range.from!=null&&range.to!=null&&range.limit!=null){
+        const end=Math.min(range.to+1,cutoff==null?Infinity:Math.floor(cutoff/60000)*60000)
+        if(end<=range.from)return []
+        const started=Date.now()
+        const page=minutePage==='closed'||cutoff!=null
+          ?await chartApi.minuteHistory({symbol:info.id,start:range.from,end},worker.abort.signal)
+          :await chartApi.bars({symbol:info.id,timeframe:tf,start:range.from,end:range.to,limit:range.limit},worker.abort.signal)
+        if(page.symbol.id!==info.id||page.timeframe!==tf)throw Error('分钟行情品种或周期不匹配')
+        if(cutoff!=null)return page.bars.filter(bar=>bar.closed&&bar.closeTime<=end)
+        return worker.mergeSource(info.id,tf,page.bars,range,started)
+      }
       const started=Date.now(),loaded=cutoff===undefined?await originalFetch(velaSymbol(info.id)+(!priceChart&&modifier?';'+modifier:''),timeframe,range):await loadReplaySeries(info,timeframe,range,cutoff)
       const rows=streaming?worker.mergeSource(info.id,tf,loaded,range,started):loaded
       if(!priceChart)return rows
@@ -217,7 +230,7 @@ export class OpenTradingPineEngine implements ScriptingEngine {
         waiting.push(value)
       }
     }
-    if(!replaying)worker.onSource=source=>{worker.arm();post({type:'bars',bars:[],full:false,source})}
+    if(!replaying)worker.onSource=source=>{worker.arm();post({type:'bars',bars:[],full:false,source:source??{reset:true}})}
     const preparation=reuse?Promise.resolve(reuse.script):worker.prepare(prepared.token.source,prepared.token.instanceId,prepared.token.libraries??{})
     void preparation.then(p=>{
       if(worker.stopped)return

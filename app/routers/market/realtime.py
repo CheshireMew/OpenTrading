@@ -19,11 +19,13 @@ async def get_realtime_analysis(
     timeframe: str | None = Query(default=None),
     limit: int | None = Query(default=None, ge=1, le=settings.API_MAX_LIMIT),
     service = Depends(get_market_query_service),
+    use_ai: bool = True,
 ):
     return await service.get_realtime(
         symbol=symbol,
         timeframe=timeframe,
         limit=limit,
+        use_ai=use_ai,
     )
 
 

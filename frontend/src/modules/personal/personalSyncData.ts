@@ -3,10 +3,13 @@ import {isBackupPreference} from './browserPreferences'
 import {getLocalStorage} from '@/utils/storage'
 import {canonicalSyncValue,syncValueHash,type SyncConnection} from './personalSyncCrypto'
 import type {SyncHashes,SyncChoice} from './personalSyncMerge'
+import {request} from '@/api/workspaceRequest'
 import type {WorkspaceDocument} from '@/modules/chartWorkspace/generatedContracts'
+import {saveLayoutRevision} from './layoutRevisions'
 
 export const SYNC_CONFIG_KEY='personal-sync'
 export const SYNC_BASE_PREFIX='personal-sync-base:'
+export const SYNC_PENDING_PREFIX='personal-sync-pending:'
 export type PersonalSyncConfiguration=SyncConnection&{device:string;session?:string;lastAt:number;revision:number;bytesUsed:number}
 export type SyncDataSnapshot={objects:Record<string,any>;hashes:SyncHashes;deleted:Set<string>;programDefaults:Set<string>;stamp?:string}
 type DocumentKind='layouts'|'watchlists'|'scripts'
@@ -44,7 +47,7 @@ let settled:{session:string;revision:number;stamp?:string;preferences:string}|un
 export async function acknowledgeUnchanged(configuration:PersonalSyncConfiguration,revision:number){
   const previous=settled
   if(!previous||previous.session!==configuration.session||previous.revision!==revision||configuration.revision!==revision)return false
-  const {waitForWorkspaceWrites}=await import('@/modules/chartWorkspace/api')
+  const {waitForWorkspaceWrites}=await import('./workspaceDocuments')
   await waitForWorkspaceWrites()
   return personalTransaction(['metadata'],'readwrite',async tx=>{
     const store=tx.objectStore('metadata')
@@ -60,7 +63,7 @@ export async function acknowledgeUnchanged(configuration:PersonalSyncConfigurati
 export async function captureSyncData():Promise<SyncDataSnapshot>{
   settled=undefined
   await applySyncPreferences()
-  const {browserWorkspaceDocuments,waitForWorkspaceWrites,request}=await import('@/modules/chartWorkspace/api')
+  const {browserWorkspaceDocuments,waitForWorkspaceWrites}=await import('./workspaceDocuments')
   await waitForWorkspaceWrites();await browserWorkspaceDocuments.ready()
   const defaults=await(initialWatchlists??=request<WorkspaceDocument[]>('/defaults/watchlists',{},5000).catch(()=>{initialWatchlists=undefined;return []}))
   const objects:Record<string,any>=Object.create(null),deleted=new Set<string>(),programDefaults=new Set<string>()
@@ -142,7 +145,9 @@ export async function applySyncData(configuration:PersonalSyncConfiguration,capt
           metadata.put(Date.now(),'deleted:'+kind+':'+id);if(kind==='layouts')tx.objectStore('drafts').delete('layout:'+id)
         }else if(!same(live,value)){
           const document={...value,version:(old?.document.version??0)+1,readonly:false}
-          documents.put({kind,id,document,archived:false});revisions.put({kind,id,version:document.version,document})
+          documents.put({kind,id,document,archived:false})
+          if(kind==='layouts')saveLayoutRevision(tx,document,old?.document)
+          else revisions.put({kind,id,version:document.version,document})
           metadata.delete('deleted:'+kind+':'+id);changed.push(key)
         }
       }else if(parts[0]==='pref'){
@@ -160,6 +165,7 @@ export async function applySyncData(configuration:PersonalSyncConfiguration,capt
     }
     const stamp=changed.length?markSyncChange(tx):captured.stamp
     metadata.put(savedBase,SYNC_BASE_PREFIX+configuration.vault)
+    metadata.delete(SYNC_PENDING_PREFIX+configuration.vault)
     metadata.put({...current,revision:server.revision,bytesUsed:server.bytesUsed,lastAt:Date.now()},SYNC_CONFIG_KEY)
     // Recover a committed preference change even if the tab closes before its
     // localStorage mirror is updated. The expected value protects newer edits.

@@ -3,6 +3,7 @@ import { paperStore, restorePaperRecords } from '@/modules/personal/browserPaper
 import { personalTransaction } from '@/modules/personal/browserDatabase'
 import { browserStorageError } from '@/modules/personal/browserPersistence'
 import { cw } from './locale'
+import { capitalUnit } from './paperCapital'
 import { PAPER_TRADES_STORE, paperCopy, paperJournalExport, validatePaperRecords, type PaperContext, type PaperRecord } from './paperJournalModel'
 import type { AccountChange, ReplayAccount } from './replayModel'
 
@@ -14,6 +15,7 @@ export function createPaperJournal() {
   const historyVersion = ref(0)
   const fundingReads = new Set<Promise<void>>()
   const pending = new Map<string, PaperRecord>(), revisions = new Map<string, number>()
+  let capitalVersions: Record<string, number> = {}
   const replayLeases = new Map<string, () => void>(), endingReplays = new Set<string>()
   const replayLeaseTasks=new Map<string,Promise<unknown>>()
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
@@ -45,7 +47,9 @@ export function createPaperJournal() {
       while (pending.size||endingReplays.size) {
         while(pending.size){
           const record = pending.values().next().value!
-          const saved = await paperStore.save(record, revisions.get(record.id) ?? 0)
+          const unit = capitalUnit(record.symbol), version = capitalVersions[unit] ?? 0
+          const saved = await paperStore.save(record, revisions.get(record.id) ?? 0, version)
+          if (record.mode === 'paper') capitalVersions[unit] = version + 1
           historyVersion.value++
           revisions.set(record.id, saved.revision)
           if (pending.get(record.id) === record) pending.delete(record.id)
@@ -79,7 +83,9 @@ export function createPaperJournal() {
   }
   async function load() {
     try {
-      const rows = await paperStore.active()
+      const snapshot = await paperStore.snapshot()
+      const rows = snapshot.rows
+      capitalVersions = snapshot.versions
       validatePaperRecords(rows)
       records.value = rows.sort((a, b) => b.updatedAt - a.updatedAt)
       for (const row of rows) revisions.set(row.id, row.revision)
@@ -190,7 +196,16 @@ export function createPaperJournal() {
     return backup.records.length
   }
   async function retry() { if (!available.value) await load(); else await flush() }
-  const journal = { records, error, saving, available, ready, historyVersion, track, flush, saveNote, importRecords, retry,
+  async function withCapital<T>(unit:string, operation:()=>Promise<T>) {
+    const checked = async () => {
+      await flush()
+      try { await paperStore.checkCapital(unit, capitalVersions[unit] ?? 0) }
+      catch (cause) { report(cause); throw cause }
+      return operation()
+    }
+    return locks ? locks.request('opentrading-paper-capital:'+unit,checked) : checked()
+  }
+  const journal = { records, error, saving, available, ready, historyVersion, track, flush, saveNote, importRecords, retry, withCapital,
     dispose() { void flush().then(() => journals.delete(journal)).catch(() => {}) } }
   journals.add(journal)
   return journal

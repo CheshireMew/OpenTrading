@@ -30,7 +30,10 @@ class BinanceContractOpenInterestEnricher:
         )
 
     async def load_changes(self, rows: list[dict[str, Any]]) -> dict[str, dict[str, float | None]]:
-        symbols = self.candidate_symbols(rows)
+        return await self.load_symbols(self.candidate_symbols(rows))
+
+    async def load_symbols(self, symbols: list[str]) -> dict[str, dict[str, float | None]]:
+        """Explicit candidates must not inherit leaderboard limits."""
         if not symbols:
             return {}
 
@@ -56,7 +59,8 @@ class BinanceContractOpenInterestEnricher:
                 summary = self._summarize_open_interest_change(items) if self._fresh(items) else {}
             except Exception:
                 summary = {}
-            self._cache.set(symbol, summary)
+            if summary:
+                self._cache.set(symbol, summary)
             return symbol, summary
 
         semaphore = asyncio.Semaphore(8)
@@ -66,11 +70,13 @@ class BinanceContractOpenInterestEnricher:
                 return await load(symbol)
 
         tasks = [asyncio.create_task(guarded(symbol)) for symbol in symbols]
-        done, pending = await asyncio.wait(tasks, timeout=CONTRACT_OI_ENRICHMENT_TIMEOUT_SECONDS)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+        try:
+            done, _ = await asyncio.wait(tasks, timeout=CONTRACT_OI_ENRICHMENT_TIMEOUT_SECONDS)
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
         pairs: list[tuple[str, dict[str, float | None]]] = []
         for task in done:

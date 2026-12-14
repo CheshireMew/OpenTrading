@@ -118,6 +118,44 @@ def test_saved_screener_is_versioned_archivable_and_replays_as_of(installed_data
     assert archived.archivedAt is not None
 
 
+@pytest.mark.asyncio
+async def test_unranked_symbol_is_enriched_and_missing_indicators_cannot_be_saved():
+    from unittest.mock import AsyncMock
+    from app.exceptions import ServiceUnavailableError
+    from app.services.market.binance_market_observations import BinanceMarketObservations
+    from app.services.research_alert_runtime import ResearchAlertRuntime
+
+    data = {"usdm_ticker": {"items": [{"symbol": "BTCUSDT", "last_price": 110}]}}
+    projection = BinanceMarketObservations(data)
+    assert projection.metrics("BTCUSDT")["price"] is None
+    assert projection.metrics("BTC/USDT:PERPETUAL")["price"] == 110
+    data["spot_ticker"] = {"items": [{"symbol": "BTCUSDT", "last_price": 100}]}
+    assert BinanceMarketObservations(data).metrics("OKX:SPOT:BTC-USDT")["price"] is None
+    load = AsyncMock(return_value={"BTCUSDT":{"oi_change_1h_pct":3}})
+    page = SimpleNamespace(updated_at=1, monitor=SimpleNamespace(items=[]), contract_boards={})
+    market = SimpleNamespace(page=SimpleNamespace(get_ready_page=AsyncMock(return_value=page),
+                             oi_enricher=SimpleNamespace(load_symbols=load)),
+                             snapshot_service=SimpleNamespace(get_ready_snapshot=AsyncMock(return_value=data)))
+    response = SimpleNamespace(status="fresh", indicators=SimpleNamespace(rsi=68))
+    query = SimpleNamespace(get_realtime=AsyncMock(return_value=response))
+    evaluator = ResearchAlertRuntime(research_repository=None, market_query_service=query, binance_market_service=market)
+    rule = {"symbol":"BTC/USDT","metric":"rsi"}
+    assert await evaluator._resolve_value(rule,snapshot=data,market_page=None) == 68
+    service = MarketScreenerService(repository=None, market_query_service=query, binance_market_service=market)
+    data["usdm_ticker"]["items"][0]["price_change_pct"] = 4
+    data["usdm_ticker"]["items"].append({"symbol": "ETHUSDT", "price_change_pct": -2})
+    filters = {"market":"usdm","minPriceChangePct":2,"minOiChange1hPct":1,"minRsi":0}
+    assert (await service.preview(filters))["result_count"] == 1
+    load.assert_awaited_once_with(["BTCUSDT"])
+    response.status = "stale"
+    assert await evaluator._resolve_value(rule,snapshot=data,market_page=None) is None
+    with pytest.raises(ServiceUnavailableError, match="RSI"):
+        await service.preview(filters)
+    load.return_value = {}
+    with pytest.raises(ServiceUnavailableError, match="持仓量"):
+        await service.preview(filters)
+
+
 def test_screener_filter_combines_snapshot_scores_funding_and_oi():
     snapshot = {
         "spot_ticker": {

@@ -1,17 +1,10 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import ts from 'typescript'
-import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
-import * as tickData from '../src/modules/chartWorkspace/tickData.mjs'
+import { chartLoader } from './helpers/chartModule.mjs'
 import { browserSession } from './helpers/browserSession.mjs'
 
 function load(name, modules = {}) {
-  const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name, import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  const exports = {}
-  new Function('require', 'exports', code)(id => id === '../../utils/symbolSearch' ? load('../../utils/symbolSearch.ts') : id === './intervals.mjs' ? intervals : id === './tickData.mjs' ? tickData : id === './marketStream' ? load('marketStream.ts', { './api': { BASE: '/api/v1/chart-workspace' } }) : ['./marketSeriesCache', './marketObservation', './quoteFreshness', './tickSeries'].includes(id) ? load(id.slice(2)+'.ts') : modules[id], exports)
-  return exports
+  return chartLoader({ ...modules })(name)
 }
 
 test('daily symbols are searchable by Chinese names, source codes and aliases', () => {

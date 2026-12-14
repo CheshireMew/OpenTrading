@@ -1,7 +1,8 @@
+import { parseAlertState } from './alertState'
 import { ref } from 'vue'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import { ApiRequestError } from '@/api/request'
-import { request } from '@/modules/chartWorkspace/api'
+import { request } from '@/api/workspaceRequest'
 import type { PushDeviceState, PushOptions, PushPriceRule, PushTechnicalRule,AlertRemoteDelivery,AlertDeliveryState,AlertDeliveryPage,EmailVerificationState } from '@/modules/chartWorkspace/generatedContracts'
 import { idbValue, personalTransaction } from '@/modules/personal/browserDatabase'
 import { researchAll, researchGet, researchObjectStore, researchPut, researchTransaction } from '@/modules/personal/browserResearchStore'
@@ -34,7 +35,6 @@ export async function backgroundTechnicalVersions(){
   const device=await read()
   return new Map(PUBLIC_SITE&&device?.enabled?device.rules.filter(rule=>rule.kind==='technical').map(rule=>[rule.id,rule.version] as const):[])
 }
-const parsed=(value:unknown)=>{try{return JSON.parse(String(value??'{}'))}catch{return {}}}
 
 /** Import only this device's events. An edited alert keeps its newer version. */
 export async function reconcilePushState(state: PushDeviceState) {
@@ -45,14 +45,22 @@ export async function reconcilePushState(state: PushDeviceState) {
       const local = await researchGet(tx,'alerts',rule.id)
       if(local?.version!==rule.version)continue
       if(!rule.enabled&&rule.lastTriggeredAt!=null&&(local.configuration?.once??true)){researchObjectStore(tx,'alerts').delete(local.id);continue}
+      if(rule.kind==='price'&&local.configuration?.chartSymbolId){
+        const errors=parseAlertState(rule.technicalErrors)
+        const message=Object.entries(errors).map(([symbol,detail])=>symbol+': '+detail).join('\n')
+        if((local.configuration.technicalError??'')!==message){
+          local.configuration={...local.configuration,technicalError:message,technicalErrors:JSON.stringify(errors)}
+          await researchPut(tx,'alerts',local)
+        }
+      }
       if(rule.kind==='technical'&&local.configuration?.technical){
-        const remote=parsed(rule.technicalState),current=parsed(local.configuration.technicalState)
+        const remote=parseAlertState(rule.technicalState),current=parseAlertState(local.configuration.technicalState)
         const progress=current.version===local.version?current:{version:local.version,symbols:{}}
         progress.symbols??={}
         if(remote.version===local.version)for(const [symbol,value] of Object.entries(remote.symbols??{}) as [string,Record<string,any>][]){
           if(value.through>(progress.symbols[symbol]?.through??-Infinity))progress.symbols[symbol]=value
         }
-        const errors=parsed(rule.technicalErrors)
+        const errors=parseAlertState(rule.technicalErrors)
         local.configuration={...local.configuration,technicalState:JSON.stringify(progress),technicalErrors:JSON.stringify(errors),technicalError:Object.entries(errors).map(([symbol,message])=>symbol+': '+message).join('\n')}
         if(rule.lastTriggeredAt!=null&&rule.lastTriggeredAt>(Date.parse(local.lastTriggeredAt??'')||0))local.lastTriggeredAt=new Date(rule.lastTriggeredAt).toISOString()
         if(!rule.enabled&&local.configuration.expiresAt&&Date.parse(String(local.configuration.expiresAt))<=Date.now())local.enabled=false
@@ -76,7 +84,7 @@ export async function reconcilePushState(state: PushDeviceState) {
 
 function remoteFor(rule:ResearchAlertResponse,device:Device):AlertRemoteDelivery|null{
   if(!PUBLIC_SITE&&rule.configuration?.deliveryDevice!==device.id)return null
-  const value=parsed(rule.configuration?.delivery),remote:AlertRemoteDelivery={}
+  const value=parseAlertState(rule.configuration?.delivery),remote:AlertRemoteDelivery={}
   if(rule.notificationChannels?.includes('email')&&typeof value.email==='string')remote.email=value.email
   if(rule.notificationChannels?.includes('webhook')&&value.webhook)remote.webhook=value.webhook
   return remote.email||remote.webhook?remote:null
@@ -120,7 +128,7 @@ async function ensureDevice(){
 }
 
 export async function prepareRemoteDelivery(configuration:string,windows=false,technical=false){
-  const remote=parsed(configuration)
+  const remote=parseAlertState(configuration)
   if(!remote.email&&!remote.webhook)return {}
   return await exclusive(async()=>{
     const options=await loadNotificationOptions(),device=await ensureDevice()

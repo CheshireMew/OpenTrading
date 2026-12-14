@@ -13,7 +13,7 @@
           <button class="app-icon-button" :disabled="loading || busy" :aria-label="t('strategyComparison.refresh')" @click="refresh"><ArrowPathIcon class="h-4 w-4" :class="{ 'animate-spin': loading }" /></button>
         </div>
       </header>
-      <div class="strategy-context"><span>BTC/USDT</span><span>{{ seven ? t('strategyComparison.sevenInitial') : t('strategyComparison.initial', { amount: number(100000) }) }}</span><span>{{ t('strategyComparison.fee') }}</span><span v-if="mode === 'live' && status?.price">BTC {{ number(status.price) }} USDT</span><span v-if="mode === 'history' && history">{{ t(history.timeframe === '1m' ? 'strategyComparison.minuteBars' : 'strategyComparison.historyBars', { count: history.bars.toLocaleString(locale) }) }}</span></div>
+      <div class="strategy-context"><span>BTC/USDT</span><span>{{ fixedPattern ? t('strategyComparison.fixedInitial') : t('strategyComparison.initial', { amount: number(status?.initial_equity ?? 100000, 0) }) }}</span><span>{{ t('strategyComparison.fee') }}</span><span v-if="mode === 'live' && status?.price && !clocksDiffer">BTC {{ number(status.price) }} USDT</span><span v-if="mode === 'history' && history">{{ t(history.timeframe === '1m' ? 'strategyComparison.minuteBars' : 'strategyComparison.historyBars', { count: history.bars.toLocaleString(locale) }) }}</span></div>
       <AppFeedback :message="error" :action-label="t('common.retry')" :action-disabled="loading || busy" @action="refresh" />
       <div v-if="mode === 'live' && confirmStop" class="strategy-stop-confirm" role="alert"><span>{{ t('strategyComparison.stopConfirm') }}</span><button class="app-button-secondary" :disabled="busy" @click="confirmStop = false">{{ t('strategyComparison.cancel') }}</button><button class="app-button-primary" :disabled="busy" @click="stop">{{ t(busy ? 'strategyComparison.stopping' : 'strategyComparison.stop') }}</button></div>
       <AppFeedback :message="mode === 'live' ? status?.last_error || (stale ? t('strategyComparison.stale') : '') : ''" kind="warning" />
@@ -30,7 +30,7 @@
                 <button v-for="item in ranges" :key="item" :aria-pressed="range === item" @click="changeRange(item)">{{ t(`strategyComparison.ranges.${item}`) }}</button>
               </div>
             </div>
-            <ComparisonReturnsChart ref="returnsChart" :key="mode" :log-scale="canLog && logScale" :points="curve" :detail-points="detailPoints" :accounts="status?.accounts" :sleeves="status?.accounts.map(account => account.id) ?? []" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
+            <ComparisonReturnsChart ref="returnsChart" :key="mode" :log-scale="canLog && logScale" :points="curve" :detail-points="detailPoints" :accounts="status?.accounts" :sleeves="displayAccounts.map(account => account.id)" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
             <div class="strategy-chart-foot">
               <span v-if="mode === 'history' && history">{{ t('strategyComparison.historyPeriod', { start: formatDateTime(history.start), end: formatDateTime(history.end) }) }}</span>
               <span v-else-if="status?.started_at">{{ t('strategyComparison.since', { time: formatDateTime(status.started_at) }) }}</span>
@@ -44,8 +44,8 @@
         <section v-if="status" class="app-panel strategy-table-panel">
           <div class="strategy-table-scroll"><table class="strategy-table">
             <thead><tr><th>{{ t('strategyComparison.strategy') }}</th><th>{{ t('strategyComparison.return') }}</th><th v-if="mode === 'history'">{{ t('strategyComparison.annualized') }}</th><th>{{ t('strategyComparison.equity') }}</th><th>{{ t('strategyComparison.drawdown') }}</th><th>{{ t(mode === 'history' ? 'strategyComparison.endingPosition' : 'strategyComparison.position') }}</th><th>{{ t('strategyComparison.closedTrades') }}</th><th>{{ t('strategyComparison.fees') }}</th></tr></thead>
-            <tbody><tr v-for="account in status.accounts" :key="account.id">
-              <th scope="row"><span class="strategy-dot" :style="{ background: colors[account.id] }" />{{ (account.id === 'supertrend' && seven ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${account.id}`)) }}<template v-if="account.id !== 'buy_hold'"> · {{ t(`strategyComparison.periods.${account.timeframe ?? '4h'}`) }}</template></th>
+            <tbody><tr v-for="account in displayAccounts" :key="account.id">
+              <th scope="row"><span class="strategy-dot" :style="{ background: colors[account.id] }" />{{ (account.id === 'supertrend' && seven ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${account.id}`)) }}<template v-if="account.id !== 'buy_hold'"> · {{ t(`strategyComparison.periods.${account.timeframe ?? '4h'}`) }}</template><small v-if="clocksDiffer && account.observed_at"> · {{ formatDateTime(account.observed_at) }}</small></th>
               <td class="strategy-return" :class="sign(account.return_pct)">{{ percent(account.return_pct) }}</td>
               <td v-if="mode === 'history'">{{ account.annualized_return_pct == null ? '—' : percent(account.annualized_return_pct) }}</td>
               <td>{{ number(account.equity) }}<small> USDT</small></td><td>{{ number(account.max_drawdown_pct) }}%</td>
@@ -66,7 +66,7 @@
       <details v-if="seven" class="strategy-rules">
         <summary>{{ t('strategyComparison.rules') }}</summary>
         <p v-if="mode === 'history'">{{ t('strategyComparison.minuteMethod') }}</p>
-        <p v-for="i in 9" :key="i">{{ t(`strategyComparison.liveRules[${i - 1}]`) }}</p>
+        <p v-for="i in 9" :key="i">{{ t(i === 9 && fixedPattern ? 'strategyComparison.fixedPatternRule' : `strategyComparison.liveRules[${i - 1}]`) }}</p>
       </details>
       <details v-else class="strategy-rules"><summary>{{ t('strategyComparison.rules') }}</summary><p>{{ t('strategyComparison.rulesDonchian') }}</p><p>{{ t('strategyComparison.rulesMomentum') }}</p><p>{{ t('strategyComparison.rulesNeutral') }}</p><p>{{ t('strategyComparison.rulesAroon') }}</p><p>{{ t('strategyComparison.rulesSupertrend') }}</p><p>{{ t('strategyComparison.rulesEma20') }}</p><p>{{ t('strategyComparison.execution') }}</p><p>{{ t(mode === 'history' ? 'strategyComparison.historyMethod' : 'strategyComparison.recovery') }}</p></details>
     </div>
@@ -74,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import { comparisonFormat } from '@/modules/tools/comparisonFormat'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowPathIcon } from '@heroicons/vue/24/outline'
@@ -104,7 +105,14 @@ const status = computed<ComparisonStatus | null>(() => {
     commission_pct: h.commission_pct, recipe_version: h.recipe_version, started_at: h.start, updated_at: h.end,
     stopped_at: h.end, price: null, last_error: null, can_start: false, can_stop: false, accounts: h.accounts } : null
 })
-const seven = computed(() => status.value?.accounts.some(a => a.id === 'structure_1h'))
+const pattern = computed(() => status.value?.accounts.find(a => a.id === 'structure_1h'))
+const seven = computed(() => !!pattern.value)
+const fixedPattern = computed(() => pattern.value?.initial_equity === 10000)
+const displayAccounts = computed(() => {
+  const accounts = status.value?.accounts ?? []
+  const benchmark = accounts.find(a => a.id === 'buy_hold')
+  return benchmark ? [benchmark, ...accounts.filter(a => a !== benchmark)] : accounts
+})
 const curve = computed(() => mode.value === 'history' ? history.value?.points ?? [] : liveCurve.value)
 const returnsChart = ref<InstanceType<typeof ComparisonReturnsChart>>()
 const logScale = ref(true)
@@ -119,16 +127,18 @@ const { theme } = useTheme()
 const colors = computed(() => seriesColors(theme.value))
 const pollInterval = computed(() => Math.max(5, liveStatus.value?.refresh_interval_seconds ?? 5) * 1000)
 const stale = computed(() => mode.value === 'live' && liveStatus.value?.status === 'running' && !!liveStatus.value.updated_at && now.value - liveStatus.value.updated_at > Math.max(120000, pollInterval.value + 120000))
-const number = (value: number, digits = 2) => value.toLocaleString(locale.value, { minimumFractionDigits: digits === 2 ? 2 : 0, maximumFractionDigits: digits })
-const percent = (value: number) => `${value > 0 ? '+' : ''}${number(value)}%`
-const sign = (value: number | null) => value === null || Math.abs(value) < 1e-8 ? '' : value > 0 ? 'strategy-positive' : 'strategy-negative'
+const { number, percent, sign } = comparisonFormat(locale, 'strategy')
 const action = (fill: ComparisonFill) => fill.kind === 'entry'
   ? t(fill.side === 'buy' ? 'strategyComparison.openLong' : 'strategyComparison.openShort')
   : t(fill.reason === 'stop' ? 'strategyComparison.stopLoss' : fill.side === 'sell' ? 'strategyComparison.closeLong' : 'strategyComparison.closeShort')
 let controller: AbortController | null = null
 let timer: ReturnType<typeof setInterval> | null = null
 let active = false
-let curveAt = 0
+const clocksDiffer = computed(() => {
+  const run = liveStatus.value
+  return mode.value === 'live' && run?.accounts.some(a => a.observed_at != null && a.observed_at !== run.updated_at)
+})
+let curveAt = ''
 let nextPollAt = 0
 let detailTimer: ReturnType<typeof setTimeout> | null = null
 let detailController: AbortController | null = null
@@ -172,13 +182,14 @@ async function refresh() {
       if (request.signal.aborted) return
       liveStatus.value = next
       now.value = Date.now()
-      if (next.status === 'not_started') { liveCurve.value = []; liveFills.value = []; curveAt = 0 }
-      const changed = next.updated_at !== curveAt || !liveCurve.value.length
+      if (next.status === 'not_started') { liveCurve.value = []; liveFills.value = []; curveAt = '' }
+      const observed = [next.recipe_version, next.updated_at, ...next.accounts.map(a => a.observed_at)].join('/')
+      const changed = observed !== curveAt || !liveCurve.value.length
       if (next.status !== 'not_started' && changed) {
         const since = range.value === 'all' ? undefined : Date.now() - Number(range.value.slice(0, -1)) * 86400000
         const [points, trades] = await Promise.all([api.curve(since, request.signal), api.fills(request.signal)])
         if (request.signal.aborted) return
-        liveCurve.value = points.points; liveFills.value = trades.items; curveAt = next.updated_at ?? 0
+        liveCurve.value = points.points; liveFills.value = trades.items; curveAt = observed
       }
     }
     error.value = ''
@@ -194,7 +205,7 @@ async function control(kind: 'start' | 'stop') {
   cancelRead()
   try {
     liveStatus.value = await api[kind]()
-    confirmStop.value = false; error.value = ''; curveAt = 0
+    confirmStop.value = false; error.value = ''; curveAt = ''
   } catch (cause) { error.value = normalizeApiError(cause).payload?.detail ?? t('strategyComparison.actionError') }
   finally { busy.value = false }
   if (!error.value) await refresh()
@@ -204,13 +215,13 @@ const stop = () => control('stop')
 function cancelRead() { controller?.abort(); controller = null; loading.value = false }
 function changeMode(value: Mode) {
   if (mode.value === value || busy.value) return
-  cancelRead(); clearDetail(); mode.value = value; range.value = 'all'; curveAt = 0; confirmStop.value = false; error.value = ''
+  cancelRead(); clearDetail(); mode.value = value; range.value = 'all'; curveAt = ''; confirmStop.value = false; error.value = ''
   if (value === 'history') history.value = null
   void refresh()
 }
 function changeRange(value: Range) {
   if (range.value === value) return
-  range.value = value; curveAt = 0; cancelRead(); clearDetail(); void refresh()
+  range.value = value; curveAt = ''; cancelRead(); clearDetail(); void refresh()
 }
 function visibility() { if (active && document.visibilityState === 'visible' && mode.value === 'live') void refresh() }
 function activate() {

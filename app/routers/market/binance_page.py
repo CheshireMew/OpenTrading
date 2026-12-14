@@ -4,7 +4,7 @@ from fastapi import Depends, Query
 
 from app.contracts.frontend import FrontendContractRouter
 from app.dependencies import get_binance_market_intel_service
-from app.contracts.dto.binance.page import BinanceMarketPageResponse
+from app.contracts.dto.binance.page import BinanceMarketPageResponse, BinanceMarketSourceSnapshotResponse
 from app.contracts.dto.binance.usdm import BinanceContractResearchDetailResponse
 from app.contracts.dto.market_history import MarketHistoryResponse
 
@@ -12,6 +12,11 @@ from app.contracts.dto.market_history import MarketHistoryResponse
 router = FrontendContractRouter(frontend_contract_target="market", tags=["Market Data"])
 
 BINANCE_CHART_INTERVALS = {"5m", "15m", "1h", "4h", "1d"}
+
+
+@router.get("/binance/market/snapshot", response_model=BinanceMarketSourceSnapshotResponse)
+async def get_binance_market_snapshot(service=Depends(get_binance_market_intel_service)):
+    return await service.snapshot_service.get_market_page_snapshot_data()
 
 
 @router.get("/binance/market/observations", response_model=dict[str, dict[str, float | None]])

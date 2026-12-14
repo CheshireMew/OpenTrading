@@ -119,7 +119,7 @@ async def test_seconds_aggregate_real_source_pages_and_reject_a_missing_second()
 
 @pytest.mark.asyncio
 async def test_second_history_cache_advances_on_each_new_source_second(monkeypatch):
-    import app.services.chart_workspace_market as module
+    import app.services.chart_bar_service as module
 
     clock = [stamp("2025-01-01") + 100]
     monkeypatch.setattr(module.time, "time", lambda: clock[0] / 1000)

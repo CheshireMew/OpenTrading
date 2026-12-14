@@ -74,7 +74,7 @@ export async function saveIndicatorTemplate(name: string, cell: ChartCell) {
 }
 export async function removeIndicatorTemplate(id: string) { await writeTemplate(items => items.filter(item => item.id !== id)) }
 
-function readiness(handle: IndicatorHandle, chart: Vela, signal: AbortSignal) {
+export function readiness(handle: IndicatorHandle, chart: Vela, signal: AbortSignal) {
   if (chart.inspect().indicators.some(item => item.id === handle.id) || workspaceIndicatorsHidden(chart)) return Promise.resolve()
   return new Promise<void>((resolve, reject) => {
     let ready = () => {}, failed = () => {}

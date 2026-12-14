@@ -1,15 +1,12 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
+import { chartLoader } from './helpers/chartModule.mjs'
 import test from 'node:test'
-import ts from 'typescript'
 import * as vue from 'vue'
 
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
 const rule = () => ({ id: 'A', version: 1, symbol: 'BTC/USDT', name: 'BTC price', metric: 'price', operator: 'crosses', threshold: 100,
   enabled: true, cooldownMinutes: 1, notificationChannels: ['in_app'], configuration: { chartSymbolId: 'binance:spot:BTCUSDT', initialPrice: 90, once: true } })
-const replayMatcher = {}
-new Function('exports', ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/replayPriceAlerts.ts', import.meta.url), 'utf8'),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(replayMatcher)
+const replayMatcher = chartLoader()('replayPriceAlerts')
 function setup(api = {}, options = {}) {
   global.window = new EventTarget()
   const host = new EventTarget(), writes = [], delivered = [], values = [rule()], actions = []
@@ -33,15 +30,7 @@ function setup(api = {}, options = {}) {
     './technicalAlertRules': { armTechnicalSpec: async () => { throw Error('Unexpected technical computation in a price-alert test') } },
     './provider': { fromVela: () => 'binance:spot:BTCUSDT' }, './locale': { cw: key => key, formatNumber: String, workspaceMarketLabel: id => id },
   }
-  const cache = new Map()
-  function load(name) {
-    if (cache.has(name)) return cache.get(name)
-    const exports = {}; cache.set(name, exports)
-    const code = ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'),
-      { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-    new Function('require', 'exports', code)(id => modules[id] ?? (id.startsWith('./') ? load(id.slice(2)) : (() => { throw Error(id) })()), exports)
-    return exports
-  }
+  const load = chartLoader(modules)
   const exports = load('workspaceAlerts')
   const workspace = vue.shallowRef(), symbols = vue.ref([{ id: 'binance:spot:BTCUSDT', name: 'BTC/USDT', market: 'spot', metadata: { mintick: .01 } }])
   const callbacks = new Set(), start = Date.UTC(2026, 10, 20)

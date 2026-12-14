@@ -1,3 +1,4 @@
+import { equityAliasFor } from '../chartData/equityAlias.mjs'
 import type { DataProvider, BarRange, SymbolDescriptor, SymbolInfo } from '@luxalgo/vela'
 import type { OHLCV } from '@luxalgo/vela'
 import { chartApi, type ChartSymbol } from './api'
@@ -63,7 +64,7 @@ export class OpenTradingProvider implements DataProvider {
     const exchange = parts.length > 1 ? parts[0]!.toLowerCase() : 'binance'
     const market = parts.length > 2 ? parts[1]!.toLowerCase() : normalized.endsWith('.P') ? 'usdm' : 'spot'
     const find = () => this.catalog.find(s => s.id === normalized)
-      ?? this.catalog.find(s => ['stock','etf'].includes(s.market)&&(s.id.toLowerCase()===normalized.toLowerCase()||s.aliases?.some(alias=>alias.toLowerCase()===normalized.toLowerCase())))
+      ?? this.catalog.find(equityAliasFor(normalized))
       ?? this.catalog.find(s => s.symbol === symbol && s.exchange === exchange && s.market === market)
     let result = find()
     if (!result||result.metadata?.symbol_verified===false) {

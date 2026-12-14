@@ -41,28 +41,15 @@ registerStatePersistence({
   },
 })
 
-export function createWorkspaceIndicators(deps: {
-  workspace: Readonly<Ref<VelaWorkspace | undefined>>
-  onError: (error: unknown) => void
-}) {
-  const revision = ref(0)
-  const refresh = () => { revision.value++ }
-  const selected = computed(() => {
-    revision.value
-    return new Set(deps.workspace.value?.active?.chart.indicators()
-      .filter(handle => handle.visible && handle.nativeType)
-      .map(handle => handle.nativeType) ?? [])
-  })
+// Shortcuts and the picker share one set of SDK listeners per workspace.
+const observers = new WeakMap<VelaWorkspace, ReturnType<typeof observeIndicators>>()
+
+function observeIndicators(workspace: VelaWorkspace) {
+  const listeners = new Set<() => void>()
+  const refresh = () => listeners.forEach(listener => listener())
   const chartOffs = new Map<Vela, (() => void)[]>()
-  let workspaceOffs: (() => void)[] = []
-  function release() {
-    workspaceOffs.forEach(off => off())
-    workspaceOffs = []
-    for (const offs of chartOffs.values()) offs.forEach(off => off())
-    chartOffs.clear()
-  }
   function bindCells() {
-    const cells = deps.workspace.value?.cells() ?? []
+    const cells = workspace.cells()
     for (const [chart, offs] of chartOffs) {
       if (cells.some(cell => cell.chart === chart)) continue
       offs.forEach(off => off())
@@ -76,15 +63,47 @@ export function createWorkspaceIndicators(deps: {
     }
     refresh()
   }
-  const stopWatch = watch(deps.workspace, workspace => {
-    release()
+  const offs = [workspace.on('cell:active', refresh), workspace.on('cell:created', bindCells),
+    workspace.on('layout:changed', bindCells), workspace.on('state:changed', bindCells)]
+  bindCells()
+  return (listener: () => void) => {
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size) return
+      observers.delete(workspace)
+      offs.forEach(off => off())
+      for (const subscriptions of chartOffs.values()) subscriptions.forEach(off => off())
+      chartOffs.clear()
+    }
+  }
+}
+
+export function watchWorkspaceIndicators(source: Readonly<Ref<VelaWorkspace | undefined>>) {
+  const revision = ref(0)
+  const refresh = () => { revision.value++ }
+  const dispose = watch(source, (workspace, _, onCleanup) => {
     if (workspace) {
-      workspaceOffs = [workspace.on('cell:active', refresh), workspace.on('cell:created', bindCells),
-        workspace.on('layout:changed', bindCells), workspace.on('state:changed', bindCells)]
-      bindCells()
+      const subscribe = observers.get(workspace) ?? observeIndicators(workspace)
+      observers.set(workspace, subscribe)
+      onCleanup(subscribe(refresh))
     }
     refresh()
   }, { immediate: true, flush: 'sync' })
+  return { revision, refresh, dispose }
+}
+
+export function createWorkspaceIndicators(deps: {
+  workspace: Readonly<Ref<VelaWorkspace | undefined>>
+  onError: (error: unknown) => void
+}) {
+  const { revision, refresh, dispose } = watchWorkspaceIndicators(deps.workspace)
+  const selected = computed(() => {
+    revision.value
+    return new Set(deps.workspace.value?.active?.chart.indicators()
+      .filter(handle => handle.visible && handle.nativeType)
+      .map(handle => handle.nativeType) ?? [])
+  })
   function toggle(type: string) {
     const workspace = deps.workspace.value
     if (!workspace || !WORKSPACE_INDICATORS.some(item => item.type === type)) return
@@ -109,6 +128,5 @@ export function createWorkspaceIndicators(deps: {
       refresh()
     } catch (error) { deps.onError(error) }
   }
-  function dispose() { stopWatch(); release() }
   return { selected, toggle, dispose }
 }

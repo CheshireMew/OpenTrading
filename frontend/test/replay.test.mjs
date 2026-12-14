@@ -1,16 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import ts from 'typescript'
+import { chartLoader } from './helpers/chartModule.mjs'
 import * as vue from 'vue'
 import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
 
 function load(name, modules = {}) {
-  const exports = {}
-  const source = fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8')
-  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  new Function('require', 'exports', code)(id => id === 'vue' ? vue : id==='@/composables/rememberPreferences'?{rememberPreferences:()=>()=>{}}:id==='./intervals.mjs'?intervals:['./quoteFreshness','./paperCapital','./paperJournalModel','./executionCosts','./fundingHistory','./replayPeers','./replaySession','./paperMargin'].includes(id) ? load(id.slice(2), modules) : modules[id], exports)
-  return exports
+  return chartLoader({ '@/modules/personal/browserPaperStore': { paperStore: { accounts: async () => [], fundingChecked: async () => {} } }, vue, ...modules })(name)
 }
 const model = load('replayModel')
 const sizing = load('replayQuantity')
@@ -739,6 +734,21 @@ function paperFixture(quote,options={}){
   const paper=createWorkspacePaper({workspace,symbols:vue.ref([btc,eth]),symbolId,timeframe,subscribe:(id,tf,callback)=>{subscriptions.set(id,{tf,callback});return()=>{subscriptions.delete(id);unsubscribed.push(id)}},...options})
   return{paper,btc,eth,symbolId,timeframe,workspace,subscriptions,unsubscribed}
 }
+
+test('healthy cross collateral keeps a working addition across unchanged quotes',async()=>{
+  const previous=globalThis.localStorage,storage=new Map()
+  globalThis.localStorage={getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)}
+  const {paper,btc,subscriptions}=paperFixture()
+  try{
+    paper.setInitialBalance(10000);paper.setMargin({mode:'cross',leverage:10,maintenance:.005})
+    paper.amount.value=100
+    assert.equal(await paper.place(1,'market',100),true)
+    assert.equal(await paper.place(1,'limit',90),true)
+    subscriptions.get(btc.id).callback({price:100,observedAt:Date.now()})
+    assert.equal(paper.account.pendingOrders.length,1)
+    assert.ok(paper.account.position)
+  }finally{paper.dispose();globalThis.localStorage=previous}
+})
 
 test('live cross collateral is shared across symbols, closes fresh losing books first, and excludes isolated profit',async()=>{
   const previous=globalThis.localStorage,storage=new Map()

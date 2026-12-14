@@ -12,6 +12,14 @@ export function chartDateText(text: string): string {
   return tick ? `${months.indexOf(tick[1]) + 1}月${tick[2] ? tick[2] + '日' : ''}` : text
 }
 
+function localizedText(draw: CanvasRenderingContext2D['fillText']): CanvasRenderingContext2D['fillText'] {
+  return function (this: CanvasRenderingContext2D, text, x, y, maxWidth) {
+    const value = chartDateText(text)
+    if (maxWidth === undefined) draw.call(this, value, x, y)
+    else draw.call(this, value, x, y, maxWidth)
+  }
+}
+
 // Vela 0.7.6 has no date formatter option. Adapt only the native axes and
 // crosshair canvases, including measurement so translated chips fit. Pine
 // plots, user drawings and the global canvas prototype are left untouched.
@@ -22,16 +30,8 @@ export function localizeCanvasDates(host: HTMLElement, repaint: () => void) {
     const context = canvas?.getContext('2d')
     if (!context) continue
     const fill = context.fillText, stroke = context.strokeText, measure = context.measureText
-    context.fillText = function (text, x, y, maxWidth) {
-      const value = chartDateText(text)
-      if (maxWidth === undefined) fill.call(this, value, x, y)
-      else fill.call(this, value, x, y, maxWidth)
-    }
-    context.strokeText = function (text, x, y, maxWidth) {
-      const value = chartDateText(text)
-      if (maxWidth === undefined) stroke.call(this, value, x, y)
-      else stroke.call(this, value, x, y, maxWidth)
-    }
+    context.fillText = localizedText(fill)
+    context.strokeText = localizedText(stroke)
     context.measureText = function (text) { return measure.call(this, chartDateText(text)) }
     restores.push(() => { context.fillText = fill; context.strokeText = stroke; context.measureText = measure })
   }

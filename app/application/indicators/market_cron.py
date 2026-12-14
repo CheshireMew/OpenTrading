@@ -6,6 +6,10 @@ from app.domain.market.indicator_catalog import market_indicator_meta_catalog
 
 logger = logging.getLogger(__name__)
 
+class IndicatorSourcesUnavailable(RuntimeError):
+    """A retryable source outage, distinct from a persistence failure."""
+
+
 class MarketIndicatorCronJob:
     """市场核心指标定时汇聚作业类"""
 
@@ -43,7 +47,7 @@ class MarketIndicatorCronJob:
             all_data_points.extend(points)
 
         if completed_provider_count == 0:
-            raise RuntimeError("All market indicator providers failed")
+            raise IndicatorSourcesUnavailable("All market indicator providers failed")
 
         return all_data_points
 

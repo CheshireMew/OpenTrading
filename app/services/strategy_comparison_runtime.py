@@ -18,6 +18,20 @@ from app.domain.comparison_seven import (
 )
 
 
+def _check_page(bars, start, step, now):
+    """Never checkpoint past a hole or an unconfirmed historical candle."""
+    for index, bar in enumerate(bars):
+        if (bar.time != start + index * step or bar.closeTime != bar.time + step
+                or bar.time > now or bar.closed != (bar.closeTime <= now)):
+            raise ValueError(f"BTC行情不连续或尚未确认，等待补齐 {start + index * step}")
+
+
+def _warmup(data, step, end):
+    rows = [b for b in data.bars if b.closed and b.closeTime <= end]
+    _check_page(rows, end // step * step - len(rows) * step, step, end)
+    return [b.model_dump() for b in rows]
+
+
 class StrategyComparisonRuntime:
     def __init__(self, repository, market, *, autostart=False, clock=None, minute_store=None):
         self.minute_store = minute_store
@@ -29,6 +43,8 @@ class StrategyComparisonRuntime:
         self.periodic = PeriodicTask("strategy-comparison", self.tick, lambda: 5.0)
 
     async def start(self):
+        if self.minute_store is not None:
+            await run_database(self.repository.upgrade_pattern_equity)
         await self.periodic.start()
 
     async def shutdown(self):
@@ -46,11 +62,15 @@ class StrategyComparisonRuntime:
                     position="flat", entry_price=None, stop=None, pending=None,
                     timeframe={EMA_KEY:"5m","structure_1h":"1h"}.get(key,"4h")) for key in (KEYS if seven else TRACKED_SLEEVES)])
         engine = restore_comparison(row["state"])
+        accounts = engine.snapshot()
+        settled = min((a.get("observed_at", row["updated_at"]) for a in accounts), default=row["updated_at"])
+        waiting = any(a.get("observed_at", settled) > settled for a in accounts)
         return dict(status=row["status"], symbol=SYMBOL, timeframe="1m" if isinstance(engine, SevenComparison) else "4h", initial_equity=INITIAL,
             commission_pct=FEE * 100, recipe_version=engine.state["recipe_version"], started_at=row["started_at"],
-            updated_at=row["updated_at"], stopped_at=row["stopped_at"], price=engine.state["price"],
-            last_error=row["last_error"], can_start=False, can_stop=controls and row["status"] == "running",
-            accounts=engine.snapshot())
+            updated_at=settled, stopped_at=row["stopped_at"], price=engine.state["price"],
+            last_error=row["last_error"] or ("部分策略仍在补齐行情" if waiting else None),
+            can_start=False, can_stop=controls and row["status"] == "running",
+            accounts=accounts)
 
     async def begin(self):
         async with self.lock:
@@ -79,12 +99,12 @@ class StrategyComparisonRuntime:
         latest = history.bars[-1]
         if latest.closeTime < now - 120_000 or not math.isfinite(latest.close) or latest.close <= 0:
             raise ValueError("BTC行情已过期，未启动跟踪")
-        warmup = [b.model_dump() for b in history.bars if b.closed and b.closeTime <= now]
+        warmup = _warmup(history, STEP, now)
         if len(warmup) < 541:
             raise ValueError("四小时历史行情不足541根，未启动跟踪")
         engine = SelectedComparison.create(started_at=now, price=latest.close, warmup=warmup, tracking=True)
         seed=await self.market.bars(SYMBOL,'5m',limit=1500,end=now)
-        Ema20Channel.attach(engine,[b.model_dump()for b in seed.bars if b.closed and b.closeTime<=now])
+        Ema20Channel.attach(engine, _warmup(seed, EMA_STEP, now))
         await run_database(lambda: self.repository.create(engine))
         self.initial_error = None
 
@@ -96,7 +116,7 @@ class StrategyComparisonRuntime:
                     try:
                         await self._begin_locked()
                     except Exception as exc:
-                        self.initial_error = str(exc)
+                        self.initial_error = str(exc) or f"策略初始化失败（{type(exc).__name__}）"
                         raise
                 return
             if row["status"] != "running":
@@ -106,7 +126,7 @@ class StrategyComparisonRuntime:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                message = str(exc)
+                message = str(exc) or f"策略跟踪失败（{type(exc).__name__}）"
                 await run_database(lambda: self.repository.record_error(message))
                 raise
 
@@ -119,6 +139,7 @@ class StrategyComparisonRuntime:
             data = await self.market.bars(SYMBOL, "1m", limit=1000, start=start, end=now)
             if not data.bars or not data.observed_at or not -5000 <= now-data.observed_at <= 120000:
                 raise ValueError("BTC分钟行情暂不可用")
+            _check_page(data.bars, start, M, now)
             closed = [b for b in data.bars if b.closed and b.closeTime<=now]
             def replay_page():
                 refs = {}
@@ -155,6 +176,36 @@ class StrategyComparisonRuntime:
         if isinstance(engine, SevenComparison):
             return await self._minutes(engine,version)
         now = self.clock()
+        ema_state = engine.state.get(EMA_KEY, {})
+        first = None
+        if isinstance(engine, SelectedComparison) and ema_state.get("version") == EMA_VERSION:
+            first = asyncio.create_task(self.market.bars(
+                SYMBOL, "5m", limit=1000, start=ema_state["through"] + EMA_STEP, end=now
+            ))
+        try:
+            try:
+                engine, version = await self._advance_base(engine, version, now)
+            except ComparisonConflict:
+                raise
+            except Exception as base_error:
+                # A failed base page may contain uncommitted trades. Resume
+                # only from the durable checkpoint, never from that engine.
+                if first is not None and now > ema_state["observed_at"]:
+                    saved = await run_database(self.repository.read)
+                    if saved and saved["status"] == "running":
+                        try:
+                            await self._advance_ema(restore_comparison(saved["state"]), saved["version"],
+                                                    now, first=first, independent=True)
+                        except Exception as ema_error:
+                            raise ValueError(f"4h: {base_error} / 5m: {ema_error}") from ema_error
+                raise
+            return await self._advance_ema(engine, version, now, first=first)
+        finally:
+            if first is not None:
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+
+    async def _advance_base(self, engine, version, now):
         # Catch up in bounded pages after downtime, checkpointing each page atomically.
         for _ in range(8):
             through = engine.state["through"]
@@ -162,6 +213,7 @@ class StrategyComparisonRuntime:
             data = await self.market.bars(SYMBOL, "4h", limit=1000, start=start, end=now)
             if not data.bars or data.observed_at is None or not -5000 <= now - data.observed_at <= 120_000:
                 raise ValueError("实时BTC行情暂不可用，等待恢复")
+            _check_page([b for b in data.bars if start <= b.time <= now], start, STEP, now)
             points, latest = [], None
             for bar in data.bars:
                 if bar.time < start or bar.time > now:
@@ -174,6 +226,8 @@ class StrategyComparisonRuntime:
                 latest = bar
             if not points:
                 raise ValueError("尚未收到可用的四小时行情")
+            if len(data.bars) < 1000 and latest.closeTime < now:
+                raise ValueError("四小时行情尾部缺失，等待恢复")
             await run_database(lambda: self.repository.commit(version, engine, points))
             engine.fills.clear()
             version += 1
@@ -182,16 +236,15 @@ class StrategyComparisonRuntime:
                     raise ValueError("最新行情已过期，等待行情恢复后继续")
                 if not isinstance(engine,SelectedComparison):
                     engine,version=await self._upgrade_selected(engine, version, latest.model_dump())
-                return await self._advance_ema(engine,version,now)
-        # The next periodic tick continues from the last committed candle.
-        return engine, version
+                return engine, version
+        raise ValueError("四小时补跑已保存，等待继续追平行情")
 
-    async def _advance_ema(self, engine, version, now):
+    async def _advance_ema(self, engine, version, now, *, first=None, independent=False):
         replace=engine.state.get(EMA_KEY,{}).get('version')!=EMA_VERSION
         if replace:
             anchor=engine.state['started_at']
             seed=await self.market.bars(SYMBOL,'5m',limit=1500,end=anchor)
-            seed=[b.model_dump()for b in seed.bars if b.closed and b.closeTime<=anchor]
+            seed = _warmup(seed, EMA_STEP, anchor)
             ema=Ema20Channel.attach(engine,seed)
         else:
             ema=Ema20Channel(engine)
@@ -203,13 +256,17 @@ class StrategyComparisonRuntime:
             cash,quantity=account['cash'],account['quantity']
             peak,drawdown=account['peak'],account['max_drawdown_pct']
             start=ema.state['through']+EMA_STEP
-            data=await self.market.bars(SYMBOL,'5m',limit=1000,start=start,end=self.clock())
+            end = now if first is not None else self.clock()
+            data = await first if first is not None else await self.market.bars(
+                SYMBOL, '5m', limit=1000, start=start, end=end)
+            first = None
             received_at=self.clock()
             if not data.bars or data.observed_at is None or not -5000<=received_at-data.observed_at<=120_000:
                 raise ValueError('EMA20五分钟行情尚未就绪，等待恢复')
+            _check_page([b for b in data.bars if start <= b.time <= end], start, EMA_STEP, end)
             latest=None
             for b in data.bars:
-                if b.time<start or b.time>received_at or b.closed and b.closeTime>received_at:
+                if b.time<start or b.time>end or b.closed and b.closeTime>end:
                     continue
                 ema.process(b.model_dump(),observed_at=b.closeTime if b.closed else data.observed_at)
                 latest=b
@@ -217,11 +274,13 @@ class StrategyComparisonRuntime:
                 raise ValueError('尚未收到可用的五分钟行情')
             caught_up = len(data.bars)<1000 or not latest.closed
             if caught_up:
-                if received_at-ema.state['observed_at']>120_000:
+                if latest.closeTime < end or received_at-ema.state['observed_at']>120_000:
                     raise ValueError('EMA20五分钟补跑尚未追上最新行情')
-                engine.mark(latest.close,max(engine.state['observed_at'],ema.state['observed_at']))
-                ema.mark(engine.state['price'],engine.state['observed_at'])
-            through = None if caught_up else ema.state['observed_at']
+                if not independent:
+                    if ema.state['observed_at'] >= engine.state['observed_at']:
+                        engine.mark(latest.close, ema.state['observed_at'])
+                    ema.mark(engine.state['price'],engine.state['observed_at'])
+            through = None if caught_up and not independent else ema.state['observed_at']
             await run_database(lambda:self.repository.commit_ema(version,engine,
                 cash=cash,quantity=quantity,since=since,peak=peak,drawdown=drawdown,replace=replace,until=through))
             engine.fills.clear()
@@ -235,7 +294,7 @@ class StrategyComparisonRuntime:
     async def _upgrade_selected(self, engine, version, latest):
         anchor, cutoff = engine.state["started_at"], engine.state["observed_at"]
         data = await self.market.bars(SYMBOL, "4h", limit=1500, end=anchor)
-        warmup = [b.model_dump() for b in data.bars if b.closed and b.closeTime <= anchor]
+        warmup = _warmup(data, STEP, anchor)
         if len(warmup) < 541:
             raise ValueError("原跟踪起点之前的预热K线不足541根，尚未替换策略")
         benchmark = engine.state["accounts"]["buy_hold"]
@@ -290,7 +349,7 @@ class StrategyComparisonRuntime:
         # its account, fills and curve fields join the original ledger.
         anchor, cutoff = engine.state["started_at"], engine.state["observed_at"]
         data = await self.market.bars(SYMBOL, "4h", limit=1500, end=anchor)
-        warmup = [bar.model_dump() for bar in data.bars if bar.closed and bar.closeTime <= anchor]
+        warmup = _warmup(data, STEP, anchor)
         if len(warmup) < 541:
             raise ValueError("原跟踪起点之前的四小时预热行情不足541根，等待补齐")
         replay = ForwardComparison.create(started_at=anchor, price=warmup[-1]["close"], warmup=warmup, sleeves=missing)
@@ -303,7 +362,8 @@ class StrategyComparisonRuntime:
             # the shared broker, rather than a later/full candle fetched now.
             if not bars or bars[-1]["time"] + STEP >= latest["time"]:
                 bars.append(latest)
-            if not bars or bars[0]["time"] > cursor:
+            if any(b["time"] != cursor + i * STEP or b["closeTime"] != b["time"] + STEP
+                   for i, b in enumerate(bars)):
                 raise ValueError("补跑所需的四小时K线尚未补齐，等待恢复")
             for bar in bars:
                 at = bar["closeTime"] if bar["closed"] else cutoff

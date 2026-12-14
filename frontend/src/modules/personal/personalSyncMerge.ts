@@ -13,7 +13,9 @@ export function mergeSyncObjects(base:SyncHashes,local:SyncHashes,remote:Record<
   for(const key of [...keys].sort()){
     const here=owns(local,key)?local[key]!:null,there=remote[key]?.hash
     const known=owns(base,key),before=known?base[key]:undefined
-    const own=remote[key]?.origin===device
+    // An interrupted PUT can leave a fork on the server that this device
+    // has never applied. Origin alone is not evidence of a local deletion.
+    const own=remote[key]?.origin===device&&(known||here!==null||deleted.has(key))
     const localChanged=own?here!==there:known?here!==before:here!==null||deleted.has(key)
     const remoteChanged=own?false:known?(there??null)!==before:there!==undefined
     if(!localChanged){

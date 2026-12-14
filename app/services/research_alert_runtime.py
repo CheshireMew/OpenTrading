@@ -14,6 +14,7 @@ from utils.logger import logger
 from app.services.periodic_task import PeriodicTask
 from app.domain.research_alerts import should_trigger
 from app.services.market.binance_market_observations import BinanceMarketObservations
+from app.services.market.research_inputs import research_page, research_snapshot
 
 
 class ResearchAlertRuntime:
@@ -87,15 +88,30 @@ class ResearchAlertRuntime:
                     unavailableCount=0,
                 )
 
-            snapshot = await self._binance_market.snapshot_service.get_market_page_snapshot_data()
+            snapshot, market_page = {}, None
+            symbols = {rule["symbol"] for rule in rules if rule["metric"] != "rsi"}
+            if symbols:
+                try:
+                    snapshot = await research_snapshot(self._binance_market, symbols=symbols)
+                except Exception as exc:
+                    logger.warning("Research snapshot unavailable: %s", exc)
             needs_market_page = any(rule["metric"] in {"breakout_score", "oi_change_1h_pct"} for rule in rules)
-            market_page = (
-                await self._binance_market.page.get_page(min_rise_pct=0, limit=100, quote_asset="USDT")
-                if needs_market_page
-                else None
-            )
+            if needs_market_page:
+                try:
+                    market_page = await research_page(self._binance_market)
+                except Exception as exc:
+                    logger.warning("Research monitor unavailable: %s", exc)
 
             observations = BinanceMarketObservations(snapshot, market_page)
+            if needs_market_page:
+                pairs = [(kind, key) for rule in rules if rule["metric"] in {"breakout_score", "oi_change_1h_pct"}
+                         for key, kind in [observations.identity(rule["symbol"])] if key]
+                try:
+                    await observations.enrich(
+                        self._binance_market.page, pairs, oi=any(r["metric"] == "oi_change_1h_pct" for r in rules),
+                        breakout=any(r["metric"] == "breakout_score" for r in rules))
+                except Exception as exc:
+                    logger.warning("Research observation enrichment failed: %s", exc)
             evaluated_count = 0
             triggered_count = 0
             unavailable_count = 0
@@ -137,6 +153,9 @@ class ResearchAlertRuntime:
             )
 
     async def _resolve_value(self, rule: dict[str, Any], *, snapshot, market_page, observations=None) -> float | None:
+        if rule["metric"] == "rsi":
+            data = await self._market_query.get_realtime(symbol=rule["symbol"], timeframe="1h", limit=200, use_ai=False)
+            return self._float(data.indicators.rsi) if data.status == "fresh" and data.indicators else None
         projection = observations or BinanceMarketObservations(snapshot, market_page)
         metrics = projection.metrics(rule["symbol"])
         metric = rule["metric"]

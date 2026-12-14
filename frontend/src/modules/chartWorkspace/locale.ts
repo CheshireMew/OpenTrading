@@ -4,8 +4,8 @@ import en from '@/i18n/en.json'
 import { createMessageTranslator } from './messageTranslation.mjs'
 import type { ChartSymbol } from './generatedContracts'
 
-export const cw = (key: string, params: Record<string, string | number> = {}) =>
-  i18n.global.t('chartWorkspace.' + key, params)
+import { cw } from '@/i18n/workspace'
+export { cw }
 
 export const symbolName = (symbol?: ChartSymbol): string => symbol
   ? String((i18n.global.locale.value.startsWith('zh') ? symbol.metadata?.name_zh : symbol.metadata?.name_en) ?? symbol.name) : ''

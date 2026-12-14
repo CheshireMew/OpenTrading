@@ -4,7 +4,7 @@ import { personalDatabase, personalTransaction } from './browserDatabase'
 import { RESEARCH_STORES, researchTransaction, researchSnapshot, restoreResearch } from './browserResearchStore'
 import type { ResearchState } from './researchSchema'
 import { paperStore, restorePaperRecords } from './browserPaperStore'
-import { PAPER_TRADES_STORE, type PaperRecord } from '@/modules/chartWorkspace/paperJournalModel'
+import { PAPER_TRADES_STORE, type PaperRecord } from '../paper/records'
 
 export const browserPineStore = createBrowserPineStore(personalDatabase)
 export const browserNotificationStore = createBrowserNotificationStore(personalDatabase)

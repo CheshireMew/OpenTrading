@@ -14,6 +14,18 @@ const codec=module('personalSyncCrypto'),{mergeSyncObjects}=module('personalSync
 const ref=(hash,origin='remote')=>({hash,origin,parts:hash?['f'.repeat(64)]:[],rawBytes:hash?10:0})
 const fork=(key,hash)=>key+'-conflict-'+hash
 
+test('a crash after committing a remote edit fork cannot delete the unseen copy on retry',()=>{
+  const base={layout:'old'}, deleted=new Set(['layout'])
+  const {conflicts:[{copy}]}=mergeSyncObjects(base,{},{layout:ref('edit')},'here',fork,deleted)
+  const remote={layout:ref(null,'here'),[copy]:ref('forked','here')}
+  for(const retry of [mergeSyncObjects(base,{},remote,'here',fork,deleted),mergeSyncObjects({},{},remote,'here',fork)]){
+    assert.equal(retry.choices.layout.hash,null)
+    assert.equal(retry.choices[copy].source,'remote')
+    assert.equal(retry.choices[copy].hash,'forked')
+  }
+  assert.equal(mergeSyncObjects({[copy]:'forked'},{},remote,'here',fork,new Set([copy])).choices[copy].hash,null)
+})
+
 test('pairing derives separate authentication and encryption keys and rejects a wrong pairing secret',async()=>{
   const connection=codec.createSyncConnection(),code=codec.syncConnectionCode(connection),parsed=codec.parseSyncConnection(code)
   assert.deepEqual(parsed,connection)

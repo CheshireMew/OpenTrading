@@ -1,6 +1,6 @@
 // A separate non-time-series seam. Raw market events stay unchanged; display,
 // studies and drawing positions use an ordered, keyed sequence of real times.
-import {tickPointLogical} from '../src/modules/chartWorkspace/tickCoordinates.mjs'
+import {tickPointLogical} from '../src/modules/chartData/tickCoordinates.mjs'
 export function patchPriceCharts(input,name){
   let source=input
   const replace=(before,after)=>{

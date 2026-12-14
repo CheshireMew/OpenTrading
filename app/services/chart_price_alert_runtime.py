@@ -43,13 +43,37 @@ class ChartPriceAlertRuntime:
             self.workers[symbol] = asyncio.create_task(self.watch(symbol), name=f"chart-alert:{symbol}")
 
     async def watch(self, symbol):
+        while True:
+            try:
+                await self._listen(symbol)
+            except Exception as exc:
+                logger.warning("Price alert feed %s unavailable: %s", symbol, exc)
+                await self._feed_error(symbol, str(exc))
+                await asyncio.sleep(5)
+
+    async def _feed_error(self, symbol, message):
+        record = getattr(self.repository, "record_price_error", None)
+        if record is not None:
+            for rule in list(self.rules.values()):
+                if rule["configuration"]["chartSymbolId"] == symbol:
+                    await run_database(lambda rule=rule: record(
+                        rule["id"], symbol=symbol, message=message, expected_version=rule["version"]))
+
+    async def _listen(self, symbol):
         queue = asyncio.Queue(maxsize=100)
         timeframe = "1m"
         delayed=symbol.startswith(('index:','fx:','commodity:','yahoo:stock:','yahoo:etf:'))
-        self.market.subscribe(symbol, timeframe, queue)
+        subscribe = getattr(self.market, "subscribe_alert", None) or self.market.subscribe
+        subscribe(symbol, timeframe, queue)
+        error = None
         try:
             while True:
                 message = await queue.get()
+                if message.get("type") == "status" and (message.get("error") or message.get("status") == "offline"):
+                    detail = message.get("error") or "行情已断开，等待恢复"
+                    if error != detail:
+                        await self._feed_error(symbol, detail)
+                        error = detail
                 if message.get("type") != "bar":
                     continue
                 if delayed:
@@ -69,6 +93,9 @@ class ChartPriceAlertRuntime:
                 if not isinstance(observed, (float, int)) or not -5000 <= time.time() * 1000 - observed <= max_age:
                     continue
                 try:
+                    if error is not False:
+                        await self._feed_error(symbol, "")
+                        error = False
                     await self.evaluate_price(symbol, float(bar["close"]))
                 except Exception:
                     logger.exception("Chart price alert evaluation failed for %s", symbol)

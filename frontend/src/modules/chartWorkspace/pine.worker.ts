@@ -5,6 +5,7 @@ import { Indicator } from 'pinets'
 import {setPineLibrarySources} from './pineLibraries.mjs'
 import {pineLibraryTitle} from './pineLibrarySyntax.mjs'
 import {createPineChartSession} from './pineChartHistory.mjs'
+import {isMomentumStudy} from './momentumMinutes.mjs'
 import {isTickTimeframe} from './intervals.mjs'
 import {isPriceChart} from './priceChartTypes'
 import {PineBarReceiver,PinePlotTransfer} from './pineTransfer'
@@ -21,7 +22,7 @@ let market:ExecutionRequest['market']|undefined
 let fetchId=0
 const fetches=new Map<number,{resolve:(bars:any)=>void;reject:(e:Error)=>void}>()
 const send=(value:unknown)=>postMessage(value)
-let replaying=false,queue=Promise.resolve(),complete:(()=>void)|undefined
+let replaying=false,replayClock:number|undefined,queue=Promise.resolve(),complete:(()=>void)|undefined
 function completion(){return replaying?new Promise<void>(resolve=>{complete=resolve}):undefined}
 function finish(){complete?.();complete=undefined}
 async function handle(data:any){
@@ -38,21 +39,23 @@ async function handle(data:any){
       send({type:'prepared',prepared,version:PINE_ENGINE_VERSION})
     }else if(data.type==='execute'){
       const done=completion()
-      setPineReplayTime(data.clock)
+      replayClock=data.clock;setPineReplayTime(data.clock)
       setPineSymbolCatalog(JSON.parse(data.catalogJson))
       bars=data.request.bars
       market=data.request.market;setPinePrimaryBars(market!.symbol,market!.timeframe,bars,market!.chartStyle)
-      const request={...data.request,prepared,getBars:()=>bars,fetchSeries:data.fetchSeriesAvailable?(...args:any[])=>new Promise((resolve,reject)=>{
+      const request={...data.request,prepared,getBars:()=>bars,replayClock:()=>replayClock,fetchSeries:data.fetchSeriesAvailable?(...args:any[])=>new Promise((resolve,reject)=>{
         const id=++fetchId;fetches.set(id,{resolve,reject});send({type:'fetch',id,args})
       }):undefined}
       const handlers:ExecutionHandlers={onModel:model=>send({type:'model',...plots.pack(model)}),onError:error=>{send({type:'error',message:error.message});finish()},
         onWarning:warning=>send({type:'warning',warning}),onAlert:alert=>send({type:'alert',alert}),onDone:()=>{send({type:'done'});finish()}}
-      const windowed=!replaying&&!isTickTimeframe(request.market.timeframe)&&!isPriceChart(request.market.chartStyle)
+      const momentum=isMomentumStudy(data.request.prepared.token.source)
+      const windowed=(!replaying||momentum)&&!isTickTimeframe(request.market.timeframe)&&!isPriceChart(request.market.chartStyle)
       session=windowed?createPineChartSession(engine,request,handlers,{source:data.request.prepared.token.source}):engine.execute(request,handlers)
       await done
     }else if(data.type==='bars'){
       const done=completion()
-      setPineReplayTime(data.clock)
+      const moved=replaying&&data.clock!==replayClock
+      replayClock=data.clock;setPineReplayTime(data.clock)
       if(data.full){
         bars=data.bars
         if(market)setPinePrimaryBars(market.symbol,market.timeframe,bars,market.chartStyle)
@@ -71,7 +74,7 @@ async function handle(data:any){
       if(data.source&&sourceSession?.notifySource)await sourceSession.notifySource(data.source)
       else if(sourceSession?.notifySource){
         const changedFrom=data.full?-Infinity:data.bars.reduce((first:number,bar:{time:number})=>Math.min(first,bar.time),Infinity)
-        await sourceSession.notifyBars(data.reason,changedFrom)
+        await sourceSession.notifyBars(moved?'replay':data.reason,changedFrom)
       }else await session?.notifyBars(data.reason)
       await done
     }else if(data.type==='update'){const done=completion();await session?.update(data.inputs,data.props);await done}

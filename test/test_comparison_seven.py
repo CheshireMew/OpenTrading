@@ -5,9 +5,11 @@ import pytest
 from sqlalchemy import select, func
 
 from app.contracts.strategy_comparison import ComparisonStatus, ComparisonCurve, ComparisonFills
-from app.domain.comparison_seven import SevenComparison, M, DAY, VERSION, size_fraction
+from app.domain.comparison_seven import (
+    SevenComparison, M, DAY, VERSION, FIXED_VERSION, FIXED_PROFILES, PATTERN, size_fraction,
+)
 from app.domain.selected_comparison import restore_comparison
-from app.domain.strategy_comparison import ForwardComparison
+from app.domain.strategy_comparison import ForwardComparison, FEE, INITIAL, empty_account
 from app.infra.persistence.strategy_comparison_repository import (
     StrategyComparisonRepository, StrategyComparisonRun, StrategyComparisonPoint, ComparisonConflict,
 )
@@ -25,6 +27,68 @@ def candle(t):
 def seed():
     rows = [candle(t) for t in range(START-92*DAY*M, START, M)]
     return SevenComparison.seed(START, PRICE, rows)
+
+
+def test_pattern_reinvests_after_wins_and_losses_with_original_stops(seed):
+    engine = SevenComparison(seed.state)
+    balance = INITIAL
+    for i, (side, exit_price) in enumerate([(1, 55000.), (-1, 54000.), (1, 46000.)]):
+        at = START + i * 2 * M
+        stop = PRICE - side * 4000.
+        engine._enter(PATTERN, side, PRICE, at, stop)
+        entry = engine.fills[-1]
+        assert entry["quantity"] * PRICE + entry["fee"] == pytest.approx(balance)
+        assert engine.state["accounts"][PATTERN]["stop"] == stop
+        engine._close(PATTERN, exit_price, at + M, "signal" if i == 0 else "stop")
+        balance += entry["quantity"] * (side * (exit_price - PRICE) - (PRICE + exit_price) * FEE)
+        assert engine.fills[-1]["equity"] == pytest.approx(balance)
+
+
+@pytest.mark.parametrize("traded", [False, True])
+def test_upgrade_reprices_only_old_pattern_and_resumes_once(seed, installed_database_runtime, traded):
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    old, expected = SevenComparison(seed.state), SevenComparison(seed.state)
+    old.state.update(recipe_version=FIXED_VERSION, profiles=FIXED_PROFILES)
+    old.state["accounts"][PATTERN] = empty_account(10_000.)
+    old.fills = list(seed.fills)
+    repo.create(old)
+    old.fills.clear()
+    if traded:
+        samples = []
+        for i, (side, price) in enumerate([(1, PRICE), (None, 51000.), (0, 55000.), (-1, 51000.), (None, 49500.)], 1):
+            at = START + i * M
+            if side:
+                stop = price - side * 3000.
+                original = old.state["accounts"][PATTERN]
+                original.update(entry_price=price, entry_equity=original["cash"], stop=stop, extreme=price,
+                                initial_distance=stop, held_bars=0, trail_anchor=None)
+                original["entry_fee"] = old._record(PATTERN, side * 10_000. / price, price, at, "entry", "entry")
+                expected._enter(PATTERN, side, price, at, stop)
+            for engine in (old, expected):
+                if side == 0:
+                    engine._close(PATTERN, price, at, "signal")
+                engine.mark(price, at)
+            samples.append(repo.sample(old))
+        old.state["structure"]["held"] = {"stop": 54000.}
+        repo.commit(1, old, samples)
+    before = repo.read()
+    previous_curve = repo.curve()
+    repo.upgrade_pattern_equity()
+    after = repo.read()
+    repo.upgrade_pattern_equity()
+    assert repo.read() == after and after["version"] == before["version"] + 1
+    assert after["state"]["structure"] == before["state"]["structure"]
+    assert after["state"]["next_fill"] == before["state"]["next_fill"]
+    resumed = restore_comparison(after["state"])
+    assert resumed.snapshot() == expected.snapshot()
+    assert repo.fills() == list(reversed(seed.fills + expected.fills))
+    curve = repo.curve()
+    assert [p["buy_hold"] for p in curve] == [p["buy_hold"] for p in previous_curve]
+    assert curve[-1][PATTERN] == pytest.approx(expected.snapshot()[-2]["return_pct"])
+    if traded:
+        resumed._close(PATTERN, 54000., START + 6 * M, "stop")
+        expected._close(PATTERN, 54000., START + 6 * M, "stop")
+        assert resumed.fills[-1] == expected.fills[-1]
 
 
 def test_partial_restart_hard_stop_and_fresh_vote(seed):
@@ -87,7 +151,7 @@ async def test_switch_retains_old_run_and_live_minute_is_not_reexecuted(seed,ins
         await runtime.tick()
     status = ComparisonStatus.model_validate(await runtime.status())
     assert status.recipe_version==VERSION and len(status.accounts)==8
-    assert status.accounts[-2].initial_equity==10000.
+    assert all(a.initial_equity == 100_000. for a in status.accounts)
     assert status.updated_at==now
     assert len(ComparisonFills.model_validate(await runtime.fills()).items)==1
     points = ComparisonCurve.model_validate(await runtime.curve()).points

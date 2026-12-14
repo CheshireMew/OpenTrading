@@ -97,6 +97,7 @@ def remote_data_routes():
         "get_strategy_comparison_fills",
         "get_market_indicators",
         "get_binance_market_page",
+        "get_binance_market_snapshot",
         "get_market_observations",
     }
     # The relay rejects these commands locally, without contacting the server.

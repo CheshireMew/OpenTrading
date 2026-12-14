@@ -1,3 +1,4 @@
+import { equityAliasFor } from '../chartData/equityAlias.mjs'
 // Shared by the local Node runtime and the public website's browser worker.
 import { PineTS, Indicator } from 'pinets'
 import { checkPine, codeOnly, PINE_ENGINE_VERSION } from './pineCompatibility.mjs'
@@ -31,7 +32,7 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
   const meta = {kind:declaration, inputs:indicator.getInputsMeta(), props:indicator.getPropsMeta().map(p => ({...p, value:indicator.prop[p.name]}))}
   write('metadata.json', meta)
   if (input.prepareOnly) return { metadata: meta }
-  if (declaration !== 'strategy'&&!input.profileOnly&&!input.alertOnly) throw new Error('策略测试器仅运行 strategy()；指标请添加到图表')
+  if (declaration !== 'strategy'&&!input.profileOnly&&!input.alertOnly&&!input.valuesOnly) throw new Error('策略测试器仅运行 strategy()；指标请添加到图表')
   if (declaration==='strategy'&&(input.symbol.close_only||input.bars.some(bar=>bar.closeOnly))) throw new Error('只有收盘价的数据不能用于成交模拟')
   if(input.alertOnly&&declaration==='strategy')reportOnly=false
   const currency = indicator.prop.currency
@@ -53,7 +54,7 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
   const resolve = async ticker => {
     ticker=String(ticker).split(';')[0]
     const normalized = ticker.replace(/^(?:opentrading|heimdall):/i,'')
-    const equityAlias=s=>['stock','etf'].includes(s.market)&&(s.id.toLowerCase()===normalized.toLowerCase()||s.aliases?.some(alias=>alias.toLowerCase()===normalized.toLowerCase()))
+    const equityAlias = equityAliasFor(normalized)
     const uniqueEquity=items=>{
       const matches=items.filter(s=>['stock','etf'].includes(s.market)&&s.symbol.toLowerCase()===normalized.toLowerCase())
       return matches.length===1?matches[0]:undefined
@@ -283,6 +284,11 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
   if(profiler)return {profile:profiler.finish(input.bars.length),metadata:meta,warnings:context.warnings,source_hash:await hash(input.source),strategy:state?{equity:state.equity,netprofit:state.netprofit,closed_trades:state.closedtrades.length,open_trades:state.opentrades.length}:undefined}
   const unsupported=context.warnings.filter(w=>/not (implemented|supported)|unsupported/i.test(w.message))
   if(unsupported.length)throw new Error('脚本使用了引擎尚未支持的功能：'+unsupported.map(w=>w.message).join('; '))
+  if(input.valuesOnly){
+    const plots = Object.fromEntries(Object.entries(context.plots).filter(([,plot])=>Array.isArray(plot.data))
+      .map(([key,plot])=>[key,plot.data.map(({time,value})=>({time,value:Number.isFinite(value)?value:null}))]))
+    return {plots,metadata:meta,warnings:context.warnings,engine:PINE_ENGINE_VERSION,adapter:PINE_ADAPTER_VERSION}
+  }
   if(input.alertOnly&&declaration!=='strategy')return {alerts:context.alerts,fills:[],warnings:context.warnings,metadata:meta,engine:PINE_ENGINE_VERSION,adapter:PINE_ADAPTER_VERSION}
   if (!state) throw new Error('脚本没有生成策略状态')
   const nominalCurrencies=[...new Set(Object.values(allSeries).filter(value=>value.kind==='currency-rates').flatMap(value=>value.nominal_currencies??[]))]

@@ -1,4 +1,5 @@
-import {registerChartType,registerRendererLayer,registerNativeIndicator,type SettingsRowDescriptor,type NativeIndicatorContext} from '@luxalgo/vela/plugin'
+import { profileSummary } from './profileEngine'
+import {registerChartType,registerRendererLayer,registerNativeIndicator,type SettingsRowDescriptor} from '@luxalgo/vela/plugin'
 import {FootprintEngine,footprintChannel,type FootprintData} from './footprintEngine'
 import {FOOTPRINT_DEFAULTS,footprintIdentity,footprintZones,type FootprintRow,type Footprint} from './footprint.mjs'
 import type {ChartBar} from './api'
@@ -48,9 +49,7 @@ export function footprintMetrics(extended=false):Metric[]{
   return extended?[...basic,{key:'volumePct',label:label('VolumeChange'),percent:true,value:(fp,bar,previous,p)=>{const volume=p?.total??previous?.volume;return volume?100*(fp.total-volume)/volume:undefined}},{key:'buyPct',label:label('BuyPercent'),percent:true,value:fp=>fp.total?fp.buyVolume/fp.total*100:undefined},{key:'sellPct',label:label('SellPercent'),percent:true,value:fp=>fp.total?fp.sellVolume/fp.total*100:undefined},{key:'deltaPct',label:label('DeltaPercent'),percent:true,value:fp=>fp.total?fp.delta/fp.total*100:undefined},{key:'minDelta',label:label('MinDelta'),value:fp=>fp.minDelta},{key:'maxDelta',label:label('MaxDelta'),value:fp=>fp.maxDelta},{key:'cvd',label:label('Cvd'),value:fp=>fp.cvd},{key:'poc',label:'POC',value:fp=>fp.total?(fp.rows[fp.poc]!.price+fp.rows[fp.poc]!.upper)/2:undefined},{key:'range',label:label('HlRange'),value:(fp,bar)=>bar.high-bar.low}]:basic
 }
 registerNativeIndicator({type:FOOTPRINT_STATS,get title(){return label('Table')},paneHint:'new',overlay:false,legend:false,reactsToViewport:true,defaultInputs:()=>({}),inputsSchema:()=>[],create(){
-  let context:NativeIndicatorContext|undefined,suspended=false,release:(()=>void)|undefined
-  const emit=()=>{if(context&&!suspended){const source=footprintChannel(context.data).source;context.emit({paneAxis:'none'});context.pushData(source);context.setStatus(source?.status.loading?'loading':'idle')}}
-  return {start(ctx){context=ctx;const channel=footprintChannel(ctx.data);channel.listeners.add(emit);release=()=>channel.listeners.delete(emit);emit()},onBars:emit,onViewport:emit,setInputs:emit,suspend(){suspended=true},resume(){suspended=false;emit()},stop(){release?.();context=undefined}}
+  return profileSummary(footprintChannel, true)
 }})
 registerRendererLayer({id:FOOTPRINT_STATS,placement:'above-data',create:()=>{
   let canvas:HTMLCanvasElement,ctx:CanvasRenderingContext2D|null

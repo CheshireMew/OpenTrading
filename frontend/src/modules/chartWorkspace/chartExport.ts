@@ -27,6 +27,9 @@ export async function copyChartImage(workspace: VelaWorkspace): Promise<void> {
   }
 }
 
+export function chartSeries(cell: ChartCell) {
+  return (cell.chart.renderer.get('opentrading.exportSeries') as ExportSeries[] | undefined) ?? []
+}
 type ExportSeries = { id: string; title: string; points: { time: number; value: number | null }[] }
 export function csvCell(value: unknown): string {
   const text = value == null ? '' : String(value)
@@ -51,7 +54,7 @@ export function chartCsv(cell: ChartCell, visibleOnly = false): string {
   if (!bars.length) throw new Error(cw('noChartData'))
   // Read a single consistent snapshot. Do not fetch more data, resume hidden
   // studies or read beyond the replay clock while exporting.
-  const series = cell.chart.renderer.get('opentrading.exportSeries') as ExportSeries[] | undefined
+  const series = chartSeries(cell)
   const used = new Map<string, number>()
   const columns = (series ?? []).map(item => {
     const ordinal = (used.get(item.title) ?? 0) + 1; used.set(item.title, ordinal)

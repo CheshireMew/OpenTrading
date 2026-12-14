@@ -47,15 +47,14 @@ export const useResearchWorkbench = () => {
   const activeItems = computed(() => items.value.filter((item) => item.watchlistId === activeWatchlistId.value && !item.archivedAt))
   const archivedItems = computed(() => items.value.filter((item) => item.watchlistId === activeWatchlistId.value && Boolean(item.archivedAt)))
   const activeItem = computed(() => items.value.find((item) => item.id === activeItemId.value) || null)
-  const itemNotes = computed(() => (workbench.value.notes || []).filter((note) => (
-    (!note.archivedAt && activeItem.value && (note.watchItemId === activeItem.value.id || note.symbol === activeItem.value.symbol))
-  )))
-  const archivedNotes = computed(() => (workbench.value.notes || []).filter((note) => (
-    Boolean(note.archivedAt) && activeItem.value && (note.watchItemId === activeItem.value.id || note.symbol === activeItem.value.symbol)
-  )))
-  const itemAlerts = computed(() => (workbench.value.alerts || []).filter((alert) => (
-    (!alert.archivedAt && activeItem.value && (alert.watchItemId === activeItem.value.id || alert.symbol === activeItem.value.symbol))
-  )))
+  function matchesActiveItem(row: ResearchNoteResponse | ResearchAlertResponse) {
+    const item = activeItem.value
+    return item && (row.watchItemId === item.id || row.symbol === item.symbol)
+  }
+  const selectedNotes = computed(() => (workbench.value.notes || []).filter(matchesActiveItem))
+  const itemNotes = computed(() => selectedNotes.value.filter(note => !note.archivedAt))
+  const archivedNotes = computed(() => selectedNotes.value.filter(note => note.archivedAt))
+  const itemAlerts = computed(() => (workbench.value.alerts || []).filter(alert => !alert.archivedAt && matchesActiveItem(alert)))
 
   const loadNotes = async (reset = false) => {
     const symbol = activeItem.value?.symbol

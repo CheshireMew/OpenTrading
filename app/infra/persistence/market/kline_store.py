@@ -68,6 +68,12 @@ class KlineStore:
                     before = first - 1
             return [merged[t] for t in sorted(merged)[-limit:]]
 
+    def read_existing(self, symbol: str, timeframe: str, start_ts: int, end_ts: int) -> list[list[float]]:
+        """Inspect stored and derivable rows without seeding the legacy BTC proxy."""
+        with self.database_runtime.session_scope() as session:
+            direct = self._exact(session, symbol, timeframe, start_ts, end_ts)
+            return self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, direct)
+
     def get_range(self, symbol: str, timeframe: str, start_ts: int, end_ts: int) -> list[list[float]]:
         with self.database_runtime.session_scope() as session:
             cached_klines = self._exact(session, symbol, timeframe, start_ts, end_ts)
@@ -309,58 +315,22 @@ class KlineStore:
                     for k in batch
                 ]
 
-            if dialect_name == "postgresql":
-                from sqlalchemy.dialects.postgresql import insert as pg_insert
+            if dialect_name in {"postgresql", "sqlite"}:
+                if dialect_name == "postgresql":
+                    from sqlalchemy.dialects.postgresql import insert as upsert
+                else:
+                    from sqlalchemy.dialects.sqlite import insert as upsert
 
+                fields = ("open", "high", "low", "close", "volume", "finalized")
                 for start in range(0, len(klines), batch_size):
-                    stmt = pg_insert(Kline).values(values_for(klines[start : start + batch_size]))
-                    stmt = stmt.on_conflict_do_update(
+                    stmt = upsert(Kline).values(values_for(klines[start : start + batch_size]))
+                    updated = {field: getattr(stmt.excluded, field) for field in fields}
+                    changed = or_(*(getattr(Kline, field).is_distinct_from(value) for field, value in updated.items()))
+                    session.execute(stmt.on_conflict_do_update(
                         index_elements=["symbol", "timeframe", "timestamp"],
-                        set_={
-                            "open": stmt.excluded.open,
-                            "high": stmt.excluded.high,
-                            "low": stmt.excluded.low,
-                            "close": stmt.excluded.close,
-                            "volume": stmt.excluded.volume,
-                            "finalized": stmt.excluded.finalized,
-                        },
-                        where=(
-                            (~Kline.finalized | stmt.excluded.finalized)
-                            & or_(
-                                *(
-                                    getattr(Kline, field).is_distinct_from(getattr(stmt.excluded, field))
-                                    for field in ("open", "high", "low", "close", "volume", "finalized")
-                                )
-                            )
-                        ),
-                    )
-                    session.execute(stmt)
-            elif dialect_name == "sqlite":
-                from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-
-                for start in range(0, len(klines), batch_size):
-                    stmt = sqlite_insert(Kline).values(values_for(klines[start : start + batch_size]))
-                    stmt = stmt.on_conflict_do_update(
-                        index_elements=["symbol", "timeframe", "timestamp"],
-                        set_={
-                            "open": stmt.excluded.open,
-                            "high": stmt.excluded.high,
-                            "low": stmt.excluded.low,
-                            "close": stmt.excluded.close,
-                            "volume": stmt.excluded.volume,
-                            "finalized": stmt.excluded.finalized,
-                        },
-                        where=(
-                            (~Kline.finalized | stmt.excluded.finalized)
-                            & or_(
-                                *(
-                                    getattr(Kline, field).is_distinct_from(getattr(stmt.excluded, field))
-                                    for field in ("open", "high", "low", "close", "volume", "finalized")
-                                )
-                            )
-                        ),
-                    )
-                    session.execute(stmt)
+                        set_=updated,
+                        where=(~Kline.finalized | stmt.excluded.finalized) & changed,
+                    ))
             else:
                 from sqlalchemy.exc import IntegrityError as SAIntegrityError
 

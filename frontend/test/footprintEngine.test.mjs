@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
-import ts from 'typescript'
+import { chartLoader } from './helpers/chartModule.mjs'
 import * as math from '../src/modules/chartWorkspace/footprint.mjs'
 import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
 import * as tickData from '../src/modules/chartWorkspace/tickData.mjs'
@@ -14,8 +13,7 @@ async function wait(check){const until=Date.now()+3000;while(!check()){if(Date.n
 function fixture(bars,{timeframe='60',symbol='opentrading:'+info.id,api={},clock}={}){
   const runtime={paused:false,actions:new Set(),...(clock?{replayTime:clock}:{})},subscriptions=new Set(),channels=new WeakMap()
   const modules={'./footprint.mjs':math,'./footprintSources.mjs':footprintSources,'./intervals.mjs':intervals,'./tickData.mjs':tickData,'./api':{chartApi:api},'./provider':{fromVela:value=>value.replace(/^opentrading:/,'')},'./volumeProfile':{volumeProfileRuntime:()=>runtime},'./marketStream':{sharedMarketStream:{subscribe(symbol,tf,listener){const item={symbol,tf,listener};subscriptions.add(item);return()=>subscriptions.delete(item)}}}}
-  const code=ts.transpileModule(readFileSync(new URL('../src/modules/chartWorkspace/footprintEngine.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,exports={}
-  new Function('require','exports',code)(name=>modules[name],exports)
+  const exports = chartLoader(modules)('footprintEngine')
   let current=bars,data
   const engine=new exports.FootprintEngine(),provider={resolve:async()=>info,subscribe(){return()=>{}}},host={symbol,timeframe,live:false,bars:()=>current,data:{providerInstance:()=>provider},pushData:value=>{data=value},pushPending(){}}
   return {engine,host,runtime,subscriptions,setBars:value=>{current=value},get data(){return data},start(settings={}){engine.onSettings({rowSize:'manual',ticksPerRow:1,...settings});engine.start(host)}}

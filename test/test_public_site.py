@@ -65,6 +65,49 @@ async def test_public_symbol_search_reaches_the_market_without_private_document_
 
 
 @pytest.mark.asyncio
+async def test_public_minute_history_reads_bounded_closed_pages_and_preserves_gaps(public_app, monkeypatch):
+    from app.routers.chart_workspace import services
+    from app.contracts.chart_workspace import ChartSymbol
+    from app.services.chart_workspace_market import ChartWorkspaceMarket
+
+    minute = 60_000
+    key = "binance:spot:BTCUSDT"
+    symbol = ChartSymbol(id=key, symbol="BTCUSDT", name=key, exchange="binance", market="spot",
+                         currency="USDT", timeframes=["1m"])
+    calls = []
+    rows = [[i * minute, 100, 102, 99, 101, 10] for i in range(2002)]
+
+    def cached(storage, tf, start, end):
+        calls.append((storage, tf, start, end))
+        return rows[:1500] + rows[1501:]
+
+    async def resolve(value):
+        assert value == key
+        return symbol
+
+    async def gap(info, tf, limit, start, end):
+        assert (info, tf, limit, start, end) == (symbol, "1m", 1000, 1500 * minute, 1501 * minute - 1)
+        return []
+
+    market = ChartWorkspaceMarket(None, None, kline_store=SimpleNamespace(get_range=cached))
+    monkeypatch.setattr(market, "resolve", resolve)
+    monkeypatch.setattr(market.history, "_fetch_crypto_rows", gap)
+    public_app.dependency_overrides[services] = lambda: SimpleNamespace(market=market)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app), base_url="https://trade.blacknico.com") as client:
+            path = "/api/v1/chart-workspace/minute-history"
+            params = {"symbol": key, "start": minute, "end": 2001 * minute}
+            response = await client.get(path, params=params)
+            assert response.status_code == 200
+            assert response.json()["rows"] == rows[1:1500] + rows[1501:2001]
+            for end in (minute, 2 * minute + 1, 20_002 * minute):
+                assert (await client.get(path, params={**params, "end": end})).status_code == 422
+            assert calls == [("BTC/USDT", "1m", minute, 2001 * minute - 1)]
+    finally:
+        await market.close()
+
+
+@pytest.mark.asyncio
 async def test_public_symbol_icons_are_readable_and_keep_browser_cache_headers(public_app):
     from app.routers.chart_workspace import services
 

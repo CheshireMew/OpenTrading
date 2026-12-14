@@ -10,18 +10,18 @@ from app.infra.market_data.exchange import MarketDataError
 
 async def footprint_blocks(market, symbol, lower, upper, boundaries):
     if upper - lower < 10000 and all(
-        (symbol, identifier) in market._raw or (symbol, identifier) in market._stream_raw
+        market.cached(symbol, identifier)
         for identifier in range(lower, upper + 1)
     ):
-        async for block in market._raw_range(symbol, lower, upper, for_bars=True):
+        async for block in market.raw_range(symbol, lower, upper, for_bars=True):
             yield block
         return
-    first = await market._one(symbol, lower)
+    first = await market.one(symbol, lower)
     expected = lower
     previous = None
     params = {"symbol": symbol, "startTime": first.time, "limit": 1000}
     while expected <= upper:
-        groups = await market._json("/api/v3/aggTrades", params)
+        groups = await market.json("/api/v3/aggTrades", params)
         if not groups:
             raise MarketDataError("足迹缺少实际成交，不能生成完整价位分布")
         for block in groups:
@@ -43,7 +43,7 @@ async def footprint_blocks(market, symbol, lower, upper, boundaries):
             if whole:
                 yield block
             else:
-                async for row in market._raw_range(symbol, expected, last, for_bars=True):
+                async for row in market.raw_range(symbol, expected, last, for_bars=True):
                     if row.price != block.price or row.buyer_maker != block.buyer_maker:
                         raise MarketDataError("足迹聚合成交与原始价格或方向不一致")
                     yield row
@@ -54,20 +54,20 @@ async def footprint_blocks(market, symbol, lower, upper, boundaries):
 
 
 async def native_footprints(market, request):
-    info = await market._symbol(request.symbol)
+    info = await market.symbol(request.symbol)
     tick = Decimal(str(info.metadata.get("mintick", 0)))
     if not tick.is_finite() or tick <= 0:
         raise ValueError("足迹需要真实的最小报价跳动")
     step = tick * request.ticks_per_row
     now = int(time.time() * 1000)
     cutoff = min(now, request.cutoff if request.cutoff is not None else now)
-    latest = await market._latest(info.symbol)
+    latest = await market.latest(info.symbol)
     if (
         latest is not None
         and request.windows[-1].lastTradeId is not None
         and int(request.windows[-1].lastTradeId) > latest.last
     ):
-        latest = await market._one(info.symbol, int(request.windows[-1].lastTradeId))
+        latest = await market.one(info.symbol, int(request.windows[-1].lastTradeId))
     windows = []
     total_rows = 0
 
@@ -95,17 +95,17 @@ async def native_footprints(market, request):
             lower, upper = 0, -1
         elif window.firstTradeId is not None:
             lower, upper = int(window.firstTradeId), min(int(window.lastTradeId), latest.last)
-            if (await market._one(info.symbol, lower)).time > cutoff:
+            if (await market.one(info.symbol, lower)).time > cutoff:
                 upper = lower - 1
-            elif upper >= lower and (await market._one(info.symbol, upper)).time > cutoff:
-                upper = await market._first_at(info.symbol, cutoff + 1, latest) - 1
+            elif upper >= lower and (await market.one(info.symbol, upper)).time > cutoff:
+                upper = await market.first_at(info.symbol, cutoff + 1, latest) - 1
         else:
-            lower = await market._first_at(info.symbol, window.time, latest)
-            upper = await market._first_at(info.symbol, end, latest) - 1 if end > window.time else lower - 1
+            lower = await market.first_at(info.symbol, window.time, latest)
+            upper = await market.first_at(info.symbol, end, latest) - 1 if end > window.time else lower - 1
         if request.include_session:
             day = window.time // 86400000 * 86400000
             if day not in sessions:
-                first = await market._first_at(info.symbol, day, latest) if latest else 0
+                first = await market.first_at(info.symbol, day, latest) if latest else 0
                 prefix = SimpleNamespace(time=day, closeTime=window.time, key=window.key, after=None)
                 windows.append(state(prefix, first, lower - 1, day))
                 sessions.add(day)

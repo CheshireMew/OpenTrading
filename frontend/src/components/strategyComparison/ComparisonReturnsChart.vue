@@ -8,8 +8,8 @@
         <svg width="24" height="8" aria-hidden="true">
           <path d="M0 4H24" :stroke="colors[key]" stroke-width="2.5" :stroke-dasharray="dashes[key]?.join(' ')" />
         </svg>
-        <span>{{ t(`strategyComparison.legend.${key}`) }}</span>
-        <strong>{{ formatReturn(latest.get(key)) }}</strong>
+        <span>{{ name(key) }}</span>
+        <strong :class="returnClass(latest.get(key))">{{ formatReturn(latest.get(key)) }}</strong>
       </button>
     </div>
     <div ref="chartContainer" class="returns-chart" role="img" :aria-label="t('strategyComparison.chartLabel')" />
@@ -57,6 +57,10 @@ function name(key: Sleeve) {
 function formatReturn(value: unknown) {
   return typeof value === 'number' && Number.isFinite(value) ? percent.value.format(value) + '%' : '—'
 }
+function returnClass(value: unknown) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value === 0) return ''
+  return value > 0 ? 'return-positive' : 'return-negative'
+}
 function tooltipContent(params: { axisValue: number }[]) {
   // The individual lines may be sampled at different times. Read one original row for every series.
   const point = byTime.value.get(params[0]?.axisValue ?? NaN)
@@ -73,6 +77,7 @@ function tooltipContent(params: { axisValue: number }[]) {
     const label = document.createElement('span')
     label.textContent = name(key)
     const value = document.createElement('strong')
+    value.className = returnClass(point[key])
     value.textContent = formatReturn(point[key])
     box.append(dot, label, value)
   }
@@ -164,7 +169,11 @@ watch([plotted, () => props.sleeves.join(','), () => props.startedAt, () => prop
 .returns-legend button:is(:hover,:focus-visible){background:var(--ui-hover);color:var(--ui-title)}
 .returns-legend button[aria-pressed=false]{opacity:.48}
 .returns-legend button[aria-pressed=false] span{text-decoration:line-through}
+.returns-legend svg{flex:none}
+.returns-legend span{min-width:0;white-space:normal;text-align:left;overflow-wrap:anywhere}
 .returns-legend strong{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums}
+.returns-chart-wrap :deep(.return-positive){color:#089981}
+.returns-chart-wrap :deep(.return-negative){color:#f23645}
 .returns-chart{flex:1;min-height:0;width:100%;min-width:0}
 .returns-chart :deep(.returns-tooltip){display:grid;grid-template-columns:9px 1fr auto;align-items:center;gap:4px 7px;line-height:1.4;font-variant-numeric:tabular-nums}
 .returns-chart :deep(.returns-tooltip time){grid-column:1/-1;margin-bottom:2px}
@@ -172,10 +181,10 @@ watch([plotted, () => props.sleeves.join(','), () => props.startedAt, () => prop
 .returns-chart :deep(.returns-tooltip strong){text-align:right;padding-left:10px}
 @container(max-width:439px){.returns-chart :deep(.returns-tooltip){font-size:11px;gap:2px 4px}}
 .returns-empty{position:absolute;inset:50% 20px auto;text-align:center;color:var(--ui-muted);pointer-events:none;font-size:14px}
-@container(max-width:859px){.returns-legend{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@container(max-width:439px){
+@container(max-width:999px){.returns-legend{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container(max-width:499px){
   .returns-legend{margin:0 0 6px}
-  .returns-legend button{display:grid;grid-template-columns:24px 1fr;gap:2px 6px;text-align:left;padding:4px}
+  .returns-legend button{display:grid;grid-template-columns:24px minmax(0,1fr);gap:2px 6px;text-align:left;padding:4px}
   .returns-legend strong{grid-column:2;margin:0}
 }
 @media(max-width:640px){.returns-chart-wrap{height:clamp(420px,64vh,580px)}}

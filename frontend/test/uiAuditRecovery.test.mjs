@@ -154,6 +154,7 @@ test('Web3 details publish successful sources before a slow audit fails and reco
     getBinanceWeb3TokenAudit: () => audit.promise,
     getBinanceWeb3TokenKline: async () => { legacyChartCalls++; return { items: [] } } }
   const { useWeb3HeatRankPanel } = load('modules/market/useWeb3HeatRankPanel.ts', {
+    './boardSort': load('modules/market/boardSort.ts'),
     'vue-i18n': { useI18n: () => ({ t: (key, values) => key + (values?.sources ? ':' + values.sources : '') }) },
     './api': { binanceWeb3Api: api }, './web3MarketShared': {},
     './web3MarketWarmSnapshot': { web3HeatRankWarmSnapshot: { read() {}, write() {} } },
@@ -181,6 +182,7 @@ test('Web3 details publish successful sources before a slow audit fails and reco
 test('Web3 old token responses and disposed detail requests cannot replace the selected token', async () => {
   const old = deferred(), late = deferred()
   const { useWeb3HeatRankPanel } = load('modules/market/useWeb3HeatRankPanel.ts', {
+    './boardSort': load('modules/market/boardSort.ts'),
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     './api': { binanceWeb3Api: {
       getBinanceWeb3TokenDynamic: args => args.contract_address === 'A' ? old.promise : args.contract_address === 'C' ? late.promise : Promise.resolve({ token: 'B' }),

@@ -51,6 +51,34 @@ class FakeMarketQuery:
 
 
 @pytest.mark.asyncio
+async def test_recorded_analysis_is_idempotent_and_resolved_signals_finish_forward_windows(installed_database_runtime):
+    from unittest.mock import Mock
+
+    repo = TradeSignalRepository(installed_database_runtime)
+    service = TradeSignalService(repo)
+    start = 1_700_000_000_000 // 3600000 * 3600000
+    analysis = dict(signal="BUY", take_profit=110, stop_loss=90, confidence=70, reasoning="fixture")
+    response = Mock(symbol="BTC/USDT", timeframe="4h", ai_analysis=analysis, status="fresh", current_price=100.)
+    response.model_dump.return_value = {"indicators": {"rsi": 40}}
+    saved = service.record_analysis(response, start)
+    assert service.record_analysis(response, start + 1)["id"] == saved["id"]
+    assert saved["marketSnapshot"]["indicators"]["rsi"] == 40
+    quote = SimpleNamespace(timestamp=start, open=100, high=111, low=99, close=109, volume=1)
+    query = FakeMarketQuery([quote])
+    runtime = TradeSignalEvaluationRuntime(repository=repo, market_query_service=query)
+    await runtime.evaluate_once(force=False)
+    hit = repo.get_signal(saved["id"])
+    assert hit["outcomeStatus"] == "target_hit"
+    assert len(repo.list_evaluation_candidates()) == 1
+    query.rows = [SimpleNamespace(timestamp=start + i*3600000, close=101+i) for i in range(168)]
+    await runtime.evaluate_once(force=False)
+    final = repo.get_signal(saved["id"])
+    assert final["outcomeStatus"] == "target_hit" and final["targetHitAt"] == hit["targetHitAt"]
+    assert final["forwardReturns"] == {"1h": 1, "4h": 4, "24h": 24, "7d": 168}
+    assert not repo.list_evaluation_candidates()
+
+
+@pytest.mark.asyncio
 async def test_expiry_excludes_later_target_and_requires_complete_prior_history():
     start = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
     signal = {"symbol": "BTC/USDT", "timeframe": "1h", "entryTime": start, "entry": 100, "target": 110,

@@ -30,6 +30,23 @@ async def test_scheduler_start_runs_first_collection_immediately(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_provider_outage_keeps_scheduler_and_queues_retry(monkeypatch):
+    from app.application.indicators.market_cron import IndicatorSourcesUnavailable
+    runtime = MarketSchedulerRuntime(indicator_repository=object(), cleanup_old_data=lambda: None)
+
+    async def outage():
+        raise IndicatorSourcesUnavailable("offline")
+
+    monkeypatch.setattr(runtime, "_run_market_indicator_job", outage)
+    await runtime.start("worker")
+    try:
+        await runtime._bootstrap_task
+        assert runtime.scheduler.running and runtime.scheduler.get_job("retry_market_indicators")
+    finally:
+        await runtime.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_scheduler_start_fails_when_first_collection_fails(monkeypatch):
     runtime = MarketSchedulerRuntime(indicator_repository=object(), cleanup_old_data=lambda: None)
 

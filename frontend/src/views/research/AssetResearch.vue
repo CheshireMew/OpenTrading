@@ -34,6 +34,7 @@
 </template>
 
 <script setup lang="ts">
+import { signalNumber as number, percent, signedPercent } from '@/modules/research/signalFormat'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onActivated, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { rememberPreferences } from '@/composables/rememberPreferences'
@@ -95,9 +96,8 @@ function onResearchAdded(symbol: string, item: ResearchWatchItemResponse) {
   clearError()
   asset.value = { ...current, watchItems: [item, ...(current.watchItems || []).filter((value: ResearchWatchItemResponse) => value.id !== item.id)] }
 }
-const number = (value?: number | null) => value == null ? '--' : new Intl.NumberFormat(undefined,{maximumFractionDigits:6}).format(value)
-const percent = (value?: number | null) => value == null ? '--' : `${value.toFixed(2)}%`; const {formatDateTime:dateTime} = useDateTime(); const outcome = (value:string) => t(`signalReview.outcomes.${value}`)
-const signedPercent = (value?: number | null) => value == null ? '--' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
+const {formatDateTime:dateTime} = useDateTime()
+const outcome = (value:string) => t(`signalReview.outcomes.${value}`)
 const booleanLabel = (value?: boolean | null) => value == null ? '--' : value ? t('common.yes') : t('common.no')
 const indicatorNumber = (value?: number | null) => value == null ? '--' : new Intl.NumberFormat(locale.value, Math.abs(value) >= 1 || value === 0 ? { maximumFractionDigits:2 } : { maximumSignificantDigits:4 }).format(value)
 const indicatorCards = computed(() => { const i = asset.value?.indicators; return [{label:'RSI',value:indicatorNumber(i?.rsi)},{label:'EMA',value:indicatorNumber(i?.ema)},{label:'ATR',value:indicatorNumber(i?.atr)},{label:t('assetResearch.volatility'),value:percent(i?.annualized_volatility_pct)}] })

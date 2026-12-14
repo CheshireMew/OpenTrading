@@ -5,6 +5,9 @@ Entry fees are inside this recipe's all-in budget, as in its research ledger.
 """
 import math
 
+from app.domain.comparison_broker import FEE, empty_account, exit_profit
+from app.domain.comparison_valuation import equity, mark_account
+
 KEY = "ema20_5m"
 NAME = "EMA20通道突破"
 STEP = 300_000
@@ -24,7 +27,6 @@ class Ema20Channel:
 
     @classmethod
     def attach(cls, broker, warmup, *, require_ready=True):
-        from app.domain.strategy_comparison import empty_account
         broker.state['accounts'][KEY] = empty_account(broker.state['initial'])
         broker.state[KEY] = dict(version=VERSION, through=None, current_open=None,
             observed_at=broker.state['started_at'], price=broker.state['price'], count=0,
@@ -52,25 +54,20 @@ class Ema20Channel:
             raise ValueError('EMA20行情高低价无效')
 
     def mark(self, price, at):
-        from app.domain.strategy_comparison import equity
         a = self.account
         self.state['price'], self.state['observed_at'] = price, at
-        value = equity(a, price)
-        a['peak'] = max(a['peak'],value)
-        a['max_drawdown_pct'] = max(a['max_drawdown_pct'],(1-value/a['peak'])*100)
+        mark_account(a, price)
 
     def _close(self, price, at, reason):
         a = self.account
         if not a['quantity']:
             return
-        from app.domain.strategy_comparison import FEE
-        net = a['quantity']*(price-a['entry_price'])-a['entry_fee']-abs(a['quantity'])*price*FEE
+        net = exit_profit(a, price)
         if net < 0:
             self.state['allow_after'] = self.state['count']+25
         self.broker._close(KEY,price,at,reason)
 
     def _open(self, side, price, at):
-        from app.domain.strategy_comparison import FEE, equity
         a = self.account
         budget = equity(a,price)
         if a['quantity'] or budget <= 0:

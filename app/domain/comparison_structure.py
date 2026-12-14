@@ -1,6 +1,5 @@
 """BTC hourly three-fix profile. Indices are confirmation-time indices, never backdated."""
 KEY = "structure_1h"
-NOTIONAL = 10_000.
 WARMUP = 1000
 
 
@@ -139,18 +138,18 @@ def _exit_line(s, p, d, i, bars):
 
 def hourly(state, candle, active):
     """Return (side, stop) for a close fill, (0, reason) for exit, or None."""
-    o, h, l, c = candle
+    o, h, low, c = candle
     bars = state["bars"]
     i = state["n"]
     state["n"] += 1
     if bars:
         old = bars[-1]
-        tr = max(h-l, abs(h-old["c"]), abs(l-old["c"]))
+        tr = max(h-low, abs(h-old["c"]), abs(low-old["c"]))
         atr = old["atr"]+(tr-old["atr"])/min(i+1, 14)
         ema = [e+(c-e)*2/k for e, k in zip(old["ema"], (21, 51, 101, 201))]
     else:
-        ema, atr = [c]*4, h-l
-    bars.append(dict(o=o, h=h, l=l, c=c, ema=ema, atr=atr))
+        ema, atr = [c]*4, h-low
+    bars.append(dict(o=o, h=h, l=low, c=c, ema=ema, atr=atr))
     if len(bars) > 172:
         bars.pop(0)
     if i < 4:
@@ -170,7 +169,7 @@ def hourly(state, candle, active):
     held = state["held"]
     if held:
         d = held["side"]
-        extreme = h if d == 1 else l
+        extreme = h if d == 1 else low
         reason = None
         if "inner" in held and d*(c-held["inner"]) <= -.25*held["unit"]:
             reason = "zone_failure"
@@ -214,7 +213,7 @@ def hourly(state, candle, active):
     passed = False
     if waiting:
         d = waiting["side"]
-        if (d*((l if d == 1 else h)-waiting["stop"]) > 0 and d*(c-waiting["line"]) > 0
+        if (d*((low if d == 1 else h)-waiting["stop"]) > 0 and d*(c-waiting["line"]) > 0
                 and d*(c-(max(ema) if d == 1 else min(ema))) > 0):
             chosen, passed = waiting, True
     if chosen and not passed:

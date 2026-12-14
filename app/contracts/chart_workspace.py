@@ -68,6 +68,13 @@ class ChartBars(BaseModel):
     replay_coverage: ReplayCoverage | None = None
 
 
+class ChartMinuteHistory(BaseModel):
+    """Closed one-minute rows in [start, end), each [time, open, high, low, close, volume]."""
+
+    symbol: ChartSymbol
+    rows: list[list[float]]
+
+
 class ChartQuote(BaseModel):
     id: str
     price: float | None = None

@@ -136,6 +136,46 @@ test('idle sync avoids reading and hashing unchanged documents and still notices
   }finally{await close(view);await close(other)}
 })
 
+test('interrupted conflict commit restores the unseen copy after a full reload',options,async()=>{
+  const context=await session.context(),right=await page()
+  let left=await page(context)
+  try{
+    const code=await run(left,async()=>{
+      await fixture.chartApi.save('scripts','shared',{name:'Shared',data:{source:'old'},expected_version:0})
+      await fixture.sync.connectPersonalSync();await fixture.wait(()=>!fixture.sync.personalSyncBusy.value)
+      fixture.sync.stopPersonalSync();return fixture.sync.personalSyncCode()
+    })
+    await run(right,async code=>{
+      await fixture.sync.connectPersonalSync(code);await fixture.wait(()=>!fixture.sync.personalSyncBusy.value)
+      fixture.sync.stopPersonalSync()
+      const doc=await fixture.chartApi.document('scripts','shared')
+      await fixture.chartApi.save('scripts','shared',{name:'New',data:{source:'edit while offline'},expected_version:doc.version})
+      await fixture.sync.syncPersonalData()
+    },code)
+    await run(left,async()=>{
+      const doc=await fixture.chartApi.document('scripts','shared')
+      await fixture.chartApi.remove('scripts','shared',doc.version)
+      const native=window.fetch
+      let interrupted=false
+      window.fetch=async(url,init={})=>{
+        const result=await native(url,init)
+        if(result.ok&&init.method==='PUT'&&/\/sync\/vaults\/[a-f0-9]{32}$/.test(String(url))){
+          interrupted=true;fixture.sync.stopPersonalSync()
+        }
+        return result
+      }
+      await fixture.sync.syncPersonalData()
+      if(!interrupted)throw Error('no conflict commit')
+    })
+    await close(left);left=await page(context)
+    await run(left,async()=>{await fixture.sync.syncPersonalData()})
+    await run(right,async()=>{await fixture.sync.syncPersonalData()})
+    const docs=await contents(left)
+    assert.equal(docs.length,1);assert.notEqual(docs[0].id,'shared')
+    assert.equal(docs[0].source,'edit while offline');assert.deepEqual(await contents(right),docs)
+  }finally{await close(left);await close(right)}
+})
+
 test('real concurrent writers preserve both edits, propagate deletion, and recover a lost commit response without duplicate copies',options,async()=>{
   const left=await page(),right=await page(),stale=await page()
   try{

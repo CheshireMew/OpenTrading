@@ -104,7 +104,7 @@ async def test_history_reads_share_across_visitors_and_keep_exact_market_and_cut
 
 @pytest.mark.asyncio
 async def test_live_tail_cache_is_short_and_does_not_cross_minute_boundaries(monkeypatch):
-    import app.services.chart_workspace_market as module
+    import app.services.chart_bar_service as module
 
     clock = SimpleNamespace(now=120001.0, monotonic=lambda: clock.now, time=lambda: clock.now)
     monkeypatch.setattr(module, "time", clock)

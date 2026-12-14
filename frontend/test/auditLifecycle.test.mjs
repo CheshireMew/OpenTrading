@@ -174,11 +174,8 @@ test('legacy report analysis uses the complete saved ledger and rejects a late p
 })
 
 test('chart HTTP requests bound stalled responses and preserve caller cancellation', async t => {
-  const { request } = loadSource(new URL('../src/modules/chartWorkspace/api.ts', import.meta.url), {
-    '@/api/request': { ApiRequestError: Error }, '@/app/publicSite': { PUBLIC_SITE: false },
-    './browserDocuments': { createBrowserDocuments: () => ({}) }, './browserPineRuns': {}, './browserTechnical': {},
-    './barRequests': loadSource(new URL('../src/modules/chartWorkspace/barRequests.ts', import.meta.url)),
-    './symbolRequests': loadSource(new URL('../src/modules/chartWorkspace/symbolRequests.ts', import.meta.url)),
+  const { request } = loadSource(new URL('../src/api/workspaceRequest.ts', import.meta.url), {
+    './request': { ApiRequestError: Error },
   })
   let signal
   t.mock.method(globalThis, 'fetch', (_url, options) => new Promise((_resolve, reject) => {
@@ -198,16 +195,37 @@ test('chart HTTP errors retain status for localized recovery and preserve useful
   class RequestError extends Error {
     constructor(message, options) { super(message); Object.assign(this, options) }
   }
-  const { request } = loadSource(new URL('../src/modules/chartWorkspace/api.ts', import.meta.url), {
-    '@/api/request': { ApiRequestError: RequestError }, '@/app/publicSite': { PUBLIC_SITE: false },
-    './browserDocuments': { createBrowserDocuments: () => ({}) }, './browserPineRuns': {}, './browserTechnical': {},
-    './barRequests': loadSource(new URL('../src/modules/chartWorkspace/barRequests.ts', import.meta.url)),
-    './symbolRequests': loadSource(new URL('../src/modules/chartWorkspace/symbolRequests.ts', import.meta.url)),
+  const { request } = loadSource(new URL('../src/api/workspaceRequest.ts', import.meta.url), {
+    './request': { ApiRequestError: RequestError },
   })
   t.mock.method(globalThis, 'fetch', async () => new Response('<html>gateway timeout</html>', { status: 504 }))
   await assert.rejects(request('/bars'), error => error.status === 504)
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ detail: '历史行情暂时加载失败，请重试' }), { status: 502 }))
   await assert.rejects(request('/bars'), error => error.status === 502 && error.message === '历史行情暂时加载失败，请重试')
+})
+
+test('history retries a proxy HTML 429, respects abort and reports persistent throttling', async t => {
+  class RequestError extends Error {
+    constructor(message, options) { super(message); Object.assign(this, options) }
+  }
+  const { request } = loadSource(new URL('../src/api/workspaceRequest.ts', import.meta.url), {
+    './request': { ApiRequestError: RequestError },
+  })
+  const limited = retry => new Response('<html>Too Many Requests</html>', {
+    status: 429, headers: { 'Retry-After': String(retry) },
+  })
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async () => ++calls === 1 ? limited(0) : Response.json({ rows: [] }))
+  assert.deepEqual(await request('/minute-history', {}, 5000, true), { rows: [] })
+  assert.equal(calls, 2)
+  t.mock.method(globalThis, 'fetch', async () => limited(60))
+  await assert.rejects(request('/bars', {}, 5000, true), error => error.status === 429 && /HTTP 429/.test(error.message))
+  const controller = new AbortController()
+  t.mock.method(globalThis, 'fetch', async () => limited(2))
+  const pending = request('/bars', { signal: controller.signal }, 5000, true)
+  await new Promise(resolve => setImmediate(resolve))
+  controller.abort()
+  await assert.rejects(pending, { name: 'AbortError' })
 })
 
 test('market resource drops pending data and cannot restart timers after its scope is disposed', async t => {

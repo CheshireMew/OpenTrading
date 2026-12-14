@@ -267,6 +267,55 @@ class FakeMarket:
 
 
 @pytest.mark.asyncio
+async def test_legacy_clocks_recover_gaps_independently_and_settle_at_one_quote(installed_database_runtime, monkeypatch):
+    from app.infra.persistence import comparison_curve
+
+    market = FakeMarket()
+    repo = StrategyComparisonRepository(installed_database_runtime)
+    runtime = StrategyComparisonRuntime(repo, market, clock=lambda: market.now)
+    await runtime.begin()
+    source = market.bars
+    key = "ema20_5m"
+    state = repo.read()["state"]
+    failure = "5m"
+
+    async def partial(symbol, timeframe, **kwargs):
+        if failure == "4h" and timeframe == "4h":
+            raise TimeoutError()
+        data = await source(symbol, timeframe, **kwargs)
+        if timeframe == "5m":
+            if failure == "5m":
+                data.bars.pop(1)
+            else:
+                data.bars[-1].close = data.bars[-1].high
+        return data
+
+    market.bars = partial
+    market.now += 900_000
+    with pytest.raises(ValueError, match="不连续"):
+        await runtime.tick()
+    assert repo.read()["state"][key] == state[key]
+    failure = "4h"
+    market.now += 300_000
+    with pytest.raises(TimeoutError):
+        await runtime.tick()
+    saved = repo.read()["state"]
+    assert saved[key]["observed_at"] == market.now > saved["observed_at"]
+    partial_status = await runtime.status()
+    assert partial_status["updated_at"] == saved["observed_at"]
+    assert "TimeoutError" in partial_status["last_error"]
+    assert {a["observed_at"] for a in partial_status["accounts"]} == {saved["observed_at"], market.now}
+    failure = None
+    market.rows = history() + [bar(600, 165, open=160), bar(601, 174, open=170, low=169, closed=False)]
+    market.now = BASE + 601 * STEP + 5000
+    monkeypatch.setattr(comparison_curve, "rebuild", lambda *args: pytest.fail("full summary rebuild"))
+    await runtime.stop_tracking()
+    exits = [f for f in repo.fills(limit=100) if f["reason"] == "tracking_stopped"]
+    assert len(exits) > 1 and {f["price"] for f in exits} == {174.4}
+    assert all(p[key] is not None for p in repo.curve())
+
+
+@pytest.mark.asyncio
 async def test_dormant_runtime_and_reads_do_not_start_or_request_market(installed_database_runtime):
     market = FakeMarket()
     repo = StrategyComparisonRepository(installed_database_runtime)

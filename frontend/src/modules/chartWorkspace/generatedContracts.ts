@@ -173,15 +173,6 @@ export interface PersonalSyncBlob {
   data: string
 }
 
-export interface WorkspaceDocument {
-  id: string
-  name: string
-  version: number
-  data: { [key: string]: unknown }
-  updated_at: number
-  readonly?: boolean
-}
-
 export interface ChartSymbol {
   id: string
   symbol: string
@@ -204,6 +195,11 @@ export interface ChartBars {
   source: string
   observed_at?: number | null
   replay_coverage?: ReplayCoverage | null
+}
+
+export interface ChartMinuteHistory {
+  symbol: ChartSymbol
+  rows: Array<Array<number>>
 }
 
 export interface ChartQuote {
@@ -327,6 +323,15 @@ export interface PineRecords {
   items: Array<{ [key: string]: unknown }>
   total: number
   offset: number
+}
+
+export interface WorkspaceDocument {
+  id: string
+  name: string
+  version: number
+  data: { [key: string]: unknown }
+  updated_at: number
+  readonly?: boolean
 }
 
 export interface WorkspaceWrite {
@@ -822,6 +827,12 @@ export interface ChartIntervalWindowQueryParams {
   symbol: string
   timeframe: string
   time: number
+}
+
+export interface ChartMinuteHistoryQueryParams {
+  symbol: string
+  start: number
+  end: number
 }
 
 export interface ChartPineDataQueryParams {

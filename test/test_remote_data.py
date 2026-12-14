@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from app.infra.persistence.remote_data_cache import RemoteDataCache
-from app.infra.remote_data import RemoteDataGateway
+from app.remote_data_http import RemoteDataGateway
 from app.main import create_app
 from config import settings
 from config.settings import AppSettings
@@ -92,6 +92,7 @@ def test_only_the_tracker_and_server_collectors_use_the_remote_gateway():
         ("POST", "/api/v1/strategy-comparison/stop"),
         ("GET", "/api/v1/indicators"),
         ("GET", "/api/v1/binance/market/page"),
+        ("GET", "/api/v1/binance/market/snapshot"),
         ("GET", "/api/v1/binance/market/observations"),
     }
 
@@ -239,6 +240,85 @@ async def test_startup_refreshes_saved_ledger_once_and_periodic_update_is_the_on
     finally:
         await restarted.close()
     assert restarted.periodic is None and not restarted.inflight
+
+
+@pytest.mark.asyncio
+async def test_failed_bounded_and_pending_market_reads_recover_after_reopen(tmp_path):
+    from types import SimpleNamespace
+    from app.services.market.research_inputs import research_snapshot
+    from app.services.research_alert_runtime import ResearchAlertRuntime
+
+    now = [0]
+    def server(request):
+        if request.url.path.endswith("/page"):
+            return httpx.Response(200, json={"refresh_status": {"monitor_ready": now[0] > 0}})
+        if request.url.path.endswith("/snapshot"):
+            return httpx.Response(200, json={"spot_ticker": {"items": [{"symbol": "BTCUSDT", "price_change_pct": 3}]}})
+        return httpx.Response(503 if not now[0] else 200, json={"points": []})
+    requests = [("GET", "/api/v1/strategy-comparison/"+path, query, b"", "curve")
+                for path, query in [("history", ""), ("curve", "until=123")]]
+    for attempt in range(2):
+        gw = RemoteDataGateway("https://shared.example", RemoteDataCache(tmp_path/"retry.sqlite3"),
+                               clock=lambda: now[0], transport=httpx.MockTransport(server))
+        try:
+            for request in requests:
+                result = await gw.read(*request)
+                assert result.status_code == (200 if attempt else 503)
+            assert (await gw.market_json("page"))["refresh_status"]["monitor_ready"] == bool(attempt)
+            market = SimpleNamespace(remote=gw)
+            snapshot = await research_snapshot(market, symbols=["BTC/USDT"])
+            evaluator = ResearchAlertRuntime(research_repository=None, market_query_service=None, binance_market_service=market)
+            assert await evaluator._resolve_value({"symbol":"BTC/USDT","metric":"price_change_24h"},
+                                                   snapshot=snapshot, market_page=None) == 3
+        finally:
+            await gw.close()
+        now[0] += 5
+
+
+@pytest.mark.asyncio
+async def test_research_reads_qualified_observations_when_older_collector_has_no_snapshot(tmp_path):
+    from types import SimpleNamespace
+    from app.contracts.dto.binance.page import BinanceMarketSourceSnapshotResponse
+    from app.routers.market.binance_page import get_binance_market_snapshot, get_market_observations
+    from app.services.market.binance_market_observations import BinanceMarketObservationService, BinanceMarketObservations
+    from app.services.market.research_inputs import research_page, research_snapshot
+
+    class Snapshots:
+        async def get_market_page_snapshot_data(self):
+            return dict(
+                spot_ticker=dict(exchange="binance", market="spot", items=[dict(symbol="BTCUSDT", last_price=100)]),
+                usdm_ticker=dict(exchange="binance", market="usdm", items=[dict(symbol="BTCUSDT", last_price=103)]),
+                usdm_mark=dict(exchange="binance", market="usdm", items=[dict(symbol="BTCUSDT", last_funding_rate=.0001)]),
+            )
+
+    snapshots = Snapshots()
+    service = SimpleNamespace(snapshot_service=snapshots, observations=BinanceMarketObservationService(snapshots, None))
+    payload = await get_binance_market_snapshot(service)
+    assert BinanceMarketSourceSnapshotResponse.model_validate(payload).spot_ticker.items[0].last_price == 100
+
+    async def server(request):
+        if request.url.path.endswith("/snapshot"):
+            return httpx.Response(404, json={"detail": "Not Found"})
+        if request.url.path.endswith("/page"):
+            base = dict(exchange="binance", quote_asset="USDT", updated_at=1)
+            return httpx.Response(200, json=dict(**base, monitor=dict(**base, min_rise_pct=.5),
+                refresh_status=dict(snapshot_ready=True, monitor_ready=True, boards_ready=True)))
+        assert request.url.path.endswith("/observations")
+        names = request.url.params["symbols"]
+        assert names == "BINANCE:SPOT:BTCUSDT,BINANCE:USDM:BTCUSDT"
+        return httpx.Response(200, json=await get_market_observations(symbols=names, service=service))
+
+    gateway = RemoteDataGateway("https://shared.example", RemoteDataCache(tmp_path/"legacy.sqlite3"),
+                                transport=httpx.MockTransport(server))
+    try:
+        market = SimpleNamespace(remote=gateway)
+        snapshot = await research_snapshot(market, symbols=["BTC/USDT", "BTC/USDT:USDT"])
+        obs = BinanceMarketObservations(snapshot, await research_page(market))
+        assert obs.metrics("BTC/USDT")["price"] == 100
+        assert obs.metrics("BTC/USDT:USDT")["price"] == 103
+        assert obs.metrics("BTC/USDT:USDT")["funding_rate_pct"] == .01
+    finally:
+        await gateway.close()
 
 
 @pytest.mark.asyncio

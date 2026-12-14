@@ -1,3 +1,4 @@
+import { roundToTick } from './replayQuantity'
 import { computed, reactive, ref, type Ref } from 'vue'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import type { ResearchAlertResponse, ResearchAlertCreateCommand } from '@/modules/research/contracts'
@@ -42,8 +43,7 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
     return (deps.replay?.active.value && deps.replay.cellId.value === cellId ? replayAlerts.value : alerts.value).filter(alert=>!alert.configuration?.technical)
   }
   function roundedPrice(price: number, symbolId: string) {
-    const tick = Number(deps.symbols.value.find(symbol => symbol.id === symbolId)?.metadata?.mintick) || 0.00000001
-    return Number((Math.round(price / tick) * tick).toPrecision(12))
+    return roundToTick(price, deps.symbols.value.find(symbol => symbol.id === symbolId)?.metadata?.mintick)
   }
   function quoteBaseline(symbolId: string, quote: { price?: number | null; updated_at: number }, configuration: ResearchAlertResponse['configuration'] = {}) {
     const { initialPrice: _price, initialObservedAt: _time, ...rest } = configuration ?? {}
@@ -213,6 +213,6 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
   }
   const { overlays, selectedId, draggingId } = interaction
   return { alerts: visibleAlerts, technicalAlerts, saveTechnical, workspace:deps.workspace, symbols:deps.symbols, replayMode, overlays, selectedId, draggingId, remove, editId, removeId, open, editing, settingsOpen, settingsForm, showSettings, saveSettings,
-    saving, error, form, selectedSymbol, refresh, add, edit, save, change, show, pause, resume, dispose }
+    live, roundedPrice, quoteBaseline, saving, error, form, selectedSymbol, refresh, add, edit, save, change, show, pause, resume, dispose }
 }
 function localExpiry(value:unknown){const time=Date.parse(String(value??''));return Number.isFinite(time)?new Date(time-new Date(time).getTimezoneOffset()*60000).toISOString().slice(0,16):''}

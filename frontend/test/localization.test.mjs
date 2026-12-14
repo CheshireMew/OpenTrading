@@ -40,6 +40,7 @@ test('market names and existing backend messages follow locale changes without a
   const modules = { '@/i18n': { default: i18n }, '@/i18n/zh-CN.json': { default: zh }, '@/i18n/en.json': { default: en },
     './zh-CN.json': { default: zh }, './en.json': { default: en }, './index': { default: i18n },
     './messageTranslation.mjs': { createMessageTranslator }, '@/modules/chartWorkspace/messageTranslation.mjs': { createMessageTranslator } }
+  modules['@/i18n/workspace'] = load('i18n/workspace.ts', modules)
   const labels = load('modules/chartWorkspace/locale.ts', modules)
   const { backendText } = load('i18n/backendText.ts', modules)
   assert.equal(labels.exchangeLabel('BINANCE'), '币安')

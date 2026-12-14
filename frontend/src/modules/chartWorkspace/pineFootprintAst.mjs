@@ -1,12 +1,9 @@
+import { name, names as ids, children, literal } from './pineAst.mjs'
 // Identify the request contexts whose footprint values reach a script output.
 // The pinned compiler retains unused prefixes when slicing security expressions.
 // Those prefixes may execute, but must not consume Pine's one-footprint allowance.
 import {pineNativeNamespaces} from './pineLibrarySyntax.mjs'
-const name=node=>node?.type==='Identifier'?node.name:node?.type==='MemberExpression'&&!node.computed?name(node.object)+'.'+node.property.name:''
-const ids=node=>node?.type==='Identifier'?[node.name]:node?.type==='ArrayPattern'?node.elements.flatMap(ids):[]
-const children=node=>Object.entries(node).filter(([key])=>!['args','id','params','property'].includes(key)).flatMap(([,value])=>Array.isArray(value)?value:value&&typeof value==='object'?[value]:[]).filter(value=>value&&typeof value==='object')
 const output=value=>/^(plot(?:shape|char|arrow|bar|candle)?|hline|fill|bgcolor|barcolor|alert(?:condition)?|log\.(?:info|warning|error)|runtime\.error|(?:line|label|box|table|polyline|linefill)\.(?:new|set_\w+|cell|delete)|strategy\.(?:entry|order|exit|close|close_all|cancel|cancel_all))$/.test(value)
-const literal=value=>({type:'Literal',value,raw:JSON.stringify(value)})
 const named=(key,value)=>({type:'Property',key:{type:'Identifier',name:key},value:literal(value),kind:'init',method:false,shorthand:false,computed:false})
 function appendValue(node,key,value){const args=[...(node.arguments??node.args??[])];if(args.at(-1)?.type!=='ObjectExpression')args.push({type:'ObjectExpression',properties:[]});args.at(-1).properties.push({...named(key,''),value});node.arguments=args;node.args=args}
 const append=(node,key,value)=>appendValue(node,key,literal(value))

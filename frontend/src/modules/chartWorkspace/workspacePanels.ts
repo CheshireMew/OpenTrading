@@ -9,26 +9,17 @@ export function useWorkspacePanels(deps: { dirty: () => void; resizeChart: () =>
   const watchlistVisible = computed(() => compactWorkspace.value ? watchlistDrawerOpen.value : rightOpen.value)
   const resizeChart = () => void nextTick(deps.resizeChart)
   let stopDrag: (() => void) | undefined
-  function toggleWatchlist() {
-    if (compactWorkspace.value) watchlistDrawerOpen.value = !watchlistDrawerOpen.value
-    else rightOpen.value = !rightOpen.value
+  function setWatchlistVisible(visible: boolean) {
+    if (compactWorkspace.value) watchlistDrawerOpen.value = visible
+    else rightOpen.value = visible
   }
-  function toggleTrading() {
-    if (tradingOpen.value && watchlistVisible.value) tradingOpen.value = false
-    else {
-      tradingOpen.value = true
-      if (compactWorkspace.value) watchlistDrawerOpen.value = true
-      else rightOpen.value = true
-    }
+  function toggleWatchlist() { setWatchlistVisible(!watchlistVisible.value) }
+  function togglePanel(panel: typeof tradingOpen) {
+    panel.value = !panel.value || !watchlistVisible.value
+    if (panel.value) setWatchlistVisible(true)
   }
-  function toggleBook() {
-    if (bookOpen.value && watchlistVisible.value) bookOpen.value = false
-    else {
-      bookOpen.value = true
-      if (compactWorkspace.value) watchlistDrawerOpen.value = true
-      else rightOpen.value = true
-    }
-  }
+  const toggleTrading = () => togglePanel(tradingOpen)
+  const toggleBook = () => togglePanel(bookOpen)
   function syncViewport() {
     compactWorkspace.value = window.innerWidth <= 950
     maxBottomHeight.value = Math.max(180, window.innerHeight - 180)

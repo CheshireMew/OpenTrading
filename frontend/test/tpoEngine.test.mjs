@@ -1,7 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
-import ts from 'typescript'
+import { chartLoader } from './helpers/chartModule.mjs'
 import * as tpo from '../src/modules/chartWorkspace/tpo.mjs'
 import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
 const day=Date.UTC(2025,0,6),hour=3600000,info={id:'binance:spot:TESTUSDT',symbol:'TESTUSDT',exchange:'binance',market:'spot',timezone:'Etc/UTC',session:'24x7',timeframes:['30m','1h'],metadata:{mintick:1}}
@@ -15,7 +14,7 @@ function fixture({api={},clock,symbol='opentrading:'+info.id,bare=false}={}){
   }
   const response=async query=>{calls.push(query);return {symbol:info,timeframe:query.timeframe,bars:source.filter(bar=>bar.time>=(query.start??0)&&bar.closeTime<=query.end),source:'fixture'}}
   const modules={'./tpo.mjs':tpo,'./intervals.mjs':intervals,'./api':{chartApi:{replayBars:response,bars:response,...api}},'./volumeProfile':{volumeProfileRuntime:()=>runtime},'./tpo.worker?worker':{default:Worker}}
-  const code=ts.transpileModule(readFileSync(new URL('../src/modules/chartWorkspace/tpoEngine.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,exports={};new Function('require','exports',code)(name=>modules[name],exports)
+  const exports = chartLoader(modules)('tpoEngine')
   let data;const engine=new exports.TpoEngine(),provider={resolve:async()=>info,subscribe(symbol,timeframe,listener){const entry={symbol,timeframe,listener};subscriptions.add(entry);return()=>subscriptions.delete(entry)}},host={symbol,timeframe:'60',live:true,bars:()=>bare?source.map(({time,open,high,low,close,volume})=>({time,open,high,low,close,volume})):source,data:{providerInstance:()=>provider},pushData:value=>{data=value},pushPending(){}}
   return {engine,host,runtime,subscriptions,calls,workers,get data(){return data},start(settings={}){engine.onSettings({rowSize:'manual',ticksPerRow:1,...settings});engine.start(host)}}
 }

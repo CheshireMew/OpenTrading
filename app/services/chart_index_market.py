@@ -1,6 +1,7 @@
 """Shared index periods, public-feed history and bounded process-wide caches."""
 
 import asyncio
+from app.services.shared_requests import SharedRequests
 from collections import OrderedDict
 from datetime import datetime, timezone
 import time
@@ -88,8 +89,8 @@ class ChartIndexMarket:
     def __init__(self, index, store=None, client=None):
         self.index, self.store = index, store
         self.client = client or IndexChartClient()
-        self._tasks = {}
-        self._waiters = {}
+        self._reads = SharedRequests()
+        self._tasks, self._waiters = self._reads.tasks, self._reads.waiters
         self._cache = OrderedDict()
         self._slots = asyncio.Semaphore(3)
 
@@ -99,62 +100,39 @@ class ChartIndexMarket:
         if cached and cached[0] > time.monotonic():
             self._cache.move_to_end(key)
             return cached[1]
-        task = self._tasks.get(key)
-        if task is None:
 
-            async def load():
-                async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS), self._slots:
-                    rows = live_index_rows(
-                        symbol, await run_external_io(lambda: self._fetch_history(symbol, interval, start, end))
-                    )
-                    # Persist the source period as soon as it is obtained,
-                    # including minute observations used only for watch quotes
-                    # and hourly observations used to build four-hour candles.
-                    if self.store is not None and interval != "1d":
-                        timeframe = "1h" if interval == "60m" else interval
-                        cutoff = min(end, int(time.time() * 1000) - 15 * 60_000)
-                        candles = await run_external_io(lambda: session_candles(symbol, timeframe, rows, cutoff))
-                        confirmed = [
-                            [bar.time, bar.open, bar.high, bar.low, bar.close, 0]
-                            for bar in candles
-                            if bar.time >= start and bar.closed
-                        ]
-                        if confirmed:
-                            await run_database(
-                                lambda: self.store.save(
-                                    INDEX_CATALOG[symbol].storage_symbol,
-                                    timeframe,
-                                    confirmed,
-                                    close_times={bar.time: bar.closeTime for bar in candles if bar.closed},
-                                )
+        async def load():
+            async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS), self._slots:
+                rows = live_index_rows(
+                    symbol, await run_external_io(lambda: self._fetch_history(symbol, interval, start, end))
+                )
+                # Persist the source period as soon as it is obtained,
+                # including minute observations used only for watch quotes
+                # and hourly observations used to build four-hour candles.
+                if self.store is not None and interval != "1d":
+                    timeframe = "1h" if interval == "60m" else interval
+                    cutoff = min(end, int(time.time() * 1000) - 15 * 60_000)
+                    candles = await run_external_io(lambda: session_candles(symbol, timeframe, rows, cutoff))
+                    confirmed = [
+                        [bar.time, bar.open, bar.high, bar.low, bar.close, 0]
+                        for bar in candles
+                        if bar.time >= start and bar.closed
+                    ]
+                    if confirmed:
+                        await run_database(
+                            lambda: self.store.save(
+                                INDEX_CATALOG[symbol].storage_symbol,
+                                timeframe,
+                                confirmed,
+                                close_times={bar.time: bar.closeTime for bar in candles if bar.closed},
                             )
-                    return rows
+                        )
+            self._cache[key] = (time.monotonic() + 30, rows)
+            while len(self._cache) > 32 or sum(len(value[1]) for value in self._cache.values()) > 32_000:
+                self._cache.popitem(last=False)
+            return rows
 
-            task = asyncio.create_task(load())
-            self._tasks[key] = task
-
-            def finished(completed):
-                if self._tasks.get(key) is completed:
-                    self._tasks.pop(key, None)
-                if not completed.cancelled() and completed.exception() is None:
-                    self._cache[key] = (time.monotonic() + 30, completed.result())
-                    while len(self._cache) > 32 or sum(len(value[1]) for value in self._cache.values()) > 32_000:
-                        self._cache.popitem(last=False)
-
-            task.add_done_callback(finished)
-        self._waiters[key] = self._waiters.get(key, 0) + 1
-        try:
-            return await asyncio.shield(task)
-        finally:
-            remaining = self._waiters[key] - 1
-            if remaining:
-                self._waiters[key] = remaining
-            else:
-                self._waiters.pop(key, None)
-                if not task.done():
-                    task.cancel()
-                    if self._tasks.get(key) is task:
-                        self._tasks.pop(key, None)
+        return await self._reads.run(key, load)
 
     def _fetch_history(self, symbol, interval, start, end):
         return self.client.history(symbol, interval, start, end)
@@ -355,9 +333,7 @@ class ChartIndexMarket:
         )
 
     async def close(self):
-        for task in self._tasks.values():
-            task.cancel()
-        await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+        await self._reads.close()
         self._cache.clear()
         close = getattr(self.client, "close", None)
         if close is not None:

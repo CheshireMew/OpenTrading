@@ -1,0 +1,6 @@
+[
+  {"symbol": 0, "through": 300000, "events": [300000, 360000], "accepted": [300000], "latest": 300000},
+  {"symbol": 1, "through": 240000, "events": [180000, 240000], "accepted": [240000], "latest": 300000},
+  {"symbol": 0, "through": 300000, "events": [300000], "accepted": [], "latest": 300000},
+  {"symbol": 1, "through": 360000, "events": [360000, 270000], "accepted": [360000], "latest": 360000}
+]

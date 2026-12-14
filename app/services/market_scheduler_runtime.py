@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from app.application.indicators.market_cron import MarketIndicatorCronJob
+from app.application.indicators.market_cron import MarketIndicatorCronJob, IndicatorSourcesUnavailable
 from app.infra.executor import run_background, run_database
 from app.application.persistence_ports import DataRetentionCleanup, IndicatorRepositoryPort
 from config import settings
@@ -44,7 +44,7 @@ class MarketSchedulerRuntime:
     async def start(self, owner_id: str = "") -> None:
         if self.scheduler.running:
             logger.info("Market Indicator Scheduler already running, skip duplicate start.")
-            if self._bootstrap_task is not None:
+            if self._bootstrap_task is not None and not self._owner_id:
                 await self._bootstrap_task
             return
 
@@ -90,7 +90,12 @@ class MarketSchedulerRuntime:
                 self._run_first_collection(),
                 name="market-indicators-first-collection",
             )
-            await self._bootstrap_task
+            if not owner_id:
+                await self._bootstrap_task
+            else:
+                # The worker owns a running scheduler even during a slow seed.
+                # Keep reporting provider failures via the component health.
+                self._bootstrap_task.add_done_callback(self._bootstrap_done)
         if settings.uses_remote_data:
             logger.info('Remote market data enabled; local indicator collection is on demand.')
         else:
@@ -142,9 +147,20 @@ class MarketSchedulerRuntime:
                 lambda: self._runtime_status.heartbeat(BACKGROUND_COMPONENT, self._owner_id)
             )
 
+    @staticmethod
+    def _bootstrap_done(task):
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("Initial indicator job failed: %s", task.exception())
+
     async def _run_first_collection(self) -> None:
         try:
             await self._run_market_indicator_job()
+        except IndicatorSourcesUnavailable:
+            logger.warning("Market data unavailable, retrying in one minute.")
+            self.scheduler.add_job(
+                self._run_first_collection, "date", run_date=datetime.now(timezone.utc) + timedelta(minutes=1),
+                id="retry_market_indicators", replace_existing=True,
+            )
         except Exception:
             logger.exception("Initial market indicator collection failed.")
             raise

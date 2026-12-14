@@ -185,7 +185,7 @@ async def test_feed_shares_subscription_and_releases():
 async def test_usdm_stream_uses_transport_liveness_and_heals_on_transport_failure(
     monkeypatch, venue, timeframe, duration, host
 ):
-    import app.services.chart_workspace_market as module
+    import app.services.chart_streams as module
 
     market = ChartWorkspaceMarket(None, None)
     symbol = ChartSymbol(

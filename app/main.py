@@ -14,12 +14,12 @@ from app.domain.research import (
     ResearchNotFoundError,
     ResearchRevisionConflictError,
 )
-from app.exceptions import AppError, app_error_handler, invalid_request_handler, research_domain_error_handler, unhandled_exception_handler, request_validation_error_handler
-from app.application.errors import InvalidRequestError
+from app.exceptions import remote_data_error_handler, AppError, app_error_handler, invalid_request_handler, research_domain_error_handler, unhandled_exception_handler, request_validation_error_handler
+from app.application.errors import InvalidRequestError, RemoteDataUnavailable
 from app.lifecycle import lifespan
 from app.rate_limit import limiter
 from app.product import APP_VERSION
-from app.infra.market_requests import MarketReadMiddleware
+from app.market_http import MarketReadMiddleware
 from app.runtime import RuntimeRole
 from app.web import register_app_routes, remote_data_routes
 from config import settings
@@ -40,6 +40,7 @@ def create_app(role: RuntimeRole | None = None) -> FastAPI:
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
     app.add_exception_handler(AppError, app_error_handler)
+    app.add_exception_handler(RemoteDataUnavailable, remote_data_error_handler)
     app.add_exception_handler(ResearchNotFoundError, research_domain_error_handler)
     app.add_exception_handler(ResearchRevisionConflictError, research_domain_error_handler)
     app.add_exception_handler(ResearchDuplicateError, research_domain_error_handler)
@@ -48,7 +49,7 @@ def create_app(role: RuntimeRole | None = None) -> FastAPI:
     app.add_exception_handler(Exception, unhandled_exception_handler)
     app.state.remote_data = None
     if settings.uses_remote_data and resolved_role in {"api", "all"}:
-        from app.infra.remote_data import RemoteDataGateway, RemoteDataMiddleware
+        from app.remote_data_http import RemoteDataGateway, RemoteDataMiddleware
         from app.infra.persistence.remote_data_cache import RemoteDataCache
 
         app.state.remote_data = RemoteDataGateway(

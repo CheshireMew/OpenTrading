@@ -59,6 +59,45 @@ def trigger(repository):
     return at
 
 
+@pytest.mark.asyncio
+async def test_background_alert_reservations_survive_full_chart_capacity(tmp_path, monkeypatch):
+    import asyncio
+    from config import settings
+    from app.services.chart_workspace_market import ChartWorkspaceMarket
+    from app.services.chart_price_alert_runtime import ChartPriceAlertRuntime
+
+    monkeypatch.setattr(settings, "PUBLIC_SITE", True)
+    monkeypatch.setattr(settings, "WEB_PUSH_MAX_SYMBOLS", 128)
+    market = ChartWorkspaceMarket(None, None)
+    async def pump(*args):
+        await asyncio.Future()
+    market._pump = pump
+    repo = WebPushRepository(tmp_path)
+    body, _, _ = fixture_body()
+    repo.save("device-a", "a"*64, body)
+    runtime = ChartPriceAlertRuntime(repo, market)
+    try:
+        for i in range(32):
+            market.subscribe(str(i), "1m", asyncio.Queue())
+        with pytest.raises(ValueError):
+            market.subscribe("overflow", "1m", asyncio.Queue())
+        await runtime.refresh()
+        await asyncio.sleep(0)
+        symbol = body.rules[0].symbol
+        assert (symbol, "1m") in market.channels
+        for i in range(127):
+            market.subscribe_alert("monitor"+str(i), "1m", asyncio.Queue())
+        with pytest.raises(ValueError):
+            market.subscribe_alert("no-room", "1m", asyncio.Queue())
+        await runtime._feed_error(symbol, "offline")
+        assert "offline" in repo.state("device-a","a"*64).rules[0].technicalErrors
+        await runtime._feed_error(symbol, "")
+        assert repo.state("device-a","a"*64).rules[0].technicalErrors == "{}"
+    finally:
+        await runtime.shutdown()
+        await market.close()
+
+
 def test_expired_price_push_rule_never_queues_a_notification(tmp_path):
     import time
 
@@ -550,3 +589,42 @@ def test_technical_push_http_accepts_saved_script_snapshots_checks_all_targets_a
         )
         assert client.post(path + "/pause", headers={"Authorization": "Bearer " + "b" * 64}).status_code == 404
         assert not runtime.repository.list_enabled_alerts()
+
+
+def test_technical_progress_is_independent_of_symbol_commit_order(tmp_path, installed_database_runtime):
+    from pathlib import Path
+    from sqlalchemy import select
+    from app.infra.db.schema import ResearchEvent
+    from test.test_chart_technical_alerts import saved_rule
+
+    local, _, rule, spec, market = saved_rule(installed_database_runtime, cooldown=1)
+    local_start = market.history[0].time
+    body, push_spec, start = technical_body(symbols=spec.symbols)
+    push = WebPushRepository(tmp_path)
+    push.save("device", "a" * 64, body)
+    identity = push.list_enabled_alerts()[0]["id"]
+    expected = []
+    for case in json.loads((Path(__file__).parent / "fixtures/technical_progress.json").read_text()):
+        symbol = spec.symbols[case["symbol"]]
+
+        def batch(config, origin):
+            return technical_result(config, symbol, origin, origin + case["through"],
+                                    [(str(t), origin + t) for t in case["events"]])
+
+        saved = local.alerts.record_technical_evaluation(
+            rule.id, symbol=symbol, result=batch(spec, local_start), expected_version=rule.version)
+        remote = push.record_technical_evaluation(
+            identity, symbol=symbol, result=batch(push_spec, start), expected_version=1)
+        expected.extend(case["accepted"])
+        if saved is not None:
+            assert int(saved["lastTriggeredAt"].replace(tzinfo=timezone.utc).timestamp() * 1000) == local_start + case["latest"]
+            assert int(saved["lastEvaluatedAt"].replace(tzinfo=timezone.utc).timestamp() * 1000) == local_start + case["latest"]
+        assert (saved is None) == (remote is None)
+        state = push.state("device", "a" * 64)
+        assert state.rules[0].lastTriggeredAt == start + case["latest"]
+        assert sorted(e.time - start for e in state.events) == sorted(expected)
+        with installed_database_runtime.session_scope() as db:
+            events = db.scalars(select(ResearchEvent).where(
+                ResearchEvent.entity_id == rule.id, ResearchEvent.kind == "alert_triggered"
+            ))
+            assert sorted(e.payload["sourceEvent"]["time"] - local_start for e in events) == sorted(expected)

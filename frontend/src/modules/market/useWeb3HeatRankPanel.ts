@@ -1,3 +1,4 @@
+import { nextBoardSort } from './boardSort'
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rememberPreferences } from '@/composables/rememberPreferences'
@@ -161,14 +162,7 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
   }
 
   const toggleWeb3Sort = (field: Web3HeatRankSortField) => {
-    if (web3Sort.value.field === field) {
-      web3Sort.value = {
-        ...web3Sort.value,
-        direction: web3Sort.value.direction === 'desc' ? 'asc' : 'desc',
-      }
-      return
-    }
-    web3Sort.value = { field, direction: 'desc' }
+    web3Sort.value = nextBoardSort(web3Sort.value, field)
   }
 
   watch(chainId, () => {

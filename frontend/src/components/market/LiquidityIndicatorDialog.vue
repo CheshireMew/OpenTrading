@@ -33,6 +33,7 @@
 </template>
 
 <script setup lang="ts">
+import { liquidityFormat } from '@/modules/market/liquidityFormat'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -64,10 +65,7 @@ const { dialogRef } = useModalDialog(computed(() => true), () => emit('close'), 
 const { data: history, loading, error, load } = useSignalResource<SignalLabIndicator>()
 const current = computed(() => history.value ?? props.indicator)
 const chartIndicator = computed(() => history.value && { ...history.value, name: backendText(history.value.name), unit: backendText(history.value.unit) })
-const n = (value: number | null | undefined, decimals = 2) => typeof value === 'number' && Number.isFinite(value)
-  ? value.toLocaleString(locale.value, { maximumFractionDigits: decimals }) : '—'
-const pct = (value: number | null | undefined) => value == null ? '—' : `${n(value, 1)}%`
-const signed = (value: number | null | undefined, decimals = 2) => value != null && value > 0 ? `+${n(value, decimals)}` : n(value, decimals)
+const { n, pct, signed } = liquidityFormat(locale)
 const reload = () => {
   const period = days.value
   return load(async signal => {

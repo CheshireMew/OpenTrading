@@ -134,6 +134,7 @@ def jobs_watch(
 def jobs_status(
     ctx: typer.Context,
     root: Annotated[Path | None, typer.Option()] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
 ) -> None:
     """Show configured jobs and their last persisted result."""
 
@@ -141,6 +142,14 @@ def jobs_status(
     runtime = market_runtime(ctx, root)
     scheduler = runtime.scheduler
     jobs = scheduler.jobs()
+    if as_json:
+        from dataclasses import asdict
+        items = []
+        for job in jobs:
+            latest = scheduler.latest(job.job_id)
+            items.append({**asdict(job), "latest": asdict(latest) if latest else None})
+        typer.echo(dumps_json({"items": items}, compact=True))
+        return
     if not jobs:
         typer.echo("no jobs configured")
         return

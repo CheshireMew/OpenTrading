@@ -139,6 +139,14 @@ export interface MarketIndicatorResponse {
   history: Array<IndicatorHistoryPoint>
 }
 
+export interface BinanceMarketSourceSnapshotResponse {
+  spot_ticker: BinanceTickerStatsResponse
+  usdm_ticker: BinanceTickerStatsResponse
+  usdm_mark: BinanceMarkPriceResponse
+  load_errors?: Array<string>
+  updated_at?: number
+}
+
 export interface BinanceMarketPageResponse {
   exchange: string
   quote_asset: string
@@ -414,6 +422,24 @@ export interface BinanceForceOrderResponse {
   exchange: string
   market: string
   items?: Array<BinanceForceOrderItemResponse>
+}
+
+export interface BinanceMarkPriceItemResponse {
+  symbol?: string | null
+  pair?: string | null
+  mark_price?: number | null
+  index_price?: number | null
+  estimated_settle_price?: number | null
+  last_funding_rate?: number | null
+  next_funding_time?: number | null
+  interest_rate?: number | null
+  time?: number | null
+}
+
+export interface BinanceMarkPriceResponse {
+  exchange: string
+  market: string
+  items?: Array<BinanceMarkPriceItemResponse>
 }
 
 export interface BinanceMarketPageRefreshStatusResponse {
@@ -933,6 +959,7 @@ export interface GetRealtimeAnalysisQueryParams {
   symbol: string
   timeframe?: string | null
   limit?: number | null
+  use_ai?: boolean
 }
 
 export interface ListMarketSymbolsQueryParams {

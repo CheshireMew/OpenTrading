@@ -4,7 +4,7 @@ from typing import Any, Callable
 
 from app.contracts.dto.market_history import RealtimeResponse
 from app.exceptions import ServiceUnavailableError
-from app.infra.executor import run_external_io
+from app.infra.executor import run_external_io, run_database
 from app.services.market.app_service_support import validate_market_request
 from app.services.market.market_data_service import MarketDataService
 from app.services.market.realtime_service import MarketSnapshot, RealtimeService
@@ -22,6 +22,7 @@ class MarketRealtimeQueryService:
     ) -> None:
         self.market_data_service = market_data_service
         self.realtime_service = realtime_service
+        self.signal_recorder = None
         self.llm_client_factory = llm_client_factory or (lambda: None)
 
     async def load_snapshot(
@@ -110,7 +111,7 @@ class MarketRealtimeQueryService:
             enabled=use_ai and snapshot.fresh(),
             log_context=ai_log_context,
         )
-        return self.realtime_service.build_response(
+        response = self.realtime_service.build_response(
             symbol,
             timeframe,
             kline_data,
@@ -120,6 +121,12 @@ class MarketRealtimeQueryService:
             observed_at_ms=snapshot.observed_at_ms,
             source=snapshot.source,
         )
+        if self.signal_recorder is not None and ai_analysis and response.status == "fresh":
+            try:
+                await run_database(lambda: self.signal_recorder(response, snapshot.observed_at_ms))
+            except Exception:
+                logger.exception("Failed to persist market signal for %s/%s", symbol, timeframe)
+        return response
 
     async def _run_ai_analysis(
         self,

@@ -44,6 +44,7 @@
 </template>
 
 <script setup lang="ts">
+import { comparisonFormat } from '@/modules/tools/comparisonFormat'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useDateTime } from '@/composables/useDateTime'
@@ -57,9 +58,7 @@ const props = defineProps<{
 }>()
 const { t, locale } = useI18n()
 const { formatDateTime } = useDateTime()
-const number = (value: number, digits = 2) => value.toLocaleString(locale.value, { minimumFractionDigits: digits === 2 ? 2 : 0, maximumFractionDigits: digits })
-const signed = (value: number) => `${value > 0 ? '+' : ''}${number(value)}`
-const sign = (value: number | null) => value === null || Math.abs(value) < 1e-8 ? '' : value > 0 ? 'is-positive' : 'is-negative'
+const { number, signed, sign } = comparisonFormat(locale, 'is')
 
 const positions = computed(() => (props.status?.accounts ?? [])
   .filter(account => account.id !== 'buy_hold' && account.position !== 'flat' && account.quantity !== 0)

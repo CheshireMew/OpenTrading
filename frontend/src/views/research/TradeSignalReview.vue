@@ -104,6 +104,7 @@
 </template>
 
 <script setup lang="ts">
+import { signalNumber as format, percent, signedPercent } from '@/modules/research/signalFormat'
 import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
@@ -203,9 +204,6 @@ const outcomeLabel = (value: string) => t(`signalReview.outcomes.${value}`)
 const sourceLabel = (value: string) => ['rules', 'ai'].includes(value.toLowerCase()) ? t('signalReview.sources.' + value.toLowerCase()) : value
 const sideLabel = (value?: string | null) => value && ['long', 'short', 'buy', 'sell'].includes(value.toLowerCase()) ? t('signalReview.sides.' + value.toLowerCase()) : value || '--'
 const statusClass = (value: string) => value === 'target_hit' ? 'text-emerald-700 dark:text-emerald-300' : value === 'stop_hit' ? 'text-rose-700 dark:text-rose-300' : ''
-const format = (value?: number | null) => value == null ? '--' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 6 }).format(value)
-const percent = (value?: number | null) => value == null ? '--' : `${value.toFixed(2)}%`
-const signedPercent = (value?: number | null) => value == null ? '--' : `${value > 0 ? '+' : ''}${value.toFixed(2)}%`
 const gapClass = (value?: number | null) => value == null ? '' : Math.abs(value) <= 10 ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300'
 onMounted(load)
 onBeforeUnmount(() => { disposed = true; invalidate() })

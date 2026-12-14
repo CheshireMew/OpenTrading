@@ -34,6 +34,24 @@ async function prepare(page) {
   `)
 }
 
+test('two windows cannot reserve the same USDT for different symbols',options,async()=>{
+  const instance=await browser(),context=await instance.context()
+  const left=await instance.page(context),right=await instance.page(context)
+  try {
+    await prepare(left);await prepare(right)
+    for(const [i,page] of [left,right].entries())await page.evaluate(`
+      symbols[1].currency='USDT';symbolId.value=symbols[input].id;await vue.nextTick()
+      if(!paper.setInitialBalance(10000))throw Error(paper.error.value)
+      paper.amount.value=8000`,i)
+    const placed=await Promise.all([left,right].map(page=>page.evaluate("return await paper.place(1,'limit',90)")))
+    assert.deepEqual([...placed].sort(),[false,true])
+    const count=await left.evaluate("return (await store.active()).length")
+    assert.equal(count,1)
+    const loser=placed[0]?right:left
+    assert.equal(await loser.evaluate("return paper.account.pendingOrders.length"),0)
+  }finally{await left.close();await right.close()}
+})
+
 test('corn paper contracts preserve cent quotes, dollar P&L and contract units through journal reload', options, async () => {
   const instance=await browser(),context=await instance.context();let page=await instance.page(context);await prepare(page)
   const opened=await page.evaluate(`
@@ -340,10 +358,10 @@ test('storage failures retain unsaved history for retry; competing tabs and inva
     paper.account.addExit(130,clock);try{await journal.flush()}catch{}
     const rescueNote=journalModel.paperJournalExport(journal.records.value).records[0].note;
     store.save=save;await journal.retry();
-    const list=store.active;store.active=async()=>{throw new Error('Browser storage is unavailable')};
+    const snapshot=store.snapshot;store.snapshot=async()=>{throw new Error('Browser storage is unavailable')};
     const unavailable=createJournal();await unavailable.ready;let rejected=false;
     try{await unavailable.flush()}catch{rejected=true}
-    const error=unavailable.error.value;store.active=list;await unavailable.retry();unavailable.dispose();
+    const error=unavailable.error.value;store.snapshot=snapshot;await unavailable.retry();unavailable.dispose();
     return {rescueNote,rejected,error};
   `)
   assert.equal(recovery.rescueNote, '已保存的开仓理由')

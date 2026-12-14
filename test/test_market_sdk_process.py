@@ -211,7 +211,7 @@ class Ticker:
 
 @pytest.mark.asyncio
 async def test_browser_disconnect_releases_the_sdk_and_the_same_external_pool_recovers(monkeypatch, sdk_stub):
-    from app.infra.market_requests import MarketReadMiddleware
+    from app.market_http import MarketReadMiddleware
     from starlette.responses import JSONResponse
 
     monkeypatch.setattr(settings, "MARKET_SDK_TIMEOUT_SECONDS", 20)

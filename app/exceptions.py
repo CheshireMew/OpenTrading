@@ -6,7 +6,7 @@ from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
-from app.application.errors import InvalidRequestError
+from app.application.errors import InvalidRequestError, RemoteDataUnavailable
 from app.contracts.dto.errors import ApiErrorResponse
 from app.domain.research import (
     ResearchDuplicateError,
@@ -44,6 +44,10 @@ class ServiceUnavailableError(AppError):
 
 async def app_error_handler(_request: Request, exc: AppError):
     return JSONResponse(status_code=exc.status_code, content=ApiErrorResponse(detail=exc.detail).model_dump())
+
+
+async def remote_data_error_handler(request: Request, exc: RemoteDataUnavailable):
+    return await app_error_handler(request, ServiceUnavailableError(str(exc)))
 
 
 async def invalid_request_handler(_request: Request, exc: InvalidRequestError):

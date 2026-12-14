@@ -1,4 +1,5 @@
-import {registerChartType,registerRendererLayer,registerNativeIndicator,type SettingsRowDescriptor,type RendererLayerDefinition,type NativeIndicatorContext} from '@luxalgo/vela/plugin'
+import { profileSummary } from './profileEngine'
+import {registerChartType,registerRendererLayer,registerNativeIndicator,type SettingsRowDescriptor,type RendererLayerDefinition} from '@luxalgo/vela/plugin'
 import type {InputSchema} from '@luxalgo/vela'
 import {TpoEngine,tpoChannel,type TpoData,type TpoHit} from './tpoEngine'
 import {TPO_DEFAULTS,TPO_BLOCKS,type TpoProfile} from './tpo.mjs'
@@ -39,9 +40,7 @@ export function tpoMetrics():Metric[]{return [
   {key:'HlRange',title:label('HlRange'),value:p=>p.high-p.low},{key:'VaRange',title:label('VaRange'),value:p=>p.rows[p.vaHigh]!.upper-p.rows[p.vaLow]!.price},{key:'Vah',title:'VAH',value:p=>p.rows[p.vaHigh]!.upper},{key:'Val',title:'VAL',value:p=>p.rows[p.vaLow]!.price},{key:'Poc',title:'POC',value:p=>(p.rows[p.poc]!.price+p.rows[p.poc]!.upper)/2},{key:'TotalVolume',title:label('TotalVolume'),value:p=>p.totalVolume},{key:'TotalTpo',title:label('TotalTpo'),value:p=>p.totalTpo},{key:'AbovePoc',title:label('AbovePoc'),value:p=>p.abovePoc},{key:'BelowPoc',title:label('BelowPoc'),value:p=>p.belowPoc},{key:'Rotation',title:label('Rotation'),value:p=>p.rotation},{key:'IbHigh',title:label('IbHigh'),value:p=>p.ibHigh},{key:'IbLow',title:label('IbLow'),value:p=>p.ibLow},{key:'IbRange',title:label('IbRange'),value:p=>p.ibHigh-p.ibLow},
 ]}
 registerNativeIndicator({type:TPO_STATS,get title(){return label('Summary')},overlay:false,legend:false,paneHint:'new',reactsToViewport:true,defaultInputs:()=>({}),inputsSchema:()=>[],create(){
-  let context:NativeIndicatorContext|undefined,release:(()=>void)|undefined,suspended=false
-  const emit=()=>{if(context&&!suspended){context.emit({paneAxis:'none'});context.pushData(tpoChannel(context.data).source)}}
-  return {start(ctx){context=ctx;const channel=tpoChannel(ctx.data);channel.listeners.add(emit);release=()=>channel.listeners.delete(emit);emit()},onBars:emit,onViewport:emit,setInputs:emit,suspend(){suspended=true},resume(){suspended=false;emit()},stop(){release?.();context=undefined}}
+  return profileSummary(tpoChannel)
 }})
 registerRendererLayer({id:TPO_STATS,placement:'above-data',create:()=>{let canvas:HTMLCanvasElement,ctx:CanvasRenderingContext2D|null;return {mount(element){canvas=element;ctx=element.getContext('2d')},render({data,coords,bounds,theme}){
   if(!ctx)return;const c=ctx;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,canvas.width,canvas.height);const source=data as TpoData|undefined;if(!source?.active||!source.settings.summary)return

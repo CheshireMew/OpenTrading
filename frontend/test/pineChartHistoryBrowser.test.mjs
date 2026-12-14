@@ -4,6 +4,238 @@ import {browserSession} from './helpers/browserSession.mjs'
 import {mountWorkspace} from './helpers/workspaceHarness.mjs'
 const options={timeout:40_000,skip:!process.env.OPENTRADING_TEST_BROWSER}
 
+test('hourly TSMOM warms every reference before the viewport and fetches only missing minutes on zoom', {...options,timeout:75_000},async t=>{
+  const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:60_000})
+  t.after(async()=>{await page.close();await browser.close()})
+  const symbol={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',name:'BTC/USDT',exchange:'binance',market:'spot',
+    currency:'USDT',timezone:'Etc/UTC',session:'24x7',timeframes:['1m','1h'],metadata:{mintick:.01,pricescale:100,minmove:1,pointvalue:1}}
+  const hour=3600000,end=Date.UTC(2025,8,1),minute=60000
+  const pages=[]
+  const respond=compact=>req=>{
+    const query=new URL(req.url,'http://localhost').searchParams
+    const from=Number(query.get('start')),to=Number(query.get('end'))+(compact?0:1)
+    assert.equal(query.get('symbol'),symbol.id)
+    assert.ok(from<to&&to<=end+hour&&(to-from)/minute<=(compact?20000:1000))
+    pages.push([from,to])
+    const rows=Array.from({length:(to-from)/minute},(_,i)=>{
+      const time=from+i*minute,price=time<end-24*hour?100:110
+      return [time,price,price+1,price-1,price,1]
+    })
+    return compact?{symbol,rows}:{symbol,timeframe:'1m',source:'binance',
+      bars:rows.map(([time,open,high,low,close,volume])=>({time,open,high,low,close,volume,closeTime:time+minute,closed:true}))}
+  }
+  browser.respond('/api/v1/chart-workspace/minute-history',respond(true))
+  browser.respond('/api/v1/chart-workspace/bars',respond(false))
+  const values=await page.evaluate(`
+    const {OpenTradingPineEngine}=await import('/src/modules/chartWorkspace/pineEngine.ts')
+    const {sharedMarketStream}=await import('/src/modules/chartWorkspace/marketStream.ts')
+    const {TIME_SERIES_MOMENTUM_SOURCE:source}=await import('/src/modules/chartData/timeSeriesMomentum.mjs')
+    const {symbol,end,hour}=input,engine=new OpenTradingPineEngine(()=>[symbol])
+    sharedMarketStream.subscribe=()=>()=>{}
+    const bars=Array.from({length:31000},(_,i)=>{
+      const time=end-(31000-i)*hour,price=time<end-24*hour?100:110
+      return {time,closeTime:time+hour,open:price,high:price+1,low:price-1,close:price,volume:60,closed:i<30999}
+    })
+    const range=n=>({left:bars.at(-n).time,right:end})
+    const prepared=await engine.prepare(source,'hourly-tsmom')
+    let session,ready,fail
+    const next=action=>new Promise((resolve,reject)=>{ready=resolve;fail=reject;action()})
+    const read=(model,n)=>({first:model.series.map(s=>s.points.find(p=>p.time===range(n).left)?.value),ema:model.series[3].points.at(-1).value,
+      panel:model.tables[0]?.cells[0][0]?.text,signals:model.labels.map(l=>l.text),stops:model.lines.length})
+    try{
+      const initial=await next(()=>{session=engine.execute({prepared,bars,inputs:{},mode:'static',
+        market:{symbol:'opentrading:'+symbol.id,timeframe:'60',symbolInfo:symbol.metadata},visibleRange:range(193),
+        fetchSeries:async()=>{throw Error('Unexpected unbounded minute fetch')}},
+        {onModel:model=>ready(model),onError:error=>fail(error)})})
+      // Finishing a primary backfill must not drop the separate minute cache.
+      session.notifyBars('complete')
+      const wider=await next(()=>session.setVisibleRange(range(1980)))
+      bars.at(-1).volume++
+      const tick=await next(()=>session.notifyBars('update'))
+      const values=[read(initial,193),read(wider,1980),read(tick,1980)]
+      bars.at(-1).closed=true
+      bars.push({...bars.at(-1),time:end,closeTime:end+hour,closed:false})
+      const rollover=await next(()=>session.notifyBars('update'))
+      return [...values,read(rollover,1980)]
+    }finally{session?.stop();engine.terminate()}
+  `,{symbol,end,hour})
+  for(const [i,value] of values.entries()){
+    assert.deepEqual(value.first,[100,100,100,100])
+    const hours=i===3?25:24
+    assert.ok(Math.abs(value.ema-(110-10*(59/61)**(hours/4)))<1e-7,String(value.ema))
+    assert.match(value.panel,/动量偏多.*持多/)
+    assert.match(value.signals.join(' '),/开多/)
+    assert.equal(value.stops,1)
+  }
+  const received=pages.reduce((count,[from,to])=>count+(to-from)/minute,0)
+  assert.ok(pages.length<=26&&received<=(200*24+128+1980+1)*60+6,JSON.stringify(pages))
+})
+
+test('hourly TSMOM paints a distant interval and retains the latest candles on the return trip',{...options,timeout:75000},async t=>{
+  const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:60000})
+  t.after(async()=>{await page.evaluate('app?.unmount()').catch(()=>{});await page.close();await browser.close()})
+  assert.deepEqual(await mountWorkspace(page),[])
+  const result=await page.evaluate(`
+    const {chartApi}=await import('/src/modules/chartWorkspace/api.ts')
+    const {sharedMarketStream}=await import('/src/modules/chartWorkspace/marketStream.ts')
+    const {TIME_SERIES_MOMENTUM_SOURCE:source}=await import('/src/modules/chartData/timeSeriesMomentum.mjs')
+    sharedMarketStream.subscribe=()=>()=>{}
+    const chart=workspace.active.chart,hour=3600000,minute=60000,end=Math.floor(Date.now()/hour)*hour
+    // Step the price 15 days before the middle of each test viewport.
+    const candle=(time,step)=>{
+      const age=(end-time)/hour
+      const p=age>3600+60+360?100:age>60+360?105:110
+      return {time,closeTime:time+step,open:p,high:p+1,low:p-1,close:p,volume:1,closed:true}
+    }
+    let pages=0
+    const read=(start,end)=>({symbol:catalog[0],timeframe:'1m',bars:Array.from({length:(end-start)/minute},(_,i)=>candle(start+i*minute,minute))})
+    chartApi.minuteHistory=async q=>{pages++;return read(q.start,q.end)}
+    chartApi.bars=async q=>{
+      if(q.timeframe==='1m')return read(q.start,q.end+1)
+      if(q.timeframe!=='1h')throw Error('Unexpected timeframe '+q.timeframe)
+      const last=Math.min(end-hour,Math.floor((q.end??Date.now())/hour)*hour)
+      const first=q.start??last-(q.limit-1)*hour
+      return {symbol:catalog[0],timeframe:'1h',bars:Array.from({length:Math.min(q.limit,1+(last-first)/hour)},(_,i)=>candle(first+i*hour,hour))}
+    }
+    // Use the workspace provider. Vela's inline data feed simulates additional
+    // random ticks, so an array index relative to its tail is not a fixed time.
+    await chart.setMarket({timeframe:'60',bars:12000,data:undefined});await chart.historyComplete()
+    const target=back=>end-(back+1)*hour
+    const pan=async back=>{chart.setVisibleRange({from:target(back+119),to:target(back)});await settle()}
+    await pan(0)
+    const handle=chart.addIndicator(source,{language:'pine'})
+    const series=()=>chart.renderer.get('opentrading.exportSeries').filter(s=>s.id.startsWith(handle.id+':'))
+    const values=back=>series().map(s=>s.points.find(p=>p.time===target(back))?.value)
+    const painted=()=>renderer().readFeature('opentrading.indicatorPicking').geometry(handle.id).map(shape=>{
+      const line=shape.points.filter(Boolean)
+      return {count:line.length,step:line.findIndex(p=>p.y<line[0].y)}
+    })
+    const waitForLines=async back=>{
+      const deadline=performance.now()+25000
+      while(!(painted()[2]?.count>=115)){
+        if(performance.now()>deadline||errors.length)throw Error(JSON.stringify({back,lines:painted(),values:values(back),errors,pages}))
+        await new Promise(resolve=>setTimeout(resolve,50))
+      }
+      await settle()
+    }
+    handle.on('error',({error})=>errors.push(error.message))
+    await waitForLines(0)
+    const initial=painted(),latest=values(0)
+    await pan(3600)
+    await waitForLines(3600)
+    const historical=painted(),previous=values(3600),retained=values(0),before=pages
+    await pan(3576)
+    const nearby=values(3576)
+    await pan(0);await new Promise(resolve=>setTimeout(resolve,250));await settle()
+    return {initial,latest,historical,previous,nearby,retained,resumed:painted(),returned:values(0),reads:pages-before,errors}
+  `)
+  assert.deepEqual(result.errors,[])
+  assert.deepEqual(result.previous.slice(0,3),[105,100,100],JSON.stringify(result))
+  assert.deepEqual(result.nearby.slice(0,3),[105,100,100])
+  assert.deepEqual(result.latest.slice(0,3),[110,105,105])
+  assert.deepEqual(result.retained,result.latest)
+  assert.deepEqual(result.returned,result.latest)
+  assert.equal(result.reads,0)
+  for(const painted of [result.initial,result.historical,result.resumed]){
+    assert.equal(painted.length,4)
+    assert.ok(painted.every(line=>line.count>=115),JSON.stringify(painted))
+    assert.ok(Math.abs(painted[0].step-60)<=3,JSON.stringify(painted))
+  }
+})
+
+test('TSMOM replay excludes future minutes when advancing and rewinding inside the same hourly candle',options,async t=>{
+  const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:30000})
+  t.after(async()=>{await page.close();await browser.close()})
+  const symbol={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',name:'BTC/USDT',exchange:'binance',market:'spot',
+    currency:'USDT',timezone:'Etc/UTC',session:'24x7',timeframes:['1m','1h'],metadata:{mintick:.01,pricescale:100,minmove:1,pointvalue:1}}
+  const last=Date.UTC(2025,7,1),minute=60000,ends=[]
+  browser.respond('/api/v1/chart-workspace/minute-history',req=>{
+    const query=new URL(req.url,'http://localhost').searchParams
+    const from=Number(query.get('start')),to=Number(query.get('end'))
+    ends.push(to)
+    return {symbol,rows:Array.from({length:(to-from)/minute},(_,i)=>{
+      const time=from+i*minute,price=time<last?100:110
+      return [time,price,price+1,price-1,price,1]
+    })}
+  })
+  const values=await page.evaluate(`
+    const {OpenTradingPineEngine}=await import('/src/modules/chartWorkspace/pineEngine.ts')
+    const {sharedMarketStream}=await import('/src/modules/chartWorkspace/marketStream.ts')
+    const {TIME_SERIES_MOMENTUM_SOURCE:source}=await import('/src/modules/chartData/timeSeriesMomentum.mjs')
+    const {symbol,last,minute}=input,hour=minute*60
+    let clock=last+15.5*minute,model,session,error
+    const engine=new OpenTradingPineEngine(()=>[symbol],()=>clock)
+    sharedMarketStream.subscribe=()=>{throw Error('Replay subscribed to live minutes')}
+    const bars=Array.from({length:100},(_,i)=>({
+      time:last+(i-99)*hour,closeTime:last+(i-98)*hour,open:100,high:111,low:99,close:i===99?110:100,volume:1,closed:i!==99
+    }))
+    const prepared=await engine.prepare(source,'replay-momentum')
+    const read=async()=>{
+      await engine.settled()
+      if(error)throw error
+      return model.series[3].points.at(-1).value
+    }
+    try{
+      const visibleRange={left:bars[0].time,right:last}
+      session=engine.execute({prepared,bars,inputs:{},mode:'static',visibleRange,
+        market:{symbol:'replay1:'+symbol.id,timeframe:'60',symbolInfo:symbol.metadata},
+        fetchSeries:async()=>{throw Error('Unexpected live series')}},
+        {onModel:m=>model=m,onError:e=>error=e})
+      const values=[await read()]
+      for(const n of [42,6,20]){
+        clock=last+(n+.5)*minute
+        session.notifyBars('update')
+        values.push(await read())
+      }
+      session.setVisibleRange(visibleRange)
+      values.push(await read())
+      return values
+    }finally{session?.stop();engine.terminate()}
+  `,{symbol,last,minute})
+  assert.ok(ends.length>0&&Math.max(...ends)===last+42*minute)
+  for(const [i,n] of [15,42,6,20,20].entries()){
+    assert.ok(Math.abs(values[i]-(110-10*(59/61)**(n/240)))<1e-7,JSON.stringify(values))
+  }
+})
+
+test('TSMOM browser alert worker warms on compact pages and a partial chart page can be repaired immediately',options,async t=>{
+  const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:30000})
+  t.after(async()=>{await page.close();await browser.close()})
+  const symbol={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',name:'BTC/USDT',exchange:'binance',market:'spot',
+    currency:'USDT',timezone:'Etc/UTC',session:'24x7',timeframes:['1m','1h'],metadata:{mintick:.01,pricescale:100,minmove:1,pointvalue:1}}
+  const hour=3600000,minute=60000,end=Date.UTC(2025,7,1)
+  let partial=0,pages=0
+  browser.respond('/api/v1/chart-workspace/minute-history',req=>{
+    const q=new URL(req.url,'http://localhost').searchParams
+    const from=Number(q.get('start')),to=Number(q.get('end'))
+    assert.ok(to<=end&&from<to&&to-from<=20000*minute)
+    const rows=Array.from({length:(to-from)/minute},(_,i)=>{
+      const time=from+i*minute,price=time<end-5*hour?100:105
+      return [time,price,price+1,price-1,price,1]
+    })
+    if(rows.length===2){if(++partial===1)rows.pop()}else pages++
+    return {symbol,rows}
+  })
+  browser.respond('/api/v1/chart-workspace/replay/bars',()=>({symbol,timeframe:'1h',
+    bars:Array.from({length:4},(_,i)=>({time:end-(4-i)*hour,closeTime:end-(3-i)*hour,
+      open:105,high:106,low:104,close:105,volume:1,closed:true}))}))
+  const result=await page.evaluate(`
+    const {historyApi}=await import('/src/modules/chartData/history.ts')
+    const {computeBrowserTechnical}=await import('/src/modules/chartData/browserTechnical.ts')
+    const {TIME_SERIES_MOMENTUM_SOURCE:source}=await import('/src/modules/chartData/timeSeriesMomentum.mjs')
+    const {symbol,end,hour,minute}=input
+    const sizes=[]
+    for(let i=0;i<3;i++)sizes.push((await historyApi.minuteHistory({symbol:symbol.id,start:end-2*minute,end})).bars.length)
+    const spec={version:1,kind:'pine',timeframe:'1h',source,seed_start:end-4*hour}
+    const outcome=await computeBrowserTechnical(symbol.id,spec,{after:end-hour,end})
+    return {sizes,alerts:outcome.alerts}
+  `,{symbol,end,hour,minute})
+  assert.deepEqual(result.sizes,[1,2,2])
+  assert.equal(partial,2)
+  assert.equal(pages,15)
+  assert.deepEqual(result.alerts.map(a=>[a.time,a.title,a.message]),[[end,'开多','BTCUSDT 动量开多']])
+})
+
 test('the chart worker calculates visible daily candles, caches a past window and keeps the live state',options,async t=>{
   const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:30_000})
   t.after(async()=>{await page.evaluate('app?.unmount()').catch(()=>{});await page.close();await browser.close()})
@@ -55,13 +287,14 @@ test('the worker invalidates revised history and bounds rolling plots without re
       await next(()=>session.notifyBars('complete'));
       const corrected=mid(await next(()=>session.setVisibleRange(past)));
       await next(()=>session.setVisibleRange(latest()));
-      const sizes=[];let last;
+      const sizes=[],anchors=[];let last;
       for(let n=0;n<8;n++){
         rows.at(-1).closed=true;
         for(let j=0;j<1000;j++)rows.push(make(rows.length));
         rows.at(-1).closed=false;
         last=await next(()=>{session.setVisibleRange(latest());session.notifyBars('update')});
         sizes.push(last.series[0].points.length);
+        anchors.push(last.anchorTime===last.series[0].points[0].time);
       }
       const wider=await next(()=>session.setVisibleRange(range(rows.length-900,rows.length-1)));
       await next(()=>session.setVisibleRange(past));
@@ -71,12 +304,12 @@ test('the worker invalidates revised history and bounds rolling plots without re
       for(let j=0;j<250;j++)rows.push(make(rows.length));
       rows.at(-1).closed=false;
       const resumed=await next(()=>{session.notifyBars('update');session.setVisibleRange(latest())});
-      return {before,corrected,sizes,last:last.series[0].points.at(-1).value,count:last.series[1].points.at(-1).value,
+      return {before,corrected,sizes,anchors,last:last.series[0].points.at(-1).value,count:last.series[1].points.at(-1).value,
         extended:wider.series[0].points.some(p=>p.time===rows[12100].time),after:wider.series[1].points.at(-1).value,
         editedInPlace,resumed:resumed.series[1].points.at(-1).value};
     }finally{session?.stop();engine.terminate()}
   `)
-  assert.deepEqual(result,{before:1251,corrected:1250.5,sizes:Array(8).fill(600),last:13100,count:8600,extended:true,after:8600,
+  assert.deepEqual(result,{before:1251,corrected:1250.5,sizes:Array(8).fill(600),anchors:Array(8).fill(true),last:13100,count:8600,extended:true,after:8600,
     editedInPlace:1250.75,resumed:8850})
 })
 

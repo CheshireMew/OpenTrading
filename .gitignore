@@ -53,7 +53,8 @@ traceback.log
 /test/test_popular_tv_profit_protection.py
 /test/test_youtube_ema_ma_rsi.py
 /strategies/research/
-/strategies/pine/
+/strategies/pine/*
+!/strategies/pine/tsmom_15_30_90.pine
 /docs/STRATEGY_EVALUATION*.md
 /frontend/test/ema20*.test.mjs
 /scripts/research_*.py

@@ -31,7 +31,7 @@ test('notification delivery drains more than one batch and stays deduplicated af
       metric: 'price', operator: 'gt', threshold: 100, notificationChannels: ['in_app'], configuration: { once: true } });
     const original = window.fetch;
     window.fetch = (url, init) => String(url).includes('/observations?')
-      ? Promise.resolve(new Response(JSON.stringify({ BTCUSDT: { price: 200 } }))) : original(url, init);
+      ? Promise.resolve(new Response(JSON.stringify({ 'BINANCE:SPOT:BTC/USDT': { price: 200 } }))) : original(url, init);
     const produced = await evaluateBrowserAlerts();
     if (produced.triggeredCount !== 605) throw new Error('Trigger fixture is incomplete');
     ${mount}
@@ -87,7 +87,7 @@ test('saved notifications deliver while an unrelated market evaluation is waitin
       const {evaluateBrowserAlerts}=await import('/src/modules/research/browserResearch.ts');
       const rule={symbol:'BTC/USDT',name:'Stored',metric:'price',operator:'gt',threshold:100,notificationChannels:['in_app'],configuration:{once:true}};
       await api.createAlert(rule);
-      window.fetch=async()=>new Response(JSON.stringify({BTCUSDT:{price:200}}));
+      window.fetch=async()=>new Response(JSON.stringify({'BINANCE:SPOT:BTC/USDT':{price:200}}));
       await evaluateBrowserAlerts();
       await api.createAlert({...rule,name:'Still checking',configuration:{once:false}});
       let finish,requested=false;

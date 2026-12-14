@@ -18,10 +18,10 @@ def initial():
                     widths=[0.]*240, allow=0, run=0, waiting=0))
 
 
-def _channel(s, m, n, o, h, l, c):
+def _channel(s, m, n, o, h, minute_low, c):
     rows = s["recent"]
     s["hour"] = s.get("hour", c) + EMA50*(c-s.get("hour", c))
-    rows.append([o, h, l, c, 0., 0., False])
+    rows.append([o, h, minute_low, c, 0., 0., False])
     if len(rows) > 10:
         rows.pop(0)
     if n < 5:
@@ -59,18 +59,18 @@ def _range(queues, start, m, high, low):
     return queues[0][0][1], queues[1][0][1]
 
 
-def update(s, m, o, h, l, c, refs):
+def update(s, m, o, h, minute_low, c, refs):
     """Consume one confirmed minute. References end exactly 15, 30 and 90 days earlier."""
     s["count"] += 1
     n = s["count"]
-    _channel(s["channel"], m, n, o, h, l, c)
+    _channel(s["channel"], m, n, o, h, minute_low, c)
     s["ema"] = s.get("ema", c) + EMA60*(c-s.get("ema", c))
     for width, field in ((10*DAY, "exit_range"), (20*DAY, "entry_range")):
         q = s["windows"][str(width)]
         if n > width:
             s[field] = [q[0][0][1], q[1][0][1]]
-        _range(q, m-width+1, m, h, l)
-    high, low = _range(s["windows"]["240"], m-239, m, h, l)
+        _range(q, m-width+1, m, h, minute_low)
+    high, low = _range(s["windows"]["240"], m-239, m, h, minute_low)
     ix = m%240
     prev, s["closes"][ix] = s["closes"][ix], c
     if n >= 240:

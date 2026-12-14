@@ -51,10 +51,16 @@ class TradeSignalEvaluationRuntime:
             resolved = 0
             unavailable = 0
             for signal in candidates:
-                if not force and signal["outcomeStatus"] not in {"pending", "unavailable"}:
-                    continue
                 try:
-                    payload = await self._evaluate_signal(signal, evaluated_at)
+                    resolved_before = signal["outcomeStatus"] not in {"pending", "unavailable"}
+                    if resolved_before:
+                        returns = await self._forward_only(signal, evaluated_at)
+                        if not returns:
+                            unavailable += 1
+                            continue
+                        payload = {"forwardReturns": returns, "evaluatedAt": evaluated_at}
+                    else:
+                        payload = await self._evaluate_signal(signal, evaluated_at)
                     await run_database(
                         lambda signal_id=signal["id"], payload=payload: self._repository.record_evaluation(
                             signal_id,
@@ -62,9 +68,9 @@ class TradeSignalEvaluationRuntime:
                         )
                     )
                     evaluated += 1
-                    if payload["outcomeStatus"] in {"target_hit", "stop_hit", "ambiguous", "expired"}:
+                    if payload.get("outcomeStatus") in {"target_hit", "stop_hit", "ambiguous", "expired"}:
                         resolved += 1
-                    if payload["outcomeStatus"] == "unavailable":
+                    if payload.get("outcomeStatus") == "unavailable":
                         unavailable += 1
                 except Exception as exc:
                     unavailable += 1
@@ -77,11 +83,50 @@ class TradeSignalEvaluationRuntime:
                 unavailableCount=unavailable,
             )
 
+    async def _forward_only(self, signal, evaluated_at):
+        start = signal.get("entryTime")
+        price = self._number(signal.get("entry"))
+        if not start or not price or signal.get("side") not in {"long", "short"}:
+            return {}
+        now = int(evaluated_at.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        due = {name: start + duration for name, duration in self._HORIZONS_MS.items()
+               if start + duration <= now and signal.get("forwardReturns", {}).get(name) is None}
+        if not due:
+            return {}
+        interval = "1h" if start % 3_600_000 == 0 else "1m"
+        history = await self._market_query.get_full_history(
+            symbol=signal["symbol"], timeframe=interval,
+            start_date=datetime.fromtimestamp(start/1000, timezone.utc).date().isoformat(),
+            end_date=datetime.fromtimestamp(max(due.values())/1000, timezone.utc).date().isoformat(),
+            fetch_policy="hydrate")
+        if not history.coverage.complete and not history.coverage.missing_ranges:
+            return {}
+        results = {}
+        cursor = start
+        ends = {end: name for name, end in due.items()}
+        for candle in sorted(history.items, key=lambda row: row.timestamp):
+            if candle.timestamp < start:
+                continue
+            if candle.timestamp != cursor:
+                break
+            cursor = candle_end_ms(cursor, interval)
+            if any(gap.start_ts < cursor and gap.end_ts > start for gap in history.coverage.missing_ranges):
+                break
+            if cursor in ends and self._number(candle.close):
+                direction = 1 if signal["side"] == "long" else -1
+                results[ends[cursor]] = round((float(candle.close)/price - 1) * direction * 100, 6)
+            if cursor >= max(ends):
+                break
+        return results
+
     async def _evaluate_signal(
         self,
         signal: dict[str, Any],
         evaluated_at: datetime,
     ) -> dict[str, Any]:
+        interval = signal.get("marketSnapshot", {}).get("evaluationTimeframe")
+        if interval == "1m":
+            signal = {**signal, "timeframe": interval}
         entry = self._number(signal.get("entry"))
         target = self._number(signal.get("target"))
         stop = self._number(signal.get("stop"))

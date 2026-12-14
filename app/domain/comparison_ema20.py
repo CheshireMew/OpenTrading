@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import math
 
+from app.domain.comparison_broker import empty_account
+from app.domain.comparison_valuation import mark_account
+
 KEY = "ema20_5m"
 STEP = 300_000
 MINUTE = 60_000
@@ -22,7 +25,6 @@ class Ema20Forward:
 
     @classmethod
     def attach(cls, broker, *, started_at, price, warmup):
-        from app.domain.strategy_comparison import empty_account
 
         if KEY in broker.state:
             return cls(broker)
@@ -45,9 +47,7 @@ class Ema20Forward:
     def _mark(self, price, at):
         a, s = self.account, self.state
         s["price"], s["observed_at"] = price, max(s["observed_at"], at)
-        value = a["cash"] + a["quantity"] * price
-        a["peak"] = max(a["peak"], value)
-        a["max_drawdown_pct"] = max(a["max_drawdown_pct"], (1 - value / a["peak"]) * 100)
+        mark_account(a, price)
 
     def _close5(self, bar, *, trade):
         s, a = self.state, self.account

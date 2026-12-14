@@ -178,7 +178,7 @@ async def test_sparse_chain_history_uses_actual_records_without_assuming_cached_
     client.rows = [client.rows[-1], [opening, 100, 103, 99, 101, 10]]
     # After the short live-tail TTL, a newly observed trade must refresh the tape.
     from types import SimpleNamespace
-    import app.services.chart_workspace_market as module
+    import app.services.chart_bar_service as module
 
     clock = time.monotonic
     monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock() + 3))

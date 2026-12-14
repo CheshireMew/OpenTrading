@@ -9,6 +9,17 @@ from config.settings import BASE_DIR as ROOT
 
 
 BUNDLED_LIBRARIES = (
+    "frontend/src/modules/chartData/equityAlias.mjs",
+    "frontend/src/modules/chartData/barSearch.mjs",
+    "frontend/src/modules/chartData/profileSettings.mjs",
+    "frontend/src/modules/chartData/chartSeriesContext.mjs",
+    "frontend/src/modules/chartData/footprint.mjs",
+    "frontend/src/modules/chartData/intervals.mjs",
+    "frontend/src/modules/chartData/pineHistory.mjs",
+    "frontend/src/modules/chartData/pineLibrarySyntax.mjs",
+    "frontend/src/modules/chartData/priceCharts.mjs",
+    "frontend/src/modules/chartData/tickCoordinates.mjs",
+    "frontend/src/modules/chartData/timeSeriesMomentum.mjs",
     "frontend/src/modules/chartWorkspace/pineInput.mjs",
     "frontend/src/modules/chartWorkspace/pineComputation.mjs",
     "frontend/src/modules/chartWorkspace/strategyAnalysis.mjs",
@@ -20,6 +31,7 @@ BUNDLED_LIBRARIES = (
     "frontend/src/modules/chartWorkspace/priceCharts.mjs",
     "frontend/src/modules/chartWorkspace/pineProfiler.mjs",
     "frontend/src/modules/chartWorkspace/pineLibraries.mjs",
+    "frontend/src/modules/chartWorkspace/pineAst.mjs",
     "frontend/src/modules/chartWorkspace/pineLibraryAst.mjs",
     "frontend/src/modules/chartWorkspace/pineLibrarySyntax.mjs",
     "frontend/src/modules/chartWorkspace/pineLibraries/ziglibV1.mjs",
@@ -31,6 +43,7 @@ BUNDLED_LIBRARIES = (
     "frontend/src/modules/chartWorkspace/pineVaripCompat.mjs",
     "frontend/src/modules/chartWorkspace/pineTickRuntime.mjs",
     "frontend/src/modules/chartWorkspace/pineChartTail.mjs",
+    "frontend/src/modules/chartWorkspace/momentumMinutes.mjs",
     "frontend/src/modules/chartWorkspace/indicatorHistory.mjs",
     "frontend/src/modules/chartWorkspace/pineTickRequests.mjs",
     "frontend/src/modules/chartWorkspace/pineSeedCompat.mjs",

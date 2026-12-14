@@ -1,3 +1,4 @@
+import { chartLoader } from './helpers/chartModule.mjs'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import test from 'node:test'
@@ -13,7 +14,7 @@ function load(name, modules) {
   const code = ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'),
     { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   new Function('require', 'exports', code)(id => id === 'vue' ? vue : id === './locale' ? { cw: key => key } :
-    id === './quoteFreshness' ? load('quoteFreshness', {}) :
+    id === './quoteFreshness' ? chartLoader()('quoteFreshness') :
     id === './watchlistModel' ? load('watchlistModel', {}) :
     id === './pineLibrarySyntax.mjs' ? librarySyntax : id === './pineLibraryCatalog' ? load('pineLibraryCatalog',{'./pineLibraries.mjs':libraryLinker}) :
     id === './indicatorPreferences' ? { preferredPineSettings: () => undefined, bindIndicatorPreferences() {}, rememberChartIndicatorPreferences() {} } :
@@ -161,11 +162,11 @@ function indicatorWorkspace() {
     context: () => ({ addNativeIndicator(type) { added.push(type); workspace.active.add(type) }, stateChanged() { workspace.emit('state:changed') } }) }
   const current = vue.shallowRef(workspace)
   const handlers = new Map()
-  const { createWorkspaceIndicators } = load('workspaceIndicators', {
+  const { createWorkspaceIndicators, watchWorkspaceIndicators } = load('workspaceIndicators', {
     '@luxalgo/vela/plugin': { registerStatePersistence: handler => handlers.set(handler.key, handler) },
   })
   const controller = createWorkspaceIndicators({ workspace: current, onError: error => errors.push(error) })
-  return { controller, workspace, current, c1, c2, cells, added, errors, persistence: handlers.get('opentrading.indicatorShortcuts') }
+  return { controller, workspace, current, c1, c2, cells, added, errors, watchWorkspaceIndicators, persistence: handlers.get('opentrading.indicatorShortcuts') }
 }
 
 test('indicator shortcuts remove disabled studies and restore all instances and their saved periods', () => {
@@ -201,9 +202,16 @@ test('indicator shortcuts remove disabled studies and restore all instances and 
 })
 
 test('indicator shortcuts follow external visibility, removal, active cells and restored charts', () => {
-  const { controller, workspace, current, c1, c2, cells } = indicatorWorkspace()
+  const { controller, workspace, current, c1, c2, cells, watchWorkspaceIndicators } = indicatorWorkspace()
   try {
+    const subscriptions = [workspace.listenerCount(), c1.chart.listenerCount()]
+    const picker = watchWorkspaceIndicators(current)
+    assert.deepEqual([workspace.listenerCount(), c1.chart.listenerCount()], subscriptions)
+    const before = picker.revision.value
     const volume = c1.add('volume')
+    assert.ok(picker.revision.value > before)
+    picker.dispose()
+    assert.deepEqual([workspace.listenerCount(), c1.chart.listenerCount()], subscriptions)
     assert.equal(controller.selected.value.has('volume'), true)
     volume.setVisible(false)
     assert.equal(controller.selected.value.has('volume'), false)

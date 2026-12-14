@@ -1,6 +1,7 @@
 """Bounded, shared host datasets for Pine financial, economic and company events."""
 
 import asyncio
+from app.services.shared_requests import SharedRequests
 import hashlib
 import json
 import time
@@ -30,8 +31,9 @@ class ChartPineData:
             fred_key=settings.FRED_API_KEY,
             user_agent=settings.SEC_USER_AGENT or "OpenTrading research (+https://" + settings.PUBLIC_HOST + ")",
         )
-        self.cache, self.requests = OrderedDict(), {}
-        self.waiters = {}
+        self.cache = OrderedDict()
+        self._reads = SharedRequests()
+        self.requests, self.waiters = self._reads.tasks, self._reads.waiters
 
     async def load(self, kind, symbol, field, period, start, end):
         if start > end:
@@ -41,49 +43,23 @@ class ChartPineData:
         if cached and time.monotonic() - cached[0] < 3600:
             self.cache.move_to_end(identity)
             return cached[1]
-        task = self.requests.get(identity)
-        if task is None:
-            if len(self.requests) >= 32:
-                raise RuntimeError("外部数据正在刷新，请稍后重试")
 
-            async def read():
-                try:
-                    async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS):
-                        data = await run_external_io(lambda: self._load(*identity))
-                except StructuredDataError as exc:
-                    raise RuntimeError("外部数据响应无效，不能用于回测") from exc
-                except (HTTPError, URLError, TimeoutError) as exc:
-                    raise RuntimeError("外部数据接口暂不可用，请稍后重试") from exc
-                except (KeyError, TypeError, OverflowError) as exc:
-                    raise RuntimeError("外部数据格式无效，不能用于回测") from exc
-                self.cache[identity] = (time.monotonic(), data)
-                while len(self.cache) > 32:
-                    self.cache.popitem(last=False)
-                return data
+        async def read():
+            try:
+                async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS):
+                    data = await run_external_io(lambda: self._load(*identity))
+            except StructuredDataError as exc:
+                raise RuntimeError("外部数据响应无效，不能用于回测") from exc
+            except (HTTPError, URLError, TimeoutError) as exc:
+                raise RuntimeError("外部数据接口暂不可用，请稍后重试") from exc
+            except (KeyError, TypeError, OverflowError) as exc:
+                raise RuntimeError("外部数据格式无效，不能用于回测") from exc
+            self.cache[identity] = (time.monotonic(), data)
+            while len(self.cache) > 32:
+                self.cache.popitem(last=False)
+            return data
 
-            task = asyncio.create_task(read())
-            self.requests[identity] = task
-
-            def finished(done):
-                if self.requests.get(identity) is done:
-                    self.requests.pop(identity, None)
-                if not done.cancelled():
-                    done.exception()
-
-            task.add_done_callback(finished)
-        self.waiters[identity] = self.waiters.get(identity, 0) + 1
-        try:
-            return await asyncio.shield(task)
-        finally:
-            remaining = self.waiters[identity] - 1
-            if remaining:
-                self.waiters[identity] = remaining
-            else:
-                self.waiters.pop(identity, None)
-                if not task.done():
-                    task.cancel()
-                    if self.requests.get(identity) is task:
-                        self.requests.pop(identity, None)
+        return await self._reads.run(identity, read, limit=32, busy=lambda: RuntimeError("外部数据正在刷新，请稍后重试"))
 
     def _load(self, kind, symbol, field, period, start, end):
         currency = ""
@@ -162,6 +138,4 @@ class ChartPineData:
         )
 
     async def close(self):
-        for task in self.requests.values():
-            task.cancel()
-        await asyncio.gather(*self.requests.values(), return_exceptions=True)
+        await self._reads.close()

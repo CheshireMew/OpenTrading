@@ -1,6 +1,7 @@
 """Stocks/ETFs with real OHLCV, session boundaries and bounded public reads."""
 
 import asyncio
+from app.services.shared_requests import SharedRequests
 import math
 import re
 import time
@@ -231,8 +232,8 @@ class ChartEquityMarket:
     def __init__(self, client=None):
         self.client = client or EquityChartClient()
         self.symbols = OrderedDict((info.id, (0, info)) for info in equity_defaults())
-        self.requests = {}
-        self.waiters = {}
+        self._reads = SharedRequests()
+        self.requests, self.waiters = self._reads.tasks, self._reads.waiters
         self.search_cache = OrderedDict()
         self.slots = asyncio.Semaphore(4)
         self.closed = False
@@ -243,39 +244,13 @@ class ChartEquityMarket:
     async def _read(self, key, operation):
         if self.closed:
             raise ValueError("股票行情服务已关闭")
-        task = self.requests.get(key)
-        if task is None:
-            if len(self.requests) >= 32:
-                raise MarketDataError("股票行情正在刷新，请稍后重试")
 
-            async def read():
-                async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS):
-                    async with self.slots:
-                        return await run_external_io(operation)
+        async def read():
+            async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS):
+                async with self.slots:
+                    return await run_external_io(operation)
 
-            task = asyncio.create_task(read())
-            self.requests[key] = task
-
-            def finished(done):
-                if self.requests.get(key) is done:
-                    self.requests.pop(key, None)
-                if not done.cancelled():
-                    done.exception()
-
-            task.add_done_callback(finished)
-        self.waiters[task] = self.waiters.get(task, 0) + 1
-        try:
-            return await asyncio.shield(task)
-        finally:
-            remaining = self.waiters[task] - 1
-            if remaining:
-                self.waiters[task] = remaining
-            else:
-                self.waiters.pop(task, None)
-                if not task.done():
-                    task.cancel()
-                    if self.requests.get(key) is task:
-                        self.requests.pop(key, None)
+        return await self._reads.run(key, read, limit=32, busy=lambda: MarketDataError("股票行情正在刷新，请稍后重试"))
 
     def remember(self, info):
         previous = self.symbols.get(info.id)
@@ -461,8 +436,5 @@ class ChartEquityMarket:
 
     async def close(self):
         self.closed = True
-        tasks = list(self.requests.values())
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await self._reads.close()
         await run_external_io(self.client.close)

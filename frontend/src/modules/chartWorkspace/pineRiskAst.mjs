@@ -1,13 +1,8 @@
+import { name, names, parameter, args, children, literal } from './pineAst.mjs'
 // Risk commands configure a strategy independently of conditional execution.
 // Project their simple arguments without executing other statements or orders.
 const copy = value => structuredClone(value)
-const name = node => node?.type === 'Identifier' ? node.name : node?.type === 'MemberExpression' && !node.computed ? name(node.object) + '.' + node.property.name : ''
 const riskCall = node => /^strategy\.risk\.(allow_entry_in|max_cons_loss_days|max_drawdown|max_intraday_filled_orders|max_intraday_loss|max_position_size)$/.test(name(node?.callee))
-const names = node => node?.type === 'Identifier' ? [node.name] : node?.type === 'ArrayPattern' ? node.elements.flatMap(names) : []
-const parameter = node => node.type === 'AssignmentPattern' ? node.left : node
-const args = node => node.arguments ?? node.args ?? []
-const children = node => Object.entries(node).filter(([key]) => !['args', 'id', 'params', 'property'].includes(key)).flatMap(([, value]) => Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : []).filter(value => value && typeof value === 'object')
-const literal = value => ({ type: 'Literal', value, raw: JSON.stringify(value) })
 const member = (object, property) => ({ type: 'MemberExpression', object: { type: 'Identifier', name: object }, property: { type: 'Identifier', name: property }, computed: false })
 
 export function compilePineRiskAst(root) {

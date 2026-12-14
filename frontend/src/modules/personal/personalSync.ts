@@ -1,10 +1,10 @@
 import {ref} from 'vue'
 import {syncRequest as request} from './personalSyncTransport'
 import {ApiRequestError} from '@/api/request'
-import {cw} from '@/modules/chartWorkspace/locale'
+import {cw} from '@/i18n/workspace'
 import type {PersonalSyncState,PersonalSyncBlob,PersonalSyncLimits} from '@/modules/chartWorkspace/generatedContracts'
 import {idbValue,personalTransaction} from './browserDatabase'
-import {SYNC_CONFIG_KEY,SYNC_BASE_PREFIX,readSyncConfiguration,captureSyncData,applySyncData,acknowledgeUnchanged,
+import {SYNC_CONFIG_KEY,SYNC_BASE_PREFIX,SYNC_PENDING_PREFIX,readSyncConfiguration,captureSyncData,applySyncData,acknowledgeUnchanged,
   syncForkKey,forkSyncValue,validateSyncData,type PersonalSyncConfiguration} from './personalSyncData'
 import {createSyncConnection,parseSyncConnection,syncConnectionCode,syncKeys,openSyncManifest,sealSyncManifest,
   packSyncObject,unpackSyncObject,syncValueHash,canonicalSyncValue,type SyncManifest} from './personalSyncCrypto'
@@ -119,7 +119,16 @@ async function synchronize(signal:AbortSignal){
     const base=await personalTransaction(['metadata'],'readonly',tx=>idbValue<SyncHashes|undefined>(tx.objectStore('metadata').get(SYNC_BASE_PREFIX+configuration.vault)))??{}
     const localHashes={...captured.hashes}
     for(const key of captured.programDefaults)if(base[key]===undefined&&remote.objects[key]&&remote.objects[key]!.origin!==configuration.device)delete localHashes[key]
-    const plan=mergeSyncObjects(base,localHashes,remote.objects,configuration.device,syncForkKey,captured.deleted)
+    const pendingKey=SYNC_PENDING_PREFIX+configuration.vault
+    const pending=await personalTransaction(['metadata'],'readonly',tx=>idbValue<{
+      revision:number;manifest:string;local:string
+    }|undefined>(tx.objectStore('metadata').get(pendingKey)))
+    const local=canonicalSyncValue([localHashes,[...captured.deleted].sort()])
+    // Reapply the exact server commit after a crash. A later edit on either
+    // side falls back to merging against the last acknowledged base.
+    const replay=pending&&pending.revision+1===state.revision&&pending.manifest===state.manifest&&pending.local===local
+    const plan=replay?mergeSyncObjects({},{},remote.objects,configuration.device,syncForkKey):
+      mergeSyncObjects(base,localHashes,remote.objects,configuration.device,syncForkKey,captured.deleted)
     const values:Record<string,any>=Object.create(null),manifest:SyncManifest={format:'opentrading-sync',version:1,objects:Object.create(null)}
     const blobs=new Map<string,CachedSyncChunk>(),downloaded=new Map<string,Promise<string>>()
     const read=(id:string)=>{let pending=downloaded.get(id);if(!pending){pending=request<PersonalSyncBlob>(vault+'/blobs/'+id,options).then(value=>value.data);downloaded.set(id,pending)}return pending}
@@ -162,6 +171,9 @@ async function synchronize(signal:AbortSignal){
         }catch(cause){uploading.abort(cause);throw cause}
         finally{signal.removeEventListener('abort',stop)}
         const encrypted=await sealSyncManifest(keys,manifest)
+        await personalTransaction(['metadata'],'readwrite',async tx=>{
+          tx.objectStore('metadata').put({revision:state.revision,manifest:encrypted,local},pendingKey)
+        })
         committed=await request<PersonalSyncState>(vault,{...options,method:'PUT',body:JSON.stringify({expectedRevision:state.revision,manifest:encrypted,blobs:references})})
       }
     }catch(cause){

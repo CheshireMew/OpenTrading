@@ -1,3 +1,4 @@
+import { lowerBound } from '../chartData/barSearch.mjs'
 import {backendTimeframe,isTickTimeframe,periodDuration} from './intervals.mjs'
 import {classifyFootprintBars,estimatedFootprint} from './footprint.mjs'
 import {loadPineTickBars} from './tickData.mjs'
@@ -53,7 +54,6 @@ export function footprintHttpReader(api,info,{signal,fetcher=fetch}={}){
     return bars
   }
 }
-function lowerBound(rows,value,select){let low=0,high=rows.length;while(low<high){const mid=(low+high)>>>1;if(select(rows[mid])<value)low=mid+1;else high=mid}return low}
 export function sourceFootprint(parent,sources,rowSize,settings={},cutoff=Infinity,{confirmedOnly=false}={}){
   const bar=footprintSourceBar(parent)
   if(bar.closeOnly||!(bar.volume>0))return undefined

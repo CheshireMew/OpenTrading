@@ -4,17 +4,19 @@ import math
 
 from app.domain import comparison_clocks as clocks, comparison_structure as structure
 from app.domain.comparison_clocks import MINUTE as M, DAY, MOMENTUM_DAYS
-from app.domain.selected_comparison import _Leg, TRACKED_SLEEVES
+from app.domain.comparison_leg import ComparisonLeg, TRACKED_SLEEVES
 from app.domain.strategy_comparison import ForwardComparison, empty_account, equity, INITIAL, FEE
 
-VERSION = "btc-seven-rolling-20261214"
+FIXED_VERSION = "btc-seven-rolling-20261214"
+VERSION = "btc-seven-rolling-20261215"
 PROFILES = dict(donchian="20d_10d_event_4h_both_dynamic",
                 momentum="15_30_90_ema60_4h_3h_fresh_3atr45_dynamic",
                 neutral="neutral_no_trail_no_impulse",
                 aroon_v2="aroon82_no_trail_no_shock_dynamic",
                 supertrend="supertrend_momentum_exit_veto_dynamic",
                 ema20_5m="event_phase_atr_stop125_cooldown",
-                structure_1h="three_fix_fixed_10000")
+                structure_1h="three_fix_full_equity")
+FIXED_PROFILES = dict(PROFILES, structure_1h="three_fix_fixed_10000")
 DYNAMIC = {"donchian", "momentum", "aroon_v2", "supertrend"}
 EMA = "ema20_5m"
 PATTERN = structure.KEY
@@ -22,8 +24,8 @@ KEYS = (*TRACKED_SLEEVES[:-1], PATTERN, "buy_hold")
 WARM_MINUTES = 1500*240
 
 
-def initial(key):
-    return structure.NOTIONAL if key == PATTERN else INITIAL
+def initial(key, version=VERSION):
+    return 10_000. if key == PATTERN and version == FIXED_VERSION else INITIAL
 
 
 def _price(ep, side, dist):
@@ -42,9 +44,9 @@ def size_fraction(close, atr, ep, side):
 
 
 def check_bar(row, expected):
-    t, o, h, l, c, v = row
-    if (t != expected or t%M or not all(math.isfinite(x) and x > 0 for x in (o,h,l,c))
-            or l > min(o,c) or h < max(o,c) or not math.isfinite(v) or v < 0):
+    t, o, h, low, c, v = row
+    if (t != expected or t%M or not all(math.isfinite(x) and x > 0 for x in (o,h,low,c))
+            or low > min(o,c) or h < max(o,c) or not math.isfinite(v) or v < 0):
         raise ValueError(f"BTC 分钟行情缺失或无效，预期 {expected}，收到 {t}")
 
 
@@ -58,7 +60,7 @@ class SevenComparison(ForwardComparison):
         self.fills = []
         self.legs = {}
         for key, item in self.state["legs"].items():
-            leg = _Leg(item)
+            leg = ComparisonLeg(item)
             leg.tracking_exits = True
             leg.signal_exit_only = True
             leg.state["accounts"][key] = self.state["accounts"][key]
@@ -69,7 +71,7 @@ class SevenComparison(ForwardComparison):
     def seed(cls, started_at, price, warmup):
         if len(warmup) < 92*DAY or warmup[0][0]%(240*M) or warmup[-1][0]+M != started_at//M*M:
             raise ValueError("BTC 分钟预热区间不完整")
-        legs = {k:_Leg.begin(k, 82 if k=="aroon_v2" else None, started_at, price, []).state
+        legs = {k:ComparisonLeg.begin(k, 82 if k=="aroon_v2" else None, started_at, price, []).state
                 for k in ("neutral","aroon_v2","supertrend")}
         state = dict(recipe_version=VERSION, profiles=PROFILES.copy(), initial=INITIAL,
                      started_at=started_at, price=price, observed_at=started_at, stopped_at=None,
@@ -108,12 +110,9 @@ class SevenComparison(ForwardComparison):
         if k in DYNAMIC:
             s = self.state["clocks"]
             size *= size_fraction(s["close"], s["atr"], px, d)
-        if k == PATTERN:
-            size = structure.NOTIONAL
-            stop = distance
-        elif k == EMA:
+        if k in (PATTERN, EMA):
             size /= 1+FEE
-            stop = px*(1-d*.0125)
+            stop = distance if k == PATTERN else px*(1-d*.0125)
         else:
             stop = _price(px, d, distance)
         a.update(entry_price=px, entry_equity=capital, stop=stop, extreme=px, initial_distance=distance,
@@ -157,9 +156,9 @@ class SevenComparison(ForwardComparison):
                 leg._signals(b)
 
     def _confirmed(self, row, refs, active):
-        t, o, h, l, c, v = row
+        t, o, h, low, c, v = row
         s = self.state
-        clocks.update(s["clocks"], t//M, o,h,l,c, refs)
+        clocks.update(s["clocks"], t//M, o,h,low,c, refs)
         s["through"] = t
         for length in (60, 240):
             width = length*M
@@ -167,11 +166,11 @@ class SevenComparison(ForwardComparison):
                 continue
             key = str(length)
             if t%width == 0:
-                s["agg"][key] = dict(time=t, open=o, high=h, low=l, close=c, volume=v,
+                s["agg"][key] = dict(time=t, open=o, high=h, low=low, close=c, volume=v,
                                      closeTime=t+width, closed=True)
             else:
                 b = s["agg"][key]
-                b.update(high=max(h,b["high"]), low=min(l,b["low"]), close=c, volume=b["volume"]+v)
+                b.update(high=max(h,b["high"]), low=min(low,b["low"]), close=c, volume=b["volume"]+v)
             if (t+M)%width:
                 continue
             b = s["agg"][key]
@@ -202,7 +201,7 @@ class SevenComparison(ForwardComparison):
 
     def process_minute(self, row, refs, *, closed=True, observed_at=None):
         s = self.state
-        t, o, h, l, c, _ = row
+        t, o, h, low, c, _ = row
         if t <= s["through"]:
             return
         check_bar(row, s["through"]+M)
@@ -230,10 +229,10 @@ class SevenComparison(ForwardComparison):
                 if a["quantity"]:
                     stop = a["stop"]
                     long = a["quantity"] > 0
-                    if (l <= stop*(1+eps) if long else h >= stop*(1-eps)):
+                    if (low <= stop*(1+eps) if long else h >= stop*(1-eps)):
                         self._close(k, stop, at, "stop")
                     elif k == EMA:
-                        a["extreme"] = max(a["extreme"],h) if long else min(a["extreme"],l)
+                        a["extreme"] = max(a["extreme"],h) if long else min(a["extreme"],low)
         if closed:
             self._confirmed(row, refs, True)
         self.mark(c, at)

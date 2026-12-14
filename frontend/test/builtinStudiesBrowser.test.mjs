@@ -132,7 +132,7 @@ test('catalog searches Chinese and English, filters groups and favorites, and bu
       } finally { app.unmount() }
     }
     const result = await page.evaluate('return (' + scenario.toString() + ')()')
-    assert.equal(result.builtins, 44); assert.equal(result.total, 56)
+    assert.equal(result.builtins, 45); assert.equal(result.total, 57)
     assert.deepEqual(result.en, result.zh); assert.ok(result.zh[0].includes('一目'))
     assert.deepEqual(result.favorite, result.zh); assert.equal(result.mineBefore, 0)
     assert.ok(result.volatility.some(x => x.includes('BBW'))); assert.ok(result.volatility.every(x => !x.includes('KAMA')))

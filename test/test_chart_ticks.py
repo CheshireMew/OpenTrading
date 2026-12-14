@@ -101,7 +101,7 @@ def market(rows, monkeypatch, *, now=None):
         return info
 
     service = ChartTickMarket(resolve, venue)
-    service._weight_per_second = 1000000000
+    service.history._weight_per_second = 1000000000
     return info, venue, service
 
 
@@ -245,7 +245,7 @@ async def test_session_hint_is_verified_against_individual_timestamps_before_use
     info, venue, service = market(rows, monkeypatch)
     venue.hint = 12
     try:
-        found = await service._first_at(info.symbol, DAY_START + 7, await service._latest(info.symbol))
+        found = await service.history.first_at(info.symbol, DAY_START + 7, await service.history.latest(info.symbol))
         assert found == 7
     finally:
         await service.close()

@@ -92,7 +92,7 @@ import {periodSettings} from '@/modules/chartWorkspace/customPeriods'
 import {supportsTimeframe} from '@/modules/chartWorkspace/intervals.mjs'
 import {chartSeriesForStyle,chartSeriesBars,chartPointLogical,type ChartSeriesSettings} from '@/modules/chartWorkspace/chartSeriesContext.mjs'
 import {WorkspaceRenderer} from '@/modules/chartWorkspace/chartPresentation'
-const pushError=computed(()=>webPushError.value?(['pushPermissionRequired','pushTooManyRules','pushTechnicalUnavailable','pushPayloadTooLarge'].includes(webPushError.value)?cw(webPushError.value):cw('pushSyncFailed')+' '+webPushError.value):'')
+import { pushError } from '@/modules/chartWorkspace/pushError'
 import type {ChartBar} from '@/modules/chartWorkspace/api'
 import type {PriceChartBar} from '@/modules/chartWorkspace/priceCharts.mjs'
 

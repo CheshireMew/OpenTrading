@@ -4,7 +4,9 @@ from collections import defaultdict
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from datetime import timezone
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.exc import IntegrityError
 
 from app.domain.research import ResearchNotFoundError, ResearchRevisionConflictError
 from app.infra.db.database import DatabaseRuntime
@@ -18,10 +20,22 @@ class TradeSignalRepository:
         self._database_runtime = database_runtime
 
     def create_signal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        payload = dict(payload)
+        identity = payload.pop("id", None)
+        try:
+            return self._insert(payload, identity)
+        except IntegrityError:
+            if not identity:
+                raise
+            return self.get_signal(identity)
+
+    def _insert(self, payload, identity):
         with write_session(self._database_runtime, ResearchRevisionConflictError) as session:
+            if identity and (saved := session.get(TradeSignalRecord, identity)) is not None:
+                return self._payload(saved)
             now = utc_now_naive()
             row = TradeSignalRecord(
-                id=uuid4().hex,
+                id=identity or uuid4().hex,
                 version=1,
                 created_at=now,
                 updated_at=now,
@@ -87,7 +101,12 @@ class TradeSignalRepository:
             if signal_id:
                 statement = statement.where(TradeSignalRecord.id == signal_id)
             else:
-                statement = statement.where(TradeSignalRecord.outcome_status.in_(("pending", "unavailable")))
+                now = int(utc_now_naive().replace(tzinfo=timezone.utc).timestamp()*1000)
+                due = [and_(TradeSignalRecord.entry_time <= now - hours * 3_600_000,
+                            TradeSignalRecord.forward_returns[key].as_float().is_(None))
+                       for key, hours in (("1h", 1), ("4h", 4), ("24h", 24), ("7d", 168))]
+                statement = statement.where(or_(TradeSignalRecord.outcome_status.in_(("pending", "unavailable")),
+                                                and_(TradeSignalRecord.entry_time > 0, or_(*due))))
             rows = list(session.scalars(statement.order_by(TradeSignalRecord.created_at)))
             return [self._payload(row) for row in rows]
 
@@ -107,7 +126,14 @@ class TradeSignalRepository:
             }
             for source_key, target_key in mapping.items():
                 if source_key in payload:
-                    setattr(row, target_key, payload[source_key])
+                    if source_key == "forwardReturns":
+                        values = dict(row.forward_returns or {})
+                        for name, value in payload[source_key].items():
+                            if value is not None or name not in values:
+                                values[name] = value
+                        row.forward_returns = values
+                    elif previous in {"pending", "unavailable"} or source_key == "evaluatedAt":
+                        setattr(row, target_key, payload[source_key])
             row.updated_at = utc_now_naive()
             if row.outcome_status != previous and row.outcome_status not in {"pending", "unavailable"}:
                 now = row.evaluated_at or utc_now_naive()

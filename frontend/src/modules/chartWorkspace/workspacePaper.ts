@@ -4,7 +4,7 @@ import type { LiveQuote } from './provider'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { chartApi, BASE, type ChartSymbol } from './api'
 import { ReplayAccount, type Side, type OrderKind, type OrderProtection } from './replayModel'
-import { quantityForAmount,quantityForOrder } from './replayQuantity'
+import { sizeTrade, roundToTick } from './replayQuantity'
 import { cw } from './locale'
 import { freshObservation } from './quoteFreshness'
 import type { PaperJournal } from './paperJournal'
@@ -49,6 +49,8 @@ export function createWorkspacePaper(deps: {
   let marginCallBusy=false
   function settleCross(unit:string,time:number){
     if(marginCallBusy)return
+    const {equity,maintenance}=crossPortfolio(unit)
+    if(equity>maintenance+Math.max(1,Math.abs(maintenance))*1e-10)return
     marginCallBusy=true
     try{
       for(const target of group(unit))if(target.margin.mode!=='isolated')target.cancelAll(time)
@@ -79,7 +81,10 @@ export function createWorkspacePaper(deps: {
       accounts.set(info.id, target)
       contexts.set(info.id, { mode: 'paper', sessionId: 'paper:' + info.id, symbol: info, timeframe: saved?.timeframe ?? deps.timeframe.value })
       const unit = capitalUnit(info)
-      if (balances.value[unit] === undefined && saved?.initialBalance) balances.value[unit] = saved.initialBalance
+      if (saved?.initialBalance && (balances.value[unit] === undefined || ['open','pending'].includes(saved.state))) {
+        balances.value[unit] = saved.initialBalance
+        for(const sibling of group(unit))sibling.initialBalance=saved.initialBalance
+      }
       target.initialBalance = balances.value[unit] ?? DEFAULT_PAPER_CAPITAL
       target.availableFunds = () => capitalFor(unit,target.margin.mode==='cross').available
       target.marginPortfolio=()=>crossPortfolio(unit)
@@ -272,15 +277,12 @@ export function createWorkspacePaper(deps: {
       finally { loading.value = false; if (!deps.journal!.available.value) initialization = undefined }
     })()
   }
-  function roundedPrice(price: number) {
-    const tick = Number(symbol.value?.metadata?.mintick) || 0.00000001
-    return Number((Math.round(price / tick) * tick).toPrecision(12))
-  }
+  const roundedPrice = (price: number) => roundToTick(price, symbol.value?.metadata?.mintick)
   function setInitialBalance(value: number) {
     error.value = ''
     if (!capital.value.canConfigure) { error.value = cw('paperCapitalLocked'); return false }
     if (!Number.isFinite(value) || value <= 0 || value + capital.value.realized < 0) { error.value = cw('paperInvalidCapital'); return false }
-    const unit = capitalUnit(symbol.value), next = { ...balances.value, [unit]: value }
+    const unit = capitalUnit(symbol.value), next = { ...balances.value, ...readPaperCapital(), [unit]: value }
     try { writePaperCapital(next) } catch { error.value = cw('paperCapitalSaveFailed'); return false }
     balances.value = next
     for (const target of group(unit)) target.initialBalance = value
@@ -302,7 +304,23 @@ export function createWorkspacePaper(deps: {
     try{writeMargin(symbol.value,value)}catch{error.value=cw('paperCostsSaveFailed');return false}
     ensure(symbol.value).margin={...value};return true
   }
-  async function place(side: Side, kind: OrderKind, price: number, protection: OrderProtection = {}) {
+  function guarded<T>(operation:()=>Promise<T>) {
+    const info=symbol.value
+    if(!info||!deps.journal)return operation()
+    return deps.journal.withCapital(capitalUnit(info),async()=>{
+      if(disposed||deps.symbolId.value!==info.id)return false
+      const unit=capitalUnit(info),stored=readPaperCapital()[unit]
+      if(stored!==undefined&&stored!==balances.value[unit]&&capitalFor(unit).canConfigure){
+        balances.value[unit]=stored
+        for(const target of group(unit))target.initialBalance=stored
+      }
+      return operation()
+    }).catch(cause=>{error.value=cause instanceof Error?cause.message:String(cause);return false})
+  }
+  function place(side: Side, kind: OrderKind, price: number, protection: OrderProtection = {}) {
+    return guarded(()=>placeOrder(side,kind,price,protection))
+  }
+  async function placeOrder(side: Side, kind: OrderKind, price: number, protection: OrderProtection) {
     const info = symbol.value, cell = deps.workspace.value?.active, budget = amount.value
     const existingPosition = account().position
     const plan = { ...protection }
@@ -321,8 +339,11 @@ export function createWorkspacePaper(deps: {
       target??=ensure(info)
       if(!target.position&&!target.pendingOrders.length){target.costs=readCosts(info);target.margin=readMargin(info);target.pointValue=Number(info.metadata?.pointvalue??1)}
       const entryPrice = kind === 'market' ? current.price : roundedPrice(price)
-      const settings = costs.value,step=Number(info.metadata?.mincontract)
-      const quantity = existingPosition?.side === -side?quantityForAmount(budget,entryPrice,step,target.pointValue):quantityForOrder(budget,side,kind,entryPrice,current.price,settings,margin.value,step,target.liquidity,target.pointValue)
+      const quantity = sizeTrade({
+        amount: budget, side, kind, price: entryPrice, current: current.price, position: existingPosition,
+        costs: costs.value, margin: margin.value, minContract: info.metadata?.mincontract,
+        pointValue: target.pointValue, liquidity: target.liquidity,
+      })
       if (!(quantity > 0)) { error.value = cw('replayInvalidOrder'); return false }
       if (disposed || deps.symbolId.value !== info.id) return false
       contexts.set(info.id, { mode: 'paper', sessionId: 'paper:' + info.id, symbol: info, timeframe: deps.timeframe.value })
@@ -337,7 +358,8 @@ export function createWorkspacePaper(deps: {
     } catch (cause) { if (!disposed&&deps.symbolId.value===info.id) error.value = cause instanceof Error ? cause.message : String(cause); return false }
     finally { loading.value = false }
   }
-  async function close(quantity?: number) {
+  function close(quantity?: number) { return guarded(()=>closeOrder(quantity)) }
+  async function closeOrder(quantity?: number) {
     const info = symbol.value, target = account(), position = target.position
     if (disposed || loading.value || !info || !position) return false
     loading.value = true; error.value = ''

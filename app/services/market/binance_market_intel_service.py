@@ -20,6 +20,7 @@ class BinanceMarketIntelService:
         snapshot_service: BinanceMarketSnapshotService | None = None,
         cache_service: CacheServicePort | None = None,
     ) -> None:
+        self.remote = None
         spot_client = BinanceApiSupport(
             base_url=settings.BINANCE_PUBLIC_BASE_URL,
             cache_namespace="binance:spot",

@@ -112,6 +112,10 @@ def read_endpoint(url):
         component = payload.get('components', {}).get('background_runtime')
         if isinstance(component, dict) and component.get('status') == 'failed':
             raise RuntimeError('后台启动失败，请查看上面的 [后台] 日志。')
+        if (status == 503 and isinstance(component, dict) and component.get('status') == 'ready'
+                and payload.get('components', {}).get('database') == 'ready'
+                and detail in {'Initial market indicator collection has not succeeded', 'Binance market snapshot is not ready'}):
+            return True, '本地功能已就绪，' + HEALTH_DETAILS[detail]
     except (ValueError, AttributeError):
         detail = f'HTTP {status}'
     return False, HEALTH_DETAILS.get(detail, detail)
@@ -213,7 +217,7 @@ class Launcher:
             if ready and needs_background and not self.background_ready.is_set():
                 ready, detail = False, '等待本次后台进程完成首次采集'
             if ready:
-                self.log.write('启动', f'{label}已就绪。')
+                self.log.write('启动', f'{label}已就绪。' if detail == '就绪' else detail)
                 return
             if detail != previous or time.monotonic() - last_report >= 10:
                 self.log.write('等待', f'{label}：{detail}')

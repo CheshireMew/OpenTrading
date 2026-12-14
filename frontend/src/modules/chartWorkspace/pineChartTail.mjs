@@ -55,16 +55,22 @@ export async function runPineWindow(options, run) {
   if (!current || !current.ctx._varSnapshot ||
       current.pine.data.at(-1)?.closed !== false ||
       current.pine.data.at(-1)?.openTime !== klines[0]?.openTime) {
+    if (window.minutes) await window.minutes(klines, true)
     const result = await run()
     window.current = { ...result, source }
     return projection(window)
   }
   const { pine, ctx } = current
+  if (window.minutes) await window.minutes(klines, false)
   // Secondary calls retain the original provider, including its closures.
   // Refresh it even for a secondary-only event with unchanged hourly OHLC.
   Object.assign(current.source, source)
   if (Array.isArray(ctx.alerts)) ctx.alerts.length = 0
   if (Array.isArray(ctx.warnings)) ctx.warnings.length = 0
-  await pine.updateTail(ctx)
+  // updateTail rolls back to the forming primary candle. Literal lower-timeframe
+  // tuples only need the minutes in that candle and any candles appended since.
+  window.refreshFrom = klines[0].openTime
+  try { await pine.updateTail(ctx) }
+  finally { window.refreshFrom = undefined }
   return projection(window)
 }

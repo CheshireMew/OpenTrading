@@ -127,6 +127,7 @@
 </template>
 
 <script setup lang="ts">
+import { liquidityFormat } from '@/modules/market/liquidityFormat'
 import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
 import SignalLabChart from '@/components/market/SignalLabChart.vue'
@@ -174,11 +175,7 @@ const dateText = (value: string) => {
   const date = value.slice(0, 10)
   return locale.value === 'zh-CN' ? date.replace(/-/g, '/') : date
 }
-const n = (value: number | null | undefined, decimals = 2) => typeof value === 'number' && Number.isFinite(value)
-  ? value.toLocaleString(locale.value, { maximumFractionDigits: decimals })
-  : '—'
-const pct = (value: number | null | undefined) => value == null ? '—' : `${n(value, 1)}%`
-const signed = (value: number | null | undefined, decimals = 2) => value != null && value > 0 ? `+${n(value, decimals)}` : n(value, decimals)
+const { n, pct, signed } = liquidityFormat(locale)
 const environmentPanels = computed(() => {
   const assessment = liquidity.value?.assessment
   if (!assessment) return []

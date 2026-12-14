@@ -32,7 +32,7 @@ const velaPatchRevision = createHash('sha256').update(readFileSync(new URL('../.
   .update(readFileSync(new URL('../../scripts/vela-feedback.mjs', import.meta.url)))
   .update(readFileSync(new URL('../../scripts/vela-navigation.mjs', import.meta.url)))
   .update(readFileSync(new URL('../../scripts/vela-price-charts.mjs', import.meta.url)))
-  .update(readFileSync(new URL('../../src/modules/chartWorkspace/tickCoordinates.mjs', import.meta.url)))
+  .update(readFileSync(new URL('../../src/modules/chartData/tickCoordinates.mjs', import.meta.url)))
   .update(readFileSync(new URL('../../scripts/vela-pine-price-charts.mjs', import.meta.url)))
   .update(readFileSync(new URL('../../scripts/vela-second-intervals.mjs', import.meta.url)))
   .update(readFileSync(new URL('../../scripts/vela-tick-charts.mjs', import.meta.url)))

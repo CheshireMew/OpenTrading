@@ -10,17 +10,32 @@ import time
 from urllib.parse import parse_qsl, urlencode
 
 import httpx
-from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
-from starlette.routing import compile_path
+from dataclasses import dataclass
 
+from app.application.errors import RemoteDataUnavailable
 from app.infra.persistence.remote_data_cache import RemoteDataCache, RemoteSnapshot
 
 LOGGER = logging.getLogger(__name__)
 RELAY_HEADER = "x-opentrading-data-relay"
 
 
-class RemoteDataGateway:
+def _pending(content):
+    try:
+        data = json.loads(content)
+        status = data.get("refresh_status") or {}
+        return any(status.get(field) is False for field in ("monitor_ready", "snapshot_ready", "boards_ready"))
+    except (ValueError, AttributeError, TypeError):
+        return True
+
+
+@dataclass(frozen=True)
+class UpstreamRejection:
+    content: bytes
+    status_code: int
+    headers: dict[str, str]
+
+
+class RemoteDataSource:
     def __init__(
         self,
         origin: str,
@@ -85,13 +100,13 @@ class RemoteDataGateway:
             if offset:
                 await asyncio.sleep(4)
             await asyncio.gather(
-                *(self.read(*request, force=True, _periodic=True) for request in requests[offset : offset + 4])
+                *(self.snapshot(*request, force=True, _periodic=True) for request in requests[offset : offset + 4])
             )
 
     def _remember(self, method, path, query, body, route_name, *, touch=True):
         params = dict(parse_qsl(query, keep_blank_values=True))
         bounded = any(params.get(field) for field in ("end", "before", "until", "to"))
-        mutable = method == "GET" and not path.endswith("/history") and not bounded
+        mutable = method == "GET" and not path.endswith(("/history", "/observations", "/market/snapshot")) and not bounded
         query = urlencode(sorted(params.items()))
         url = self.origin + path + ("?" + query if query else "")
         identity = self.origin + path + "?" + query
@@ -120,29 +135,34 @@ class RemoteDataGateway:
             await self.client.aclose()
             self.client = None
 
-    async def read(
+    async def snapshot(
         self, method: str, path: str, query: str, body: bytes, route_name: str, *, force=False, _periodic=False
-    ) -> Response:
+    ) -> RemoteSnapshot | UpstreamRejection:
         key, url, mutable, active = self._remember(method, path, query, body, route_name, touch=not _periodic)
         snapshot = await asyncio.to_thread(self.cache.get, key)
+        age = self.clock() - snapshot.attempted_at if snapshot else 0
+        # Failed first reads, persisted errors and pending pages are never
+        # immutable. Observation requests are live and only cached on demand.
+        transient = snapshot and (snapshot.error or snapshot.content is None)
+        pending = snapshot and not transient and path.endswith("/market/page") and _pending(snapshot.content)
+        realtime = path.endswith(("/market/observations", "/market/snapshot")) or route_name == "market_page"
         if (
             force
             or snapshot is None
-            or (
-                (method != "GET" or mutable and (self.periodic is None or not active))
-                and self.clock() - snapshot.attempted_at >= self.refresh_seconds
-            )
+            or age < 0
+            or (transient and age >= 5)
+            or (pending and age >= 2)
+            or (realtime and age >= 5)
+            or (not path.endswith("/history") and (not mutable or self.periodic is None or not active)
+                and age >= self.refresh_seconds)
         ):
             task = self.inflight.get(key)
             if task is None:
                 task = asyncio.create_task(self._fetch(key, method, url, body), name="remote-data-update")
                 self.inflight[key] = task
                 task.add_done_callback(lambda done: self.inflight.pop(key, None))
-            result = await asyncio.shield(task)
-            if isinstance(result, Response):
-                return result
-            snapshot = result
-        return self._render(snapshot, route_name)
+            return await asyncio.shield(task)
+        return snapshot
 
     async def _fetch(self, key, method, url, body):
         if self.client is None:
@@ -173,7 +193,11 @@ class RemoteDataGateway:
                     if key in upstream.headers
                 }
                 if upstream.status_code != 200:
-                    return Response(content, upstream.status_code, headers=headers)
+                    return UpstreamRejection(content, upstream.status_code, headers)
+            if "json" in headers.get("content-type", "") or "/api/v1/" in url:
+                data = json.loads(content)
+                if not isinstance(data, (dict, list)):
+                    raise ValueError("服务器数据格式错误")
             now = self.clock()
             await asyncio.to_thread(self.cache.save, key, content, headers, now)
             return RemoteSnapshot(content, headers, now, now, None)
@@ -181,50 +205,15 @@ class RemoteDataGateway:
             LOGGER.warning("remote_data_update_failed url=%s error=%s", url, type(exc).__name__)
             message = "服务器数据更新失败，保留上次结果；稍后自动重试。"
             await asyncio.to_thread(self.cache.failed, key, message, self.clock())
-            return await asyncio.to_thread(self.cache.get, key)
+            return (await asyncio.to_thread(self.cache.get, key)
+                    or RemoteSnapshot(None, {}, 0, self.clock(), message))
 
-    def _render(self, snapshot: RemoteSnapshot, route_name: str) -> Response:
-        headers = {
-            **snapshot.headers,
-            "Cache-Control": "no-store",
-            "X-OpenTrading-Data-Source": self.origin,
-            "X-OpenTrading-Data-Updated-At": str(int(snapshot.updated_at * 1000)),
-            "X-OpenTrading-Data-Stale": "true" if snapshot.error else "false",
-        }
-        if snapshot.content is None:
-            return JSONResponse({"detail": "暂时无法读取服务器数据，请稍后重试。"}, 503, headers=headers)
-        content = snapshot.content
-        if route_name == "get_strategy_comparison":
-            data = json.loads(content)
-            data.update(refresh_interval_seconds=self.refresh_seconds, can_start=False, can_stop=False)
-            if snapshot.error:
-                data["last_error"] = "；".join(filter(None, (data.get("last_error"), snapshot.error)))
-            content = json.dumps(data, ensure_ascii=False).encode()
-            headers.pop("etag", None)
-        return Response(content, headers=headers)
-
-
-class RemoteDataMiddleware:
-    def __init__(self, app, *, gateway: RemoteDataGateway, routes):
-        self.app, self.gateway = app, gateway
-        self.routes = [(compile_path(path)[0], methods, name) for path, methods, name in routes]
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            return await self.app(scope, receive, send)
-        method, path = scope["method"], scope["path"]
-        route_name = next(
-            (name for pattern, methods, name in self.routes if method in methods and pattern.fullmatch(path)), None
-        )
-        if route_name is None:
-            return await self.app(scope, receive, send)
-        if route_name in {"start_strategy_comparison", "stop_strategy_comparison"}:
-            response = JSONResponse({"detail": "当前展示服务器的策略跟踪，请在服务器管理跟踪。"}, 409)
-        elif RELAY_HEADER.encode() in dict(scope["headers"]):
-            response = JSONResponse({"detail": "服务器数据地址形成循环，请检查 REMOTE_DATA_SERVER_URL。"}, 508)
-        else:
-            request = Request(scope, receive)
-            response = await self.gateway.read(
-                method, path, scope.get("query_string", b"").decode("ascii"), await request.body(), route_name
-            )
-        await response(scope, receive, send)
+    async def market_json(self, resource, **params):
+        """Require a fresh snapshot for research, even when the UI can show stale data."""
+        result = await self.snapshot("GET", "/api/v1/binance/market/" + resource,
+                                     urlencode(params), b"", "market_" + resource)
+        if isinstance(result, UpstreamRejection) and result.status_code == 404:
+            raise LookupError(resource)
+        if isinstance(result, UpstreamRejection) or result.error or result.content is None:
+            raise RemoteDataUnavailable("服务器行情暂不可用")
+        return json.loads(result.content)

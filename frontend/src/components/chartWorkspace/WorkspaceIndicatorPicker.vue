@@ -32,7 +32,7 @@ import type { WorkspaceDocument } from '@/modules/chartWorkspace/api'
 import { useModalDialog } from '@/composables/useModalDialog'
 import { rememberPreferences } from '@/composables/rememberPreferences'
 import { cw } from '@/modules/chartWorkspace/locale'
-import { WORKSPACE_INDICATORS } from '@/modules/chartWorkspace/workspaceIndicators'
+import { watchWorkspaceIndicators, WORKSPACE_INDICATORS } from '@/modules/chartWorkspace/workspaceIndicators'
 import { CodeBracketIcon, Cog6ToothIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, StarIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { COMPARISON_TYPE } from '@/modules/chartWorkspace/comparisonSeries'
 import { BUILTIN_STUDIES, builtinStudy } from '@/modules/chartWorkspace/builtinStudies.mjs'
@@ -41,7 +41,8 @@ import WorkspaceIndicatorTemplates from './WorkspaceIndicatorTemplates.vue'
 
 const props=defineProps<{modelValue:boolean;workspace?:VelaWorkspace;scripts:WorkspaceDocument[];favorites:string[];busy:boolean;requestName?:(title:string,value:string)=>Promise<string|null>;confirmTemplate?:(name:string,replace?:boolean)=>Promise<boolean|undefined>}>()
 const emit=defineEmits<{'update:modelValue':[boolean];native:[string];script:[WorkspaceDocument];edit:[string];favorite:[string];editor:[];error:[unknown];changed:[]}>()
-const search=ref<HTMLInputElement>(),query=ref(''),category=ref('all'),revision=ref(0)
+const search=ref<HTMLInputElement>(),query=ref(''),category=ref('all')
+const { revision, dispose } = watchWorkspaceIndicators(computed(() => props.modelValue ? props.workspace : undefined))
 rememberPreferences('indicator-picker', { category }, { category: value => ['all', 'favorites', 'trend', 'momentum', 'volume', 'volatility', 'mine', 'added', 'sets'].includes(value) })
 const close=()=>emit('update:modelValue',false)
 const {dialogRef}=useModalDialog(computed(()=>props.modelValue),close,search)
@@ -57,20 +58,9 @@ const addedRows=computed(()=>{
   const chart=props.workspace?.active?.chart,names=new Map(chart?.inspect().indicators.map(item=>[item.id,item.title])??[])
   return (chart?.indicators()??[]).filter(handle=>handle.nativeType!==COMPARISON_TYPE).map(handle=>({id:handle.id,title:names.get(handle.id)??props.scripts.find(script=>script.data.source===handle.source)?.name??handle.title,visible:handle.visible,handle})).filter(item=>matches(item.title))
 })
-let offs:(()=>void)[]=[]
-const chartOffs=new Map<object,(()=>void)[]>()
-function release(){offs.forEach(off=>off());offs=[];for(const list of chartOffs.values())list.forEach(off=>off());chartOffs.clear()}
-function bindCells(){
-  const cells=props.workspace?.cells()??[]
-  for(const [chart,list] of chartOffs)if(!cells.some(cell=>cell.chart===chart)){list.forEach(off=>off());chartOffs.delete(chart)}
-  for(const {chart} of cells)if(!chartOffs.has(chart))chartOffs.set(chart,[chart.on('indicator:added',refresh),chart.on('indicator:removed',refresh),chart.on('indicator:visibility',refresh)])
-  refresh()
-}
-function refresh(){revision.value++}
-watch(()=>props.workspace,workspace=>{release();if(workspace){offs=[workspace.on('cell:active',refresh),workspace.on('cell:created',bindCells),workspace.on('layout:changed',bindCells)];bindCells()}},{immediate:true})
-watch(()=>props.modelValue,open=>{if(open){bindCells();void nextTick(()=>search.value?.focus())}})
+watch(() => props.modelValue, open => { if (open) void nextTick(() => search.value?.focus()) })
 async function settings(id:string){const chart=props.workspace?.active?.chart;close();await nextTick();chart?.renderer.openIndicatorSettings(id)}
-onBeforeUnmount(release)
+onBeforeUnmount(dispose)
 </script>
 <style scoped>
 .indicator-library{width:min(710px,calc(100vw - 24px));height:min(620px,calc(100dvh - 32px));display:flex;flex-direction:column;overflow:hidden}

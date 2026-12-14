@@ -366,6 +366,28 @@ test('legacy documents, historical revisions, tombstones and drafts migrate with
   } finally {await page.close()}
 })
 
+test('layout view revisions stay bounded and restore pinned drafts and price scales', options, async () => {
+  const instance=await browser(),page=await instance.page(await instance.context())
+  try {
+    const result=await page.evaluate(`
+      const {createBrowserDocuments}=await import('/src/modules/chartWorkspace/browserDocuments.ts')
+      const {personalTransaction,idbValue}=await import('/src/modules/personal/browserDatabase.ts')
+      const docs=createBrowserDocuments({list:async()=>[],version:async()=>{throw Error('unexpected fallback')}})
+      const id='viewport'
+      for(let i=1;i<=68;i++){
+        const ext={'opentrading.viewport':{from:i,to:i+1},'opentrading.priceScale':{range:i},'opentrading.pine':[{script:'A'.repeat(5000)}]}
+        const data={state:{charts:[{ext}]},name:i<60?'old':'new'}
+        await docs.save('layouts',id,{name:'price',expected_version:i-1,data})
+        if(i===2)await personalTransaction(['drafts'],'readwrite',tx=>{tx.objectStore('drafts').put({version:2,pending:true},'layout:'+id)})
+      }
+      const rows=await personalTransaction(['revisions'],'readonly',tx=>idbValue(tx.objectStore('revisions').getAll()))
+      const old=await docs.get('layouts',id,2),latest=await docs.get('layouts',id,67)
+      return [old.data.state.charts[0].ext['opentrading.viewport'].from,latest.data.state.charts[0].ext['opentrading.priceScale'].range,
+        latest.data.name,rows.length,rows.filter(r=>r.document).length]`)
+    assert.deepEqual(result,[2,67,'new',36,4])
+  }finally{await page.close()}
+})
+
 test('legacy acceptance layouts are removed without affecting user layouts or other documents', options, async () => {
   const instance = await browser(), page = await instance.page(await instance.context())
   try {

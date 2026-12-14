@@ -1,8 +1,9 @@
 import { upgradePineStore } from './browserPineStore'
 import { NOTIFICATION_STORE } from './browserNotificationStore'
 import { upgradeResearch } from './researchSchema'
-import { browserStorageError } from './browserPersistence'
-import { PAPER_TRADES_STORE } from '@/modules/chartWorkspace/paperJournalModel'
+import { browserStorageError, idbValue } from './browserPersistence'
+export { idbValue }
+import { PAPER_TRADES_STORE } from '../paper/records'
 import { PAPER_HISTORY, PAPER_STATS, upgradePaperHistory } from './paperHistory'
 
 let pending: Promise<IDBDatabase> | undefined
@@ -14,9 +15,6 @@ export function markSyncChange(tx: IDBTransaction) {
   const stamp = crypto.getRandomValues(new Uint32Array(4)).join('-')
   tx.objectStore('metadata').put(stamp, SYNC_CHANGE_KEY)
   return stamp
-}
-export function idbValue<T = any>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
 }
 export function transactOn<T>(db: IDBDatabase, stores: string[], mode: IDBTransactionMode, work: (tx: IDBTransaction) => T | Promise<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -104,6 +102,6 @@ export async function personalDatabase(): Promise<IDBDatabase> {
   return db
 }
 export async function personalTransaction<T>(stores: string[], mode: IDBTransactionMode, work: (tx: IDBTransaction) => T | Promise<T>): Promise<T> {
-  if (mode === 'readwrite' && stores.includes(PAPER_TRADES_STORE)) stores = [...new Set([...stores, PAPER_HISTORY, PAPER_STATS])]
+  if (mode === 'readwrite' && stores.includes(PAPER_TRADES_STORE)) stores = [...new Set([...stores, PAPER_HISTORY, PAPER_STATS, 'metadata'])]
   return transactOn(await personalDatabase(), stores, mode, work)
 }

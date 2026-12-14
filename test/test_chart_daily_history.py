@@ -159,7 +159,7 @@ async def test_chart_reuses_cli_daily_snapshot_and_paginates_from_the_start(dail
 
 @pytest.mark.asyncio
 async def test_daily_chart_excludes_unclosed_dates_and_reports_last_two_trading_sessions(daily_runtime, provider_fetch, monkeypatch):
-    import app.services.chart_workspace_market as module
+    import app.services.chart_bar_service as module
     now = stamp("2024-01-08") + 12 * 3_600_000
     monkeypatch.setattr(module.time, "time", lambda: now / 1000)
     market = ChartWorkspaceMarket(None, None, daily_history=ChartDailyHistory(daily_runtime))

@@ -75,17 +75,21 @@ DATABASE_URL=sqlite:///./.opentrading_runtime/opentrading.db
 | 入口 | 地址或文档 |
 | --- | --- |
 | 图表工作台 | `/` · [操作与 Pine 兼容范围](docs/CHART_WORKSPACE.md) |
+| 外部 Agent 与脚本 | [ot 命令、图表配对和组合筛选](docs/OT_CLI.md) |
 | 数据健康 | `/system/data-health` |
 | API 文档 | [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) |
 
-资产研究和数据检查也可通过 CLI 使用：
+在项目根目录用 PowerShell 查询行情、检查数据，或查看外部 Agent 可以调用的命令。
 
 ```powershell
+.\ot.cmd capabilities
+.\ot.cmd market search BTC
+.\ot.cmd market sync BTCUSDT --tf 5m --dry-run
 .\venv\Scripts\python.exe -m scripts.research_cli --help
 .\venv\Scripts\python.exe -m scripts.research_cli asset BTC/USDT --timeframe 1h
 ```
 
-CLI 返回结构化 JSON，适合脚本调用，命令见[研究工作流](docs/RESEARCH_WORKFLOWS.md)。Python 回测、参数扫描和研究诊断已退出，策略模拟统一使用图表中的 Pine 测试器。
+CLI 返回结构化 JSON。查询行情和计算指标无需连接浏览器。读取或修改当前页面需要用户主动[配对图表](docs/OT_CLI.md#连接自己的图表)。策略运行复用已有 Pine 引擎，个人研究脚本放在 `research/` 下。原有[研究工作流](docs/RESEARCH_WORKFLOWS.md)继续可用。
 
 ## 数据与回测边界
 

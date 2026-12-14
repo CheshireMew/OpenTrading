@@ -22,6 +22,7 @@ class ComparisonAccount(BaseModel):
     annualized_return_pct: float | None = None
     timeframe: Literal["4h", "5m", "1h"] = "4h"
     initial_equity: float = 100000.0
+    observed_at: int | None = None
 
 
 class ComparisonStatus(BaseModel):

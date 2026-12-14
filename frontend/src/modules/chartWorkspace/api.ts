@@ -1,60 +1,23 @@
-import type { ChartSymbol, ChartBars, ChartQuote, WorkspaceDocument, WorkspaceWrite, PineRun, PineRunRequest, PineRecords, PineCapabilities, PatternSearchJob, PatternSearchRequest, PineRunPage, PineRunDeleteResponse, FundingSettlements } from './generatedContracts'
+import type { ChartSymbol, ChartQuote, PineRun, PineRunRequest, PineRecords, PineCapabilities, PatternSearchJob, PatternSearchRequest, PineRunPage, PineRunDeleteResponse, FundingSettlements } from './generatedContracts'
 import type { PineHistoryQuery } from '@/modules/personal/browserPineStore'
 import { ApiRequestError } from '@/api/request'
-import { createBrowserDocuments } from './browserDocuments'
+import { browserWorkspaceDocuments, waitForWorkspaceWrites, saveDocument, type DocumentKind } from '../personal/workspaceDocuments'
 import { builtinStudyDocuments, builtinStudyDocument } from './builtinStudyDocuments'
 import { isBuiltinStudyId } from './builtinStudies.mjs'
 import { cw } from './locale'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import { browserPineRuns } from './browserPineRuns'
-import { createBarRequests } from './barRequests'
+import { request } from '@/api/workspaceRequest'
+import { historyApi, marketPage } from '../chartData/history'
 import { createSymbolRequests } from './symbolRequests'
 import {computeBrowserTechnical,type TechnicalResult} from './browserTechnical'
 import type {TechnicalSpec} from './technicalConditions.mjs'
 import type {ChartTrades,ChartTickBars} from './generatedContracts'
 import type {ChartFootprints,FootprintRequest} from './generatedContracts'
 export type * from './generatedContracts'
-export const BASE = '/api/v1/chart-workspace'
-export async function request<T>(path:string, init:RequestInit = {}, timeoutMs = 30_000):Promise<T> {
-  const controller = new AbortController()
-  const stop = () => controller.abort(init.signal?.reason)
-  if (init.signal?.aborted) stop(); else init.signal?.addEventListener('abort', stop, { once:true })
-  const timer = setTimeout(() => controller.abort(new Error(`timeout of ${timeoutMs}ms exceeded`)), timeoutMs)
-  try {
-  const response = await fetch(BASE + path, { ...init, signal:controller.signal, headers:{'Content-Type':'application/json', ...init.headers} })
-  const body = await response.text()
-  let payload: any
-  try { payload = body ? JSON.parse(body) : null } catch {
-    throw new ApiRequestError('Invalid server response', { status: response.ok ? 502 : response.status })
-  }
-  if (!response.ok) throw new ApiRequestError(typeof payload?.detail === 'string' ? payload.detail : 'Request failed', {
-    status: response.status, payload: typeof payload?.detail === 'string' ? { detail: payload.detail } : null,
-  })
-  if (response.status === 204) return undefined as T
-  if (payload === null) throw new ApiRequestError('Empty server response', { status: 502 })
-  return payload as T
-  } catch (cause) {
-    if (controller.signal.aborted) throw controller.signal.reason ?? cause
-    throw cause
-  } finally { clearTimeout(timer); init.signal?.removeEventListener('abort', stop) }
-}
-export type DocumentKind = 'layouts'|'watchlists'|'scripts'
-export const browserWorkspaceDocuments = createBrowserDocuments({
-  list: kind => request<WorkspaceDocument[]>(PUBLIC_SITE ? `/defaults/${kind}` : `/${kind}`),
-  version: (kind, id, version) => request<WorkspaceDocument>(`/${kind}/${encodeURIComponent(id)}?version=${version}`),
-})
-const pendingWrites = new Set<Promise<WorkspaceDocument>>()
-export const waitForWorkspaceWrites = () => Promise.allSettled([...pendingWrites])
-async function saveDocument(kind:DocumentKind,id:string,body:WorkspaceWrite) {
-  if (kind === 'scripts' && isBuiltinStudyId(id)) throw new ApiRequestError(cw('builtinStudyCopy'), { status: 409 })
-  const pending=browserWorkspaceDocuments.save(kind,id,body)
-  pendingWrites.add(pending)
-  try{return await pending}finally{pendingWrites.delete(pending)}
-}
-const marketBars = createBarRequests((query, signal) => request<ChartBars>('/bars?' + new URLSearchParams(
-  Object.entries(query).map(([key,value])=>[key,String(value)])), { signal }, 120_000))
-const replayBars = createBarRequests((query, signal) => request<ChartBars>('/replay/bars?' + new URLSearchParams(
-  Object.entries(query).map(([key,value])=>[key,String(value)])), { signal }, 120_000), { historical: true })
+export { BASE, request } from '@/api/workspaceRequest'
+export { browserWorkspaceDocuments, waitForWorkspaceWrites, type DocumentKind }
+
 const symbols = createSymbolRequests((symbol, wait) => {
   const query = new URLSearchParams()
   if (symbol) query.set('symbol', symbol)
@@ -62,7 +25,7 @@ const symbols = createSymbolRequests((symbol, wait) => {
   return request<ChartSymbol[]>('/symbols' + (query.size ? '?' + query : ''), {}, 90_000)
 })
 
-export const chartApi = {
+export const chartApi = Object.assign(historyApi, {
   derivatives:(symbol:string,hours:1|4|24|168=24,at?:number,signal?:AbortSignal)=>request<import('./generatedContracts').ChartDerivatives>('/derivatives?'+new URLSearchParams({symbol,hours:String(hours),...(at===undefined?{}:{at:String(at)})}),{signal},180_000),
   trackDerivatives:(symbol:string,signal?:AbortSignal)=>request<import('./generatedContracts').DerivativesCollection>('/derivatives/track?'+new URLSearchParams({symbol}),{method:'POST',signal}),
   intervalWindow:(symbol:string,timeframe:string,time:number,signal?:AbortSignal)=>request<{time:number;closeTime:number}>('/interval-window?'+new URLSearchParams({symbol,timeframe,time:String(time)}),{signal}),
@@ -74,11 +37,8 @@ export const chartApi = {
   searchSymbols: (query: string, signal?: AbortSignal) => request<ChartSymbol[]>(
     '/symbols/search?' + new URLSearchParams({ query }), { signal }, 90_000),
   symbols,
-  bars: marketBars.load,
-  cachedBars: marketBars.peek,
-  replayBars: replayBars.load,
-  trades: (query:{symbol:string;limit?:number;before?:string;after?:string},signal?:AbortSignal)=>request<ChartTrades>('/trades?'+new URLSearchParams(Object.entries(query).filter(([,value])=>value!==undefined).map(([key,value])=>[key,String(value)])),{signal},120_000),
-  tickBars: (query:{symbol:string;timeframe:'1T'|'10T'|'100T'|'1000T';limit?:number;before?:string;end?:number;through?:string;boundary?:'closed'|'asof'|'containing'},signal?:AbortSignal)=>request<ChartTickBars>('/tick-bars?'+new URLSearchParams(Object.entries(query).filter(([,value])=>value!==undefined).map(([key,value])=>[key,String(value)])),{signal},120_000),
+  trades: (query:{symbol:string;limit?:number;before?:string;after?:string},signal?:AbortSignal)=>marketPage<ChartTrades>('/trades', query, signal),
+  tickBars: (query:{symbol:string;timeframe:'1T'|'10T'|'100T'|'1000T';limit?:number;before?:string;end?:number;through?:string;boundary?:'closed'|'asof'|'containing'},signal?:AbortSignal)=>marketPage<ChartTickBars>('/tick-bars', query, signal),
   footprints:(body:FootprintRequest,signal?:AbortSignal)=>request<ChartFootprints>('/footprints',{method:'POST',body:JSON.stringify(body),signal},300_000),
   funding: (symbol: string, start: number, end: number, signal?: AbortSignal) => request<FundingSettlements>('/funding?' + new URLSearchParams({ symbol, start: String(start), end: String(end) }), { signal }, 90_000),
   quotes: (symbols:string[], signal?:AbortSignal) => request<ChartQuote[]>('/quotes?'+new URLSearchParams({symbols:symbols.join(',')}),{signal},120_000),
@@ -108,4 +68,4 @@ export const chartApi = {
   rerun: (id:string) => request<PineRun>(`/pine-runs/${id}/rerun`,{method:'POST'}),
   records: (id:string,kind:string,offset=0,limit=200,sampled=false) => request<PineRecords>(`/pine-runs/${id}/records?${new URLSearchParams({kind,offset:String(offset),limit:String(limit),sampled:String(sampled)})}`),
   ...(PUBLIC_SITE ? browserPineRuns : {}),
-}
+})

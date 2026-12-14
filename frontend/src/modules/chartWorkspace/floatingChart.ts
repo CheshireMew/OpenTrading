@@ -184,6 +184,9 @@ export function mountFloatingChart(document: Document, deps: {
     const layout = JSON.stringify(panes)
     if (force || presentationValues.get('paneLayout') !== layout) {
       paneIds.clear(); paneIds.set('price', 'price')
+      // Moving an indicator can change the panes between lookups.
+      const paneFor = (indicator: IndicatorHandle) =>
+        target.panes.list().find(pane => pane.indicators.some(member => member.id === indicator.id))
       for (const pane of panes) {
         const members = pane.indicators.map(item => ({ ...item, peer: mapped.get(item.id) }))
         if (members.some(item => !item.peer)) return
@@ -191,18 +194,18 @@ export function mountFloatingChart(document: Document, deps: {
         if (pane.kind === 'study') {
           const master = members.find(item => !item.ownScale) ?? members[0]
           if (!master?.peer) continue
-          const home = target.panes.list().find(item => item.indicators.some(member => member.id === master.peer!.id))
+          const home = paneFor(master.peer)
           const expected = new Set(members.map(item => item.peer!.id))
           const own = home?.indicators.find(item => item.id === master.peer!.id)?.ownScale
           if (!home || home.kind === 'price' || own || home.indicators.some(item => !expected.has(item.id)))
             master.peer.moveTo({ newPane: true })
-          const destination = target.panes.list().find(item => item.indicators.some(member => member.id === master.peer!.id))
+          const destination = paneFor(master.peer)
           if (!destination || destination.kind !== 'study') return
           id = destination.id
         }
         paneIds.set(pane.id, id)
         for (const member of members) {
-          const home = target.panes.list().find(item => item.indicators.some(item => item.id === member.peer!.id))
+          const home = paneFor(member.peer!)
           if (home?.id !== id || home.indicators.find(item => item.id === member.peer!.id)?.ownScale !== member.ownScale)
             member.peer!.moveTo({ pane: id, ownScale: member.ownScale })
         }

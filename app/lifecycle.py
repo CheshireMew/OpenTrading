@@ -70,6 +70,7 @@ async def lifespan(app):
     try:
         await _init_db_async(app)
         if getattr(app.state, "remote_data", None) is not None:
+            app.state.runtime_services.require_api().market.binance_intel.remote = app.state.remote_data
             await app.state.remote_data.start()
         await app.state.runtime_services.start()
         app.state.background_services_task = (
@@ -122,6 +123,16 @@ def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[
     if not include_background:
         components = {"database": "ready"}
         return response("healthy", 200)
+
+    # An application failure must take precedence over a missing external
+    # quote. The local launcher tolerates only the latter.
+    if background_services_error is not None:
+        return response("unhealthy", 503, "Background services failed")
+    if (
+        background_runtime_state is not None
+        and background_runtime_state.status == BackgroundRuntimeStatus.FAILED
+    ):
+        return response("unhealthy", 503, "Background runtime failed")
 
     runtime_services = getattr(app.state, "runtime_services", None)
     api_runtime = getattr(runtime_services, "api", None) if runtime_services is not None else None
@@ -184,13 +195,6 @@ def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[
     if not settings.uses_remote_data and binance_health is not None and binance_health["status"] != "ready":
         return response("unhealthy", 503, "Binance market snapshot is not ready")
 
-    if background_services_error is not None:
-        return response("unhealthy", 503, "Background services failed")
-    if (
-        background_runtime_state is not None
-        and background_runtime_state.status == BackgroundRuntimeStatus.FAILED
-    ):
-        return response("unhealthy", 503, "Background runtime failed")
     market_data = getattr(getattr(runtime_services, "infra", None), "market_data", None)
     liquidity = getattr(getattr(market_data, "views", None), "liquidity", None)
     if liquidity is not None and hasattr(liquidity, "health"):

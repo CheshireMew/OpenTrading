@@ -18,6 +18,7 @@ PUBLIC_READS = {
     "search_chart_symbols",
     "chart_symbol_icon",
     "chart_bars",
+    "chart_minute_history",
     "chart_replay_bars",
     "chart_quotes",
     "chart_funding",

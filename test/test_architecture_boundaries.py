@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import ast
+from graphlib import TopologicalSorter
+from importlib.util import resolve_name
 from pathlib import Path
 
 
@@ -39,7 +41,7 @@ def test_infrastructure_has_no_transport_dependencies():
         f"{path.relative_to(ROOT)} -> {module}"
         for path in (APP / "infra").rglob("*.py")
         for module in imported_modules(path)
-        if module.startswith(("app.contracts", "app.exceptions", "app.routers", "app.services"))
+        if module.startswith(("app.contracts", "app.exceptions", "app.routers", "app.services", "fastapi", "starlette"))
     ]
     assert violations == []
 
@@ -95,3 +97,30 @@ def test_runtime_has_no_string_based_service_locator():
     dependencies_text = (APP / "dependencies.py").read_text(encoding="utf-8")
     assert "def require(self, name:" not in runtime_text
     assert "_required_service" not in dependencies_text
+
+
+def test_domain_modules_are_acyclic_including_function_local_imports():
+    modules = {
+        ".".join(path.relative_to(ROOT).with_suffix("").parts).removesuffix(".__init__"): path
+        for path in (APP / "domain").rglob("*.py")
+    }
+    graph = TopologicalSorter()
+    for module, path in modules.items():
+        package = module if path.stem == "__init__" else module.rpartition(".")[0]
+        dependencies = set()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+            if isinstance(node, ast.ImportFrom):
+                base = resolve_name("." * node.level + (node.module or ""), package)
+                for alias in node.names:
+                    child = f"{base}.{alias.name}"
+                    dependencies.add(child if child in modules else base)
+            elif isinstance(node, ast.Import):
+                dependencies.update(alias.name for alias in node.names)
+        graph.add(module, *(dependencies.intersection(modules) - {module}))
+    graph.prepare()
+
+
+def test_standalone_pine_scripts_match_their_shared_blocks():
+    from scripts.sync_pine_blocks import render
+
+    assert not [str(path.relative_to(ROOT)) for path in render()]

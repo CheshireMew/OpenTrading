@@ -94,3 +94,26 @@ test('saved Pine alert titles and strategy order fills retain their actual event
   assert.deepEqual(last.events.map(event=>event.title),['L','Risk: max_intraday_filled_orders'])
   assert.ok(last.events.every(event=>event.time===bars[4].closeTime&&event.quantity===1))
 })
+
+
+test('watchlist progress is independent of symbol commit order and excludes future events', async () => {
+  const {readFile} = await import('node:fs/promises')
+  const {advanceTechnical} = await import('../src/modules/research/technicalProgress.mjs')
+  const cases = JSON.parse(await readFile(new URL('../../test/fixtures/technical_progress.json', import.meta.url)))
+  const symbols = {}
+  let triggeredAt, evaluatedAt
+  for (const row of cases) {
+    const result = {alerts: row.events.map(time => ({time})), through:row.through, spec:{seed_start:0}}
+    const progress = advanceTechnical(symbols, row.symbol, result, {
+      through:symbols[row.symbol]?.through ?? 180000, cooldownMinutes:1, once:false, triggeredAt, evaluatedAt,
+    })
+    assert.deepEqual(progress?.events.map(event => event.time) ?? [], row.accepted)
+    if (progress) {
+      symbols[row.symbol] = progress.cursor
+      triggeredAt = progress.latest
+      evaluatedAt = progress.evaluated
+    }
+    assert.equal(triggeredAt, row.latest)
+    assert.equal(evaluatedAt, row.latest)
+  }
+})

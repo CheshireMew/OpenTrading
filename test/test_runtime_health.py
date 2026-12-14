@@ -92,6 +92,10 @@ def test_product_health_rejects_worker_before_first_collection(tmp_path):
 
     assert status_code == 503
     assert payload["detail"] == "Initial market indicator collection has not succeeded"
+    app = _app_with_repository(repository)
+    app.state.background_services_error = RuntimeError("failed during startup")
+    payload, status_code = build_health_payload(app)
+    assert status_code == 503 and payload["detail"] == "Background services failed"
     runtime.dispose()
 
 

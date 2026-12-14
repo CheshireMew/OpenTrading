@@ -44,6 +44,7 @@ const routeTemplates = {
   chart_funding: "/chart-workspace/funding",
   chart_get_pine_run: "/chart-workspace/pine-runs/{key}",
   chart_interval_window: "/chart-workspace/interval-window",
+  chart_minute_history: "/chart-workspace/minute-history",
   chart_pattern_search: "/chart-workspace/pattern-searches",
   chart_pattern_search_cancel: "/chart-workspace/pattern-searches/{key}/cancel",
   chart_pattern_search_status: "/chart-workspace/pattern-searches/{key}",
@@ -95,6 +96,7 @@ const routeTemplates = {
   get_binance_market_contract_detail: "/binance/market/contract_detail",
   get_binance_market_klines: "/binance/market/klines",
   get_binance_market_page: "/binance/market/page",
+  get_binance_market_snapshot: "/binance/market/snapshot",
   get_binance_trade_history: "/binance-trades",
   get_binance_web3_address_pnl_rank: "/binance/web3/address_pnl_rank",
   get_binance_web3_heat_rank_boards: "/binance/web3/heat_rank_boards",
@@ -217,6 +219,7 @@ const endpointQueryContracts = {
   chart_funding: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_get_pine_run: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_interval_window: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  chart_minute_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pattern_search: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pattern_search_cancel: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_pattern_search_status: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -268,6 +271,7 @@ const endpointQueryContracts = {
   get_binance_market_contract_detail: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_klines: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_page: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_binance_market_snapshot: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_trade_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_web3_address_pnl_rank: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_web3_heat_rank_boards: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -358,6 +362,7 @@ export type ApiRouteResponseMap = {
   chart_funding: ChartWorkspaceTypes.FundingSettlements
   chart_get_pine_run: ChartWorkspaceTypes.PineRun
   chart_interval_window: ChartWorkspaceTypes.ChartIntervalWindow
+  chart_minute_history: ChartWorkspaceTypes.ChartMinuteHistory
   chart_pattern_search: ChartWorkspaceTypes.PatternSearchJob
   chart_pattern_search_cancel: ChartWorkspaceTypes.PatternSearchJob
   chart_pattern_search_status: ChartWorkspaceTypes.PatternSearchJob
@@ -409,6 +414,7 @@ export type ApiRouteResponseMap = {
   get_binance_market_contract_detail: MarketTypes.BinanceContractResearchDetailResponse
   get_binance_market_klines: MarketTypes.MarketHistoryResponse
   get_binance_market_page: MarketTypes.BinanceMarketPageResponse
+  get_binance_market_snapshot: MarketTypes.BinanceMarketSourceSnapshotResponse
   get_binance_trade_history: ConfigTypes.BinanceTradeHistoryResponse
   get_binance_web3_address_pnl_rank: MarketTypes.BinanceWeb3AddressPnlResponse
   get_binance_web3_heat_rank_boards: MarketTypes.BinanceWeb3HeatRankBoardsResponse
@@ -499,6 +505,7 @@ export type ApiRouteBodyMap = {
   chart_funding: never
   chart_get_pine_run: never
   chart_interval_window: never
+  chart_minute_history: never
   chart_pattern_search: ChartWorkspaceTypes.PatternSearchRequest
   chart_pattern_search_cancel: never
   chart_pattern_search_status: never
@@ -550,6 +557,7 @@ export type ApiRouteBodyMap = {
   get_binance_market_contract_detail: never
   get_binance_market_klines: never
   get_binance_market_page: never
+  get_binance_market_snapshot: never
   get_binance_trade_history: never
   get_binance_web3_address_pnl_rank: never
   get_binance_web3_heat_rank_boards: never
@@ -640,6 +648,7 @@ export type ApiRoutePathMap = {
   chart_funding: never
   chart_get_pine_run: { key: string | number }
   chart_interval_window: never
+  chart_minute_history: never
   chart_pattern_search: never
   chart_pattern_search_cancel: { key: string | number }
   chart_pattern_search_status: { key: string | number }
@@ -691,6 +700,7 @@ export type ApiRoutePathMap = {
   get_binance_market_contract_detail: never
   get_binance_market_klines: never
   get_binance_market_page: never
+  get_binance_market_snapshot: never
   get_binance_trade_history: never
   get_binance_web3_address_pnl_rank: never
   get_binance_web3_heat_rank_boards: never
@@ -781,6 +791,7 @@ export type ApiRouteQueryMap = {
   chart_funding: ChartWorkspaceTypes.ChartFundingQueryParams
   chart_get_pine_run: never
   chart_interval_window: ChartWorkspaceTypes.ChartIntervalWindowQueryParams
+  chart_minute_history: ChartWorkspaceTypes.ChartMinuteHistoryQueryParams
   chart_pattern_search: never
   chart_pattern_search_cancel: never
   chart_pattern_search_status: never
@@ -832,6 +843,7 @@ export type ApiRouteQueryMap = {
   get_binance_market_contract_detail: MarketTypes.GetBinanceMarketContractDetailQueryParams
   get_binance_market_klines: MarketTypes.GetBinanceMarketKlinesQueryParams
   get_binance_market_page: MarketTypes.GetBinanceMarketPageQueryParams
+  get_binance_market_snapshot: never
   get_binance_trade_history: ConfigTypes.GetBinanceTradeHistoryQueryParams
   get_binance_web3_address_pnl_rank: MarketTypes.GetBinanceWeb3AddressPnlRankQueryParams
   get_binance_web3_heat_rank_boards: MarketTypes.GetBinanceWeb3HeatRankBoardsQueryParams

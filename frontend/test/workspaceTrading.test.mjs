@@ -1,22 +1,10 @@
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import test from 'node:test'
-import ts from 'typescript'
+import { chartLoader } from './helpers/chartModule.mjs'
 import * as vue from 'vue'
-import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
 
 function loader(boundaries = {}) {
-  const cache = new Map()
-  function load(name) {
-    if (cache.has(name)) return cache.get(name)
-    const exports = {}; cache.set(name, exports)
-    const code = ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/' + name + '.ts', import.meta.url), 'utf8'),
-      { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-    new Function('require', 'exports', code)(id => boundaries[id] ?? (id === 'vue' ? vue : id==='./intervals.mjs'?intervals:id === './locale' ? { cw: key => key, formatNumber: String } :
-      id.startsWith('./') ? load(id.slice(2)) : (() => { throw Error(id) })()), exports)
-    return exports
-  }
-  return load
+  return chartLoader({ vue, './locale': { cw: key => key, formatNumber: String }, ...boundaries })
 }
 
 function trading(load) {

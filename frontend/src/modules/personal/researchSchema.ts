@@ -2,7 +2,7 @@ import type { ResearchWatchlistResponse, ResearchWatchItemResponse, ResearchNote
 import { ApiRequestError } from '@/api/request'
 import { researchCommandSchemas } from '@/modules/research/generatedValidation'
 import { validateSchema } from '@/utils/validateSchema'
-import {normalizeTechnicalSpec} from '@/modules/chartWorkspace/technicalConditions.mjs'
+import {normalizeTechnicalSpec} from '../chartData/technicalSpec.mjs'
 
 export type ResearchRows = {
   watchlists: ResearchWatchlistResponse; items: ResearchWatchItemResponse; notes: ResearchNoteResponse

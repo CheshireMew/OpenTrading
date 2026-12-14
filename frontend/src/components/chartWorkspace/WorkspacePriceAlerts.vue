@@ -27,7 +27,9 @@
           <AppFeedback :message="alertDeliveryStatus?cw(alertDeliveryStatus):''" kind="warning" :active="open" />
           <p v-if="!alerts.length" class="alert-hint">{{ cw('alertEmpty') }}</p>
           <article v-for="alert in alerts" :key="alert.id">
-            <div><strong>{{ alert.name }}</strong><p>{{ conditionLabel(alert.operator) }} · {{ formatNumber(alert.threshold,10) }} · {{ alert.configuration?.expiresAt&&Date.parse(String(alert.configuration.expiresAt))<=Date.now()?cw('alertExpired'):cw(alert.enabled ? 'alertActive' : alert.lastTriggeredAt ? 'alertTriggered' : 'alertPaused') }}</p><p v-if="alert.lastTriggeredAt">{{ cw('alertLastTriggered') }} {{ formatDate(new Date(alert.lastTriggeredAt).getTime()) }}</p></div>
+            <div><strong>{{ alert.name }}</strong><p>{{ conditionLabel(alert.operator) }} · {{ formatNumber(alert.threshold,10) }} · {{ alert.configuration?.expiresAt&&Date.parse(String(alert.configuration.expiresAt))<=Date.now()?cw('alertExpired'):cw(alert.enabled ? 'alertActive' : alert.lastTriggeredAt ? 'alertTriggered' : 'alertPaused') }}</p><p v-if="alert.lastTriggeredAt">{{ cw('alertLastTriggered') }} {{ formatDate(new Date(alert.lastTriggeredAt).getTime()) }}</p>
+              <AppFeedback v-if="alert.configuration?.technicalError" :message="String(alert.configuration.technicalError)" kind="warning" />
+            </div>
             <div class="alert-actions"><button type="button" class="app-button-secondary" :disabled="saving" @click="edit(alert)">{{ cw('alertEdit') }}</button><button type="button" class="app-button-secondary" :disabled="saving" @click="change(alert)">{{ cw(alert.enabled ? 'alertPause' : 'alertResume') }}</button><button type="button" class="app-button-secondary alert-delete" :disabled="saving" @click="remove(alert)">{{ cw('alertDelete') }}</button></div>
           </article>
 
@@ -56,7 +58,7 @@ const props = withDefaults(defineProps<{ controller: ReturnType<typeof createWor
 const tab=ref<'price'|'technical'>('price')
 const { open, editing, settingsOpen, settingsForm, showSettings, saveSettings, saving, error, form, selectedSymbol, alerts, replayMode, add, edit, save, change, remove } = props.controller
 const fields = computed(() => settingsOpen.value ? settingsForm : form)
-const pushError=computed(()=>webPushError.value?(['pushPermissionRequired','pushTooManyRules','pushTechnicalUnavailable','pushPayloadTooLarge'].includes(webPushError.value)?cw(webPushError.value):cw('pushSyncFailed')+' '+webPushError.value):'')
+import { pushError } from '@/modules/chartWorkspace/pushError'
 function close() { if (!saving.value) open.value = false }
 const { dialogRef } = useModalDialog(open, close)
 function conditionLabel(operator: string) { return cw(({crosses:'alertCrosses',crosses_above:'alertCrossesAbove',crosses_below:'alertCrossesBelow',gte:'alertAbove',lte:'alertBelow'} as Record<string,string>)[operator] ?? operator) }

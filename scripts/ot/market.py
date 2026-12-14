@@ -1,0 +1,334 @@
+"""API paging, streaming export and resumable local range hydration."""
+
+import csv
+import hashlib
+import json
+import math
+import re
+import shutil
+import time
+from contextlib import contextmanager, ExitStack
+from pathlib import Path
+
+from .core import ROOT, Failure, bounds, millis, symbol_id
+
+FIELDS = ("time", "open", "high", "low", "close", "volume", "closeTime", "closed")
+DAY = 86400000
+
+
+def search(api, query):
+    needle = query.casefold()
+    catalog = api.call("/symbols", {"wait": True})
+    found = {
+        item["id"]: item
+        for item in catalog
+        if any(
+            needle in label.casefold() for label in [item["id"], item["symbol"], item["name"], *item.get("aliases", [])]
+        )
+    }
+    if not found:
+        found.update({s["id"]: s for s in api.call("/symbols/search", {"query": query})})
+    return {"items": sorted(found.values(), key=lambda s: (not s["symbol"].casefold().startswith(needle), s["id"]))}
+
+
+def pages(api, a):
+    symbol = symbol_id(a["symbol"])
+    tf = a["tf"]
+    start, end = bounds(a)
+    remaining = a.get("limit", 1000 if start is None else None)
+    if a.get("cache_only"):
+        with cache(symbol, tf) as (info, store, name):
+
+            def local_page(rows):
+                return {
+                    "symbol": info.model_dump(),
+                    "timeframe": tf,
+                    "source": "local",
+                    "bars": [dict(zip(FIELDS, [*r[:6], close_time(r[0], tf), True])) for r in rows],
+                }
+
+            if start is None:
+                # The latest available candles can be much older than today.
+                from app.domain.market.candles import current_candle_open_ms
+
+                until = current_candle_open_ms(min(int(time.time() * 1000), end), tf)
+                yield local_page(store.get_before(name, tf, until, remaining))
+                return
+            for left, right in windows(start, end, tf):
+                rows = store.read_existing(name, tf, left, right - 1)
+                if remaining is not None:
+                    rows = rows[:remaining]
+                    remaining -= len(rows)
+                yield local_page(rows)
+                if remaining == 0:
+                    break
+        return
+    # Backwards paging implements "latest N", forward paging implements "from".
+    backward = start is None
+    pending = []
+    while remaining is None or remaining > 0:
+        size = min(remaining or 1000, 1000)
+        page = api.call("/bars", {"symbol": symbol, "timeframe": tf, "start": start, "end": end - 1, "limit": size})
+        if page["symbol"]["id"] != symbol or page["timeframe"] != tf:
+            raise Failure("wrong_series", "行情服务返回了其他品种或周期")
+        raw = page["bars"]
+        if any(left["time"] >= right["time"] for left, right in zip(raw, raw[1:])) or any(
+            bar["time"] >= end or start is not None and bar["time"] < start for bar in raw
+        ):
+            raise Failure("invalid_page", "行情页重复、乱序或超出范围")
+        selected = [bar for bar in raw if not a.get("closed") or (bar["closed"] and bar["closeTime"] <= end)]
+        result = {**page, "bars": selected}
+        if backward:
+            pending.append(result)
+        else:
+            yield result
+        if remaining is not None:
+            remaining -= len(selected)
+        if not raw:
+            break
+        if backward:
+            end = raw[0]["time"]
+        else:
+            start = raw[-1]["closeTime"]
+            if start <= raw[-1]["time"]:
+                raise Failure("invalid_page", "K 线结束时间无效")
+            if start >= end:
+                break
+    yield from reversed(pending)
+
+
+def bars(api, a):
+    series = []
+    sources = set()
+    info = None
+    for page in pages(api, a):
+        info = page["symbol"]
+        sources.add(page["source"])
+        series.extend(page["bars"])
+    return {"symbol": info, "timeframe": a["tf"], "sources": sorted(sources), "count": len(series), "bars": series}
+
+
+def export(api, a):
+    fmt = a["format"]
+    label = re.sub(r"[^a-zA-Z0-9_.-]", "_", symbol_id(a["symbol"]) + "-" + a["tf"])
+    target = Path(a.get("path") or ROOT / ".runtime" / "tasks" / "ot" / f"{label}-{time.time_ns()}.{fmt}").resolve()
+    if target.exists():
+        raise Failure("exists", "导出路径已经存在", path=str(target))
+    if a["dry_run"]:
+        return {"path": str(target), "format": fmt, "wouldWrite": True}
+    count = 0
+    path = target.with_name(target.name + ".partial")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        writer = None
+        if fmt == "parquet":
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+
+            schema = pa.schema(
+                [
+                    (
+                        name,
+                        pa.bool_()
+                        if name == "closed"
+                        else pa.int64()
+                        if name in {"time", "closeTime"}
+                        else pa.float64(),
+                    )
+                    for name in FIELDS
+                ]
+            )
+            stream = stack.enter_context(path.open("xb"))
+            writer = stack.enter_context(pq.ParquetWriter(stream, schema))
+        else:
+            stream = stack.enter_context(path.open("x", encoding="utf-8", newline=""))
+            if fmt == "csv":
+                writer = csv.DictWriter(stream, fieldnames=FIELDS, extrasaction="ignore")
+                writer.writeheader()
+        for page in pages(api, a):
+            rows = page["bars"]
+            if not rows:
+                continue
+            if fmt == "parquet":
+                writer.write_table(pa.Table.from_pylist(rows, schema=schema))
+            elif fmt == "csv":
+                writer.writerows(rows)
+            else:
+                for item in rows:
+                    stream.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + "\n")
+            count += len(rows)
+    # A target appears only after the last full page, never overwrite another export.
+    if target.exists():
+        raise Failure("exists", "导出过程中出现同名文件", partial=str(path))
+    path.rename(target)
+    with target.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    return {"path": str(target), "format": fmt, "rows": count, "bytes": target.stat().st_size, "sha256": digest}
+
+
+def close_time(t, tf):
+    from app.domain.market.candles import candle_end_ms
+
+    return candle_end_ms(int(t), tf)
+
+
+@contextmanager
+def cache(symbol, tf):
+    from app.contracts.chart_workspace import ChartSymbol
+    from app.infra.db.database import build_database_runtime
+    from app.infra.persistence.market.kline_store import KlineStore
+    from app.services.chart_workspace_market import ChartWorkspaceMarket, TIMEFRAMES
+    from config import settings
+
+    exchange, market, code = symbol.split(":", 2)
+    if (exchange, market) not in {("binance", "usdm"), ("binance", "spot"), ("okx", "spot")}:
+        raise ValueError("本地连续 K 线校验适用币安现货、U 本位永续和 OKX 现货。交易日市场请用 market history")
+    currency = next((q for q in ("FDUSD", "USDT", "USDC", "BUSD", "BTC", "ETH", "USD") if code.endswith(q)), None)
+    if not currency or tf not in TIMEFRAMES and not (tf == "1s" and (exchange, market) == ("binance", "spot")):
+        raise ValueError("请使用支持的原生周期和完整交易对")
+    info = ChartSymbol(
+        id=symbol, symbol=code, name=code, exchange=exchange, market=market, currency=currency, timeframes=[tf]
+    )
+    database = build_database_runtime(settings)
+    try:
+        yield info, KlineStore(database_runtime=database), ChartWorkspaceMarket.storage_symbol(info)
+    finally:
+        database.dispose()
+
+
+def windows(start, end, tf):
+    from app.domain.market.candles import current_candle_open_ms
+    from app.domain.market.constants import timeframe_to_milliseconds
+
+    end = current_candle_open_ms(min(int(time.time() * 1000), end), tf)
+    step = timeframe_to_milliseconds(tf)
+    if start is None:
+        if tf.endswith("M"):
+            start = end
+            for _ in range(12):
+                start = current_candle_open_ms(start - 1, tf)
+        else:
+            start = max(0, end - max(30 * DAY, step))
+    first = current_candle_open_ms(start, tf)
+    if first < start:
+        first = close_time(first, tf)
+    if first >= end:
+        raise ValueError("该范围没有完整收盘周期")
+    while first < end:
+        right = end if tf.endswith("M") else min(first + 10000 * step, end)
+        yield first, right
+        first = right
+
+
+def valid(row, tf):
+    from app.domain.market.candles import current_candle_open_ms
+
+    t, o, h, low, c, vol = row[:6]
+    return (
+        all(math.isfinite(v) for v in row[:6])
+        and current_candle_open_ms(int(t), tf) == t
+        and 0 < low <= min(o, c) <= max(o, c) <= h
+        and vol >= 0
+    )
+
+
+def coverage(api, a, apply):
+    from app.domain.market.candles import candle_count_between
+    from app.services.market.history_ranges import collect_missing_ranges, merge_missing_ranges
+
+    start, end = bounds(a)
+    symbol, tf = symbol_id(a["symbol"]), a["tf"]
+    with cache(symbol, tf) as (_, store, name):
+        ranges = list(windows(start, end, tf))
+
+        def inspect():
+            rows = 0
+            invalid = []
+            gaps = []
+            for left, right in ranges:
+                batch = store.read_existing(name, tf, left, right - 1)
+                rows += len(batch)
+                invalid.extend(row[0] for row in batch if not valid(row, tf))
+                gaps.extend(
+                    collect_missing_ranges(cached_klines=batch, timeframe=tf, start_ts=left, end_ts_exclusive=right)
+                )
+            gaps = merge_missing_ranges(gaps)
+            missing = sum(candle_count_between(left, right - 1, tf) for left, right in gaps)
+            root = store.database_runtime.archive_root or ROOT
+            while not root.exists():
+                root = root.parent
+            return {
+                "symbol": symbol,
+                "storage": name,
+                "tf": tf,
+                "from": ranges[0][0],
+                "to": ranges[-1][1],
+                "rows": rows,
+                "missing": gaps,
+                "missingRows": missing,
+                "estimateBytes": missing * 160,
+                "freeBytes": shutil.disk_usage(root).free,
+                "invalid": invalid,
+                "complete": not (invalid or missing),
+            }
+
+        before = inspect()
+        if not apply or a.get("dry_run"):
+            return {**before, "dryRun": a.get("dry_run", False)}
+        if before["estimateBytes"] > before["freeBytes"]:
+            raise Failure("insufficient_space", "预计数据量超过可用空间", coverage=before)
+        try:
+            for left, right in before["missing"]:
+                for page in pages(api, {"symbol": symbol, "tf": tf, "from": left, "to": right, "closed": True}):
+                    values = [[bar[k] for k in FIELDS[:6]] for bar in page["bars"]]
+                    if any(not valid(v, tf) for v in values):
+                        raise ValueError("检测到无效 K 线")
+                    if values:
+                        store.save_missing(name, tf, values)
+        except (Exception, KeyboardInterrupt) as exc:
+            raise Failure(
+                "interrupted", str(exc) or "已中断", resume={k: before[k] for k in ["symbol", "tf", "from", "to"]}
+            ) from exc
+        after = inspect()
+        if not after["complete"]:
+            raise Failure("incomplete", "仍有缺口或无效数据，未覆盖已有记录", coverage=after)
+        return {**after, "added": after["rows"] - before["rows"], "verified": True}
+
+
+def run(key, a, api):
+    if key == "market.search":
+        return search(api, a["query"])
+    if key == "market.quote":
+        ids = list(dict.fromkeys(map(symbol_id, a["symbols"])))
+        return {
+            "items": [
+                item
+                for i in range(0, len(ids), 100)
+                for item in api.call("/quotes", {"symbols": ",".join(ids[i : i + 100])})
+            ]
+        }
+    if key == "market.bars":
+        return bars(api, a)
+    if key == "market.export":
+        return export(api, a)
+    if key == "market.funding":
+        start, end = bounds(a)
+        items = []
+        while start < end:
+            page = api.call("/funding", {"symbol": symbol_id(a["symbol"], "usdm"), "start": start, "end": end - 1})
+            items.extend(page["items"])
+            cursor = page.get("next_start")
+            if cursor is None:
+                break
+            if cursor <= start:
+                raise Failure("invalid_page", "资金费率分页未推进")
+            start = cursor
+        return {"items": items, "next_start": None}
+    if key == "market.oi":
+        return api.call(
+            "/derivatives", {"symbol": symbol_id(a["symbol"], "usdm"), "hours": a["hours"], "at": millis(a.get("at"))}
+        )
+    result = coverage(api, a, key.endswith((".sync", ".repair")))
+    if key == "data.verify" and not result["complete"]:
+        raise Failure("incomplete", "行情未通过完整性检查", coverage=result)
+    return result

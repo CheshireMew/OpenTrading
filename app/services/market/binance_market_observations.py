@@ -13,15 +13,18 @@ def _number(value: Any) -> float | None:
     return parsed if parsed is not None and math.isfinite(parsed) else None
 
 
-def _identity(symbol: str) -> tuple[str, str | None]:
+def market_identity(symbol: str) -> tuple[str, str | None]:
     value = symbol.strip().upper()
     if "/" in value or ":" in value:
         source = parse_market_symbol(value, default_exchange_id="binance")
-        if source is not None:
+        if source is not None and source.exchange_id in {"binance", "binanceusdm"}:
             return source.symbol.split(":", 1)[0].replace("/", ""), (
                 "usdm" if source.exchange_id == "binanceusdm" else "spot"
             )
-    return value, None
+        return "", "spot"
+    # Legacy compact keys always denote spot. A missing spot ticker is
+    # never evidence that a user requested a derivative.
+    return value, "spot"
 
 
 class BinanceMarketObservations:
@@ -41,13 +44,12 @@ class BinanceMarketObservations:
         self.scores = {(row.get("market", "spot"), row["symbol"].upper()): row
                        for row in self.page.get("monitor", {}).get("items", [])} if self.page is not None else {}
         self.oi = {row["symbol"].upper(): row.get("oi_change_1h_pct")
-                   for board in self.page.get("contract_boards", {}).values() for row in board.get("items", []) if row.get("symbol")} if self.page is not None else {}
+                   for board in self.page.get("contract_boards", {}).values() for row in board.get("items", [])
+                   if row.get("symbol") and row.get("oi_change_1h_pct") is not None} if self.page is not None else {}
 
     def identity(self, symbol: str, market: str | None = None) -> tuple[str, str]:
-        key, qualified_market = _identity(symbol)
-        selected = market or qualified_market
-        if selected is None:
-            selected = "spot" if key in self.groups["spot_ticker"] else "usdm"
+        key, qualified_market = market_identity(symbol)
+        selected = market or qualified_market or "spot"
         return key, selected
 
     def metrics(self, symbol: str, market: str | None = None) -> dict[str, float | None]:
@@ -55,6 +57,8 @@ class BinanceMarketObservations:
         ticker = self.groups[f"{selected}_ticker"].get(key, {})
         mark = self.groups["usdm_mark"].get(key, {})
         score = self.scores.get((selected, key))
+        if score and score.get("follow_status") == "数据不足":
+            score = None
         rate = _number(mark.get("funding_rate_pct"))
         if rate is None:
             raw = _number(mark.get("last_funding_rate"))
@@ -79,6 +83,27 @@ class BinanceMarketObservations:
             for symbol in self.groups[f"{selected}_ticker"]:
                 yield selected, symbol, self.metrics(symbol, selected), self.scores.get((selected, symbol))
 
+    async def enrich(self, pages, pairs, *, quote="USDT", oi=False, breakout=False):
+        """Fill requested fields outside the small, ranked display boards."""
+        pairs = set(pairs)
+        if oi and hasattr(pages, "oi_enricher"):
+            missing = sorted({key for _, key in pairs if key in self.groups["usdm_ticker"]
+                              and _number(self.oi.get(key)) is None})
+            for pos in range(0, len(missing), 24):
+                values = await pages.oi_enricher.load_symbols(missing[pos:pos + 24])
+                for key, value in values.items():
+                    self.oi[key] = value.get("oi_change_1h_pct")
+        if breakout and hasattr(pages, "breakout_monitor"):
+            missing = {(market, key) for market, key in pairs if self.metrics(key, market)["breakout_score"] is None}
+            if missing:
+                subset = {group: {"items": [
+                    row for key, row in rows.items() if (group.split("_")[0], key) in missing
+                ]} for group, rows in self.groups.items()}
+                extra = await pages.breakout_monitor.build(
+                    market_snapshot=subset, min_rise_pct=-100, limit=len(missing), quote_asset=quote)
+                for item in extra["items"]:
+                    self.scores[item["market"], item["symbol"]] = item
+
     def context(self, symbol: str) -> dict[str, Any]:
         key, selected = self.identity(symbol)
         result = {kind: rows[key] for kind, rows in self.groups.items() if key in rows}
@@ -102,8 +127,12 @@ class BinanceMarketObservationService:
         self._snapshots, self._pages = snapshots, pages
 
     async def get_many(self, symbols: Iterable[str], *, extended: bool = False) -> dict[str, dict[str, float | None]]:
+        symbols = tuple(symbols)
         snapshot = await self._snapshots.get_market_page_snapshot_data()
         page = await self._pages.get_page(min_rise_pct=0, limit=100, quote_asset="USDT") if extended else None
         observations = BinanceMarketObservations(snapshot, page)
+        if extended:
+            pairs = [(kind, key) for symbol in symbols for key, kind in [observations.identity(symbol)] if key]
+            await observations.enrich(self._pages, pairs, oi=True, breakout=True)
         return {symbol: {key: value for key, value in observations.metrics(symbol).items() if key != "quote_volume"}
                 for symbol in symbols}

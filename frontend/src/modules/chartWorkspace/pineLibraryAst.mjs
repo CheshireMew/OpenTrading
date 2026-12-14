@@ -1,12 +1,10 @@
+import { name as calleeName, names as declaredNames, parameter as paramId } from './pineAst.mjs'
 import {__opentradingParsePine} from 'pinets'
 import {lowerPineVaripFields} from './pineVaripCompat.mjs'
 import {maskPineCode,stripPineImports,pineNativeNamespaces as nativeNamespaces} from './pineLibrarySyntax.mjs'
 
 const copy=value=>structuredClone(value)
 const identifier=name=>({type:'Identifier',name})
-const paramId=param=>param.type==='AssignmentPattern'?param.left:param
-const calleeName=node=>node?.type==='Identifier'?node.name:node?.type==='MemberExpression'&&!node.computed?calleeName(node.object)+'.'+node.property.name:''
-const declaredNames=node=>node?.type==='Identifier'?[node.name]:node?.type==='ArrayPattern'?node.elements.flatMap(declaredNames):[]
 
 function parseLibrary(library){
   const stripped=stripPineImports(library.compileSource??library.source),code=maskPineCode(stripped.source),exports=new Set()

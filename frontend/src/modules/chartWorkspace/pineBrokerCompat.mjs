@@ -1,6 +1,19 @@
 // Broker extensions for the pinned runtime. The strategy's Pine evaluation
 // still runs once per chart candle; only order execution consumes finer bars.
 import { createPineRisk } from './pineRiskCompat.mjs'
+function saveBarFields(context, fields) {
+  return fields.map(key => {
+    const values = context.data[key]?.data
+    return [key, values?.length - 1, values?.at(-1)]
+  })
+}
+
+function restoreBarFields(context, saved) {
+  for (const [key, index, value] of saved) {
+    if (index >= 0) context.data[key].data[index] = value
+  }
+}
+
 let magnifier
 const tradeMethods = 'commission entry_bar_index entry_comment entry_id entry_price entry_time max_drawdown max_drawdown_percent max_runup max_runup_percent profit profit_percent size'.split(' ')
 export const PINE_STRATEGY_SIGNATURES = Object.fromEntries([
@@ -268,7 +281,7 @@ export function installPineBrokerCompat(context) {
       const bar=context.marketData[context.idx],price=Number(context.get(context.data.close,0)),closing=Number(closingTime??context.get(context.data.closeTime,0))
       if(!Number.isFinite(price)||!Number.isFinite(closing))throw Error('Pine 收盘成交缺少已确认的收盘价或时间')
       const fields=['open','high','low','close','openTime','hl2','hlc3','ohlc4']
-      const saved=fields.map(key=>[key,context.data[key]?.data?.length-1,context.data[key]?.data?.at(-1)])
+      const saved = saveBarFields(context, fields)
       const orders=state.pending_orders.filter(order=>order.status==='pending').map(order=>[order,order.bar])
       const previous=context.__opentradingRiskSessionTime
       context.__opentradingRiskSessionTime=bar.openTime
@@ -281,7 +294,7 @@ export function installPineBrokerCompat(context) {
         riskStats=closeProcessed=context.idx
       }finally{
         for(const [order,barIndex] of orders)order.bar=barIndex
-        for(const [key,index,value] of saved)if(index>=0)context.data[key].data[index]=value
+        restoreBarFields(context, saved)
         if(previous===undefined)delete context.__opentradingRiskSessionTime
         else context.__opentradingRiskSessionTime=previous
         running=false;riskPathRunning=before
@@ -342,7 +355,7 @@ export function installPineBrokerCompat(context) {
       const bars = context.strategy.config.use_bar_magnifier ? magnifier.bars.get(start) : [{ ...parent, time: start }]
       if (!bars?.length) throw new Error(`Bar Magnifier 缺少 ${new Date(start).toISOString()} 的更细周期数据`)
       const fields = ['open','high','low','close','openTime','closeTime','volume','hl2','hlc3','ohlc4']
-      const saved = fields.map(key => [key, context.data[key]?.data?.length - 1, context.data[key]?.data?.at(-1)])
+      const saved = saveBarFields(context, fields)
       running = true
       riskPathRunning = risk.active() || !!context.strategy.config.process_orders_on_close
       try {
@@ -363,7 +376,7 @@ export function installPineBrokerCompat(context) {
           riskStats = context.idx
         }
       } finally {
-        for (const [key,index,previous] of saved) if (index >= 0) context.data[key].data[index] = previous
+        restoreBarFields(context, saved)
         running = false
         riskPathRunning = false
       }

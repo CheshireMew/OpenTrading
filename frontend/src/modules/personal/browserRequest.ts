@@ -14,6 +14,7 @@ export async function browserJson<T>(url: string, init: RequestInit = {}, timeou
     return await Promise.race([aborted, (async () => {
       const response = await fetch(url, { ...init, signal: controller.signal })
       const payload = await response.json()
+      if (response.headers?.get?.('x-opentrading-data-stale') === 'true') throw new ApiRequestError('行情数据已过期，等待服务器恢复', {status:503})
       if (!response.ok) throw new ApiRequestError(typeof payload?.detail === 'string' ? payload.detail : `Market data unavailable (${response.status})`, { status: response.status })
       return payload as T
     })()])

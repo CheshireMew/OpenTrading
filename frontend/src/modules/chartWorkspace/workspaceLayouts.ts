@@ -142,10 +142,10 @@ export function createWorkspaceLayouts(deps: {
       await writeDraft('last-layout', id)
     } catch (error) { if (!disposed && epoch === selectionEpoch) deps.onError(error) }
   }
-  async function saveAsLayout() {
+  async function saveAsLayout(givenName?: string | Event) {
     const epoch = selectionEpoch
     await saveNow()
-    const name = await deps.requestName(cw('layoutName'), cw('myLayout'))
+    const name = typeof givenName === 'string' ? givenName : await deps.requestName(cw('layoutName'), cw('myLayout'))
     if (!name || disposed || epoch !== selectionEpoch) return
     const data = deps.snapshot()
     if (!data) return

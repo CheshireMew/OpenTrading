@@ -1,14 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import ts from 'typescript'
-import * as intervals from '../src/modules/chartWorkspace/intervals.mjs'
+import { chartLoader } from './helpers/chartModule.mjs'
 import {createBookLiquidity} from '../src/modules/chartWorkspace/bookLiquidity.mjs'
 const near=(a,b)=>assert.ok(Math.abs(a-b)<Math.max(1,Math.abs(b))*1e-9,`${a} != ${b}`)
-function load(name){
-  const exports={},source=fs.readFileSync(new URL('../src/modules/chartWorkspace/'+name+'.ts',import.meta.url),'utf8')
-  const code=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
-  new Function('require','exports',code)(id=>id==='./intervals.mjs'?intervals:load(id.slice(2)),exports);return exports
+function load(name, modules = {}) {
+  return chartLoader({ ...modules })(name)
 }
 const {ReplayAccount}=load('replayModel'),{validExecutionFill,executionShare}=load('executionCosts'),{quantityForOrder}=load('replayQuantity')
 const symbol='binance:spot:TESTUSDT',time=Date.UTC(2025,0,1)

@@ -1,11 +1,9 @@
-import type { ChartSymbol } from './api'
+export { capitalUnit } from '../paper/capital'
 import type { ReplayAccount } from './replayModel'
 import {closingCost} from './executionCosts'
 
 export const PAPER_CAPITAL_KEY = 'opentrading:paper-capital'
 export const DEFAULT_PAPER_CAPITAL = 100_000
-export const capitalUnit = (symbol?: ChartSymbol) => symbol?.metadata?.quote_unit === 'points'
-  ? 'points:' + symbol.id : String(symbol?.currency ?? '').toUpperCase()
 
 export function readPaperCapital(): Record<string, number> {
   try {

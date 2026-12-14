@@ -2,9 +2,8 @@
 
 import hashlib
 import hmac
-import sqlite3
 import time
-from contextlib import contextmanager
+from app.infra.persistence.device_sqlite import DeviceDatabase
 from pathlib import Path
 from app.domain.personal_sync import (
     PersonalSyncCommit,
@@ -20,10 +19,10 @@ from app.domain.personal_sync import (
 )
 
 
-class PersonalSyncRepository:
+class PersonalSyncRepository(DeviceDatabase):
     def __init__(self, root: Path, *, max_vault_bytes=256 * 1024 * 1024, max_total_bytes=2 * 1024**3, max_vaults=128):
         root.mkdir(parents=True, exist_ok=True)
-        self.path = root / "personal-sync.sqlite3"
+        super().__init__(root / "personal-sync.sqlite3")
         self.max_vault_bytes, self.max_total_bytes, self.max_vaults = max_vault_bytes, max_total_bytes, max_vaults
         with self.connect() as db:
             db.executescript("""
@@ -40,21 +39,6 @@ class PersonalSyncRepository:
                     FOREIGN KEY(vault,id) REFERENCES sync_blobs(vault,id) ON DELETE CASCADE);
                 CREATE INDEX IF NOT EXISTS sync_blob_age ON sync_blobs(touched_at);
             """)
-
-    @contextmanager
-    def connect(self):
-        db = sqlite3.connect(self.path, timeout=15)
-        db.row_factory = sqlite3.Row
-        db.execute("PRAGMA foreign_keys=ON")
-        try:
-            with db:
-                yield db
-        finally:
-            db.close()
-
-    @staticmethod
-    def digest(token):
-        return hashlib.sha256(token.encode()).hexdigest()
 
     def authorize(self, db, vault, token):
         row = db.execute("SELECT * FROM sync_vaults WHERE id=?", (vault,)).fetchone()

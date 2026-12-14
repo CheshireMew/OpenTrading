@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from app.services.shared_requests import SharedRequests
 from datetime import date,datetime,timezone
 
 from app.contracts.chart_workspace import ChartSymbol
@@ -39,43 +40,19 @@ def daily_chart_symbols() -> list[ChartSymbol]:
 class ChartDailyHistory:
     def __init__(self, market_data) -> None:
         self.runtime = market_data
-        self.requests: dict[tuple[str, date, date], asyncio.Task] = {}
-        self.waiters: dict[tuple, int] = {}
+        self._reads = SharedRequests()
+        self.requests, self.waiters = self._reads.tasks, self._reads.waiters
 
     async def snapshot(self, symbol: str, start: date, end: date):
         identity = (symbol, start, end)
-        task = self.requests.get(identity)
-        if task is None:
-            if len(self.requests) >= 8:
-                raise MarketDataError("日线行情正在刷新，请稍后重试")
-            def load():
-                return self.runtime.prices.daily_snapshot(symbol, start=start, end=end)
-            async def acquire():
-                async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS):
-                    return await run_external_io(load)
-            task = asyncio.create_task(acquire(), name=f"chart-daily:{symbol}")
-            self.requests[identity] = task
-            def finished(completed):
-                if self.requests.get(identity) is completed:
-                    self.requests.pop(identity, None)
-                if not completed.cancelled():
-                    completed.exception()
-            task.add_done_callback(finished)
-        self.waiters[identity] = self.waiters.get(identity, 0) + 1
-        try:
-            return await asyncio.shield(task)
-        finally:
-            remaining = self.waiters[identity] - 1
-            if remaining:
-                self.waiters[identity] = remaining
-            else:
-                self.waiters.pop(identity, None)
-                if not task.done():
-                    task.cancel()
-                    if self.requests.get(identity) is task:
-                        self.requests.pop(identity, None)
+
+        def load():
+            return self.runtime.prices.daily_snapshot(symbol, start=start, end=end)
+        async def acquire():
+            async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS):
+                return await run_external_io(load)
+
+        return await self._reads.run(identity, acquire, name=f"chart-daily:{symbol}", limit=8, busy=lambda: MarketDataError("日线行情正在刷新，请稍后重试"))
 
     async def close(self):
-        for task in self.requests.values():
-            task.cancel()
-        await asyncio.gather(*self.requests.values(), return_exceptions=True)
+        await self._reads.close()

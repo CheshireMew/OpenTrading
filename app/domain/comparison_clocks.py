@@ -13,7 +13,7 @@ EMA50 = 1 - (49/51)**(1/60)
 def initial():
     return dict(count=0, windows={str(k): [[], []] for k in (240, 10*DAY, 20*DAY)},
                 phase_atr=[0.]*240, closes=[0.]*240, vote=0, direction=0, block=0,
-                entry=0, leave=0, don={}, channel=dict(
+                entry=0, leave=0, don={}, momentum={}, delays={}, channel=dict(
                     recent=[], mid=[0.]*5, atr=[0.]*5, span=[0.]*5, total=[0.]*5,
                     widths=[0.]*240, allow=0, run=0, waiting=0))
 
@@ -73,6 +73,7 @@ def update(s, m, o, h, minute_low, c, refs):
     high, low = _range(s["windows"]["240"], m-239, m, h, minute_low)
     ix = m%240
     prev, s["closes"][ix] = s["closes"][ix], c
+    s["prior_close"] = prev
     if n >= 240:
         tr = high-low if n <= 240 else max(high, prev)-min(low, prev)
         if n < 480:
@@ -87,6 +88,7 @@ def update(s, m, o, h, minute_low, c, refs):
         s["don_atr"] = s.get("don_atr", tr) + ATR20*(tr-s.get("don_atr", tr))
         s["don_ema"] = s.get("don_ema", c) + EMA200*(c-s.get("don_ema", c))
     if refs:
+        s["refs"] = list(refs)
         fast, medium, slow = [(c > px)-(c < px) for px in refs]
         vote = medium if medium in (fast, slow) else 0
         direction = medium if medium*(c-s["ema"]) > 0 else 0
@@ -128,13 +130,18 @@ def donchian(s, m, side):
             state["exit"] = [m, line]
 
 
+def channel_cross(rows):
+    c, mid, atr = rows[-1][3:6]
+    pc, pm, pa = rows[-2][3:6]
+    return 1 if pc <= pm+4*pa and c > mid+4*atr else (
+        -1 if pc >= pm-4*pa and c < mid-4*atr else 0)
+
+
 def channel(s, m, account, side):
     """Signal for open m, based exclusively on the minute ending at that boundary."""
     rows = s["recent"]
     _, _, _, c, mid, atr, wide = rows[-1]
-    pc, pm, pa = rows[-2][3:6]
-    raw = 1 if pc <= pm+4*pa and c > mid+4*atr else (
-        -1 if pc >= pm-4*pa and c < mid-4*atr else 0)
+    raw = channel_cross(rows)
     if s["waiting"] and (m-s["origin"] > 10 or raw == -s["waiting"]):
         s["waiting"] = 0
     if raw and side != raw and not s["waiting"] and raw*(c-mid) <= 7*atr:

@@ -5,7 +5,7 @@ import math
 from copy import deepcopy
 from app.domain.strategy_comparison import ForwardComparison, STEP, empty_account
 from app.domain.comparison_leg import ComparisonLeg
-from app.domain.comparison_seven import SevenComparison, VERSION as SEVEN_VERSION
+from app.domain.comparison_seven import PREVIOUS_VERSION, SevenComparison, VERSION as SEVEN_VERSION
 from app.domain.comparison_tracking import SelectedComparison, FIVE_VERSION, TRACKING_VERSION, RECIPE_VERSION, PROFILE_IDS, LEGACY_AROON_PROFILE, AROON_THRESHOLD
 from app.domain.comparison_leg import TRACKED_SLEEVES as TRACKED_SLEEVES
 
@@ -16,6 +16,8 @@ _Leg = ComparisonLeg
 
 
 def restore_comparison(state):
+    if state["recipe_version"] == PREVIOUS_VERSION:
+        raise ValueError("旧版七策略账本须先从原起点按分钟回放，不能续写新规则")
     if state["recipe_version"] == SEVEN_VERSION:
         return SevenComparison(state)
     return SelectedComparison(state) if state["recipe_version"] in (FIVE_VERSION, RECIPE_VERSION, TRACKING_VERSION) else ForwardComparison(state)

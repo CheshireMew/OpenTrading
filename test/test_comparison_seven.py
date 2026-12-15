@@ -114,6 +114,98 @@ def test_partial_restart_hard_stop_and_fresh_vote(seed):
     assert recovered.fills == engine.fills[1:]
 
 
+@pytest.mark.parametrize("key", ["ema20_5m", "donchian", PATTERN])
+def test_five_minute_confirmations_survive_restart(seed, key):
+    from app.domain import comparison_entries as entries
+
+    engine = SevenComparison(seed.state)
+    s = engine.state["clocks"]
+    minute = START // M
+    s["channel"]["recent"][-1][5] = PRICE * .005
+    distance = {"donchian": 900., PATTERN: PRICE-1000., "ema20_5m": None}[key]
+    assert entries.defer(s, key, minute, 1, distance)
+    assert next(a for a in engine.snapshot() if a["id"] == key)["pending"] == "entry"
+    for i in range(5):
+        engine.process_minute(candle(START+i*M), [PRICE]*3)
+        if i == 2:
+            engine = restore_comparison(json.loads(json.dumps(engine.state)))
+    if key != PATTERN:
+        assert not engine.fills
+        engine.process_minute(candle(START+5*M), None, closed=False, observed_at=START+5*M+10)
+        engine.process_minute(candle(START+5*M), [PRICE]*3)
+    assert len(engine.fills) == 1
+    assert engine.fills[0]["time"] == START+5*M-int(key == PATTERN)
+    assert key not in engine.state["clocks"]["delays"]
+
+
+@pytest.mark.parametrize("key,adverse,chase,accepted", [
+    ("ema20_5m", 625, False, False), ("ema20_5m", 0, True, False),
+    ("donchian", 625, False, True), ("donchian", 900, False, False),
+    ("donchian", 0, True, False), (PATTERN, 0, True, True), (PATTERN, 625, False, False),
+])
+def test_wait_uses_strategy_specific_stop_and_price(seed, key, adverse, chase, accepted):
+    from app.domain import comparison_entries as entries
+
+    s = SevenComparison(seed.state).state["clocks"]
+    rows = s["channel"]["recent"]
+    rows[-1][5] = PRICE * .005
+    assert entries.defer(s, key, 0, 1, 900.)
+    rows[-1][2] = PRICE-adverse
+    if chase:
+        rows[-1][1] = rows[-1][3] = PRICE+10
+    assert bool(entries.check_wait(s, key, 5)) == accepted
+    assert not s["delays"]
+
+
+def test_momentum_frozen_vote_breakout_and_protected_reentry(seed):
+    from app.domain import comparison_entries as entries
+
+    engine = SevenComparison(seed.state)
+    s = engine.state["clocks"]
+    s.update(atr=1100., entry=1, vote=1, vote_start=100, refs=[49000.]*3)
+    state = s["momentum"]
+    state["last"] = dict(side=1, hard=True, protected=False, reference=49000., extreme=51000.)
+    s["prior_close"] = 49000.
+    assert entries.momentum_signal(s) is None and s["block"] == 1
+    s.update(block=0, vote_start=500, prior_close=PRICE)
+    assert entries.momentum_signal(s) is None
+    s.update(atr=500., close=51000.)
+    assert entries.momentum_signal(s) is None
+    s["close"] += 1
+    assert entries.momentum_signal(s) == (1, 1500.)
+    engine._enter("momentum", -1, PRICE, START, 2000.)
+    s.update(atr=1100., entry=0, leave=0)
+    engine.process_minute([START, PRICE, PRICE+50, 45000., 46000., 1.],
+                          None, closed=False, observed_at=START+100)
+    account = engine.state["accounts"]["momentum"]
+    assert account["stop"] == 52000.
+    engine.process_minute([START, PRICE, PRICE+50, 45000., 46000., 1.], [PRICE]*3)
+    assert account["stop"] == 49500. and account["quantity"] < 0
+    engine.process_minute([START+M, 46000., 49600., 45000., 49000., 1.], [PRICE]*3)
+    assert state["last"]["protected"] and not state["last"]["hard"]
+    s.update(entry=-1, block=0, atr=1100., vote_start=1000)
+    assert entries.momentum_signal(s)[0] == -1
+
+
+def test_replay_keeps_unchanged_intraminute_observations(seed):
+    from scripts.replay_seven_comparison import preserve_observations
+
+    engine = SevenComparison(seed.state)
+    engine.fills = list(seed.fills)
+    engine._enter("supertrend", 1, PRICE, START+M, 1000.)
+    engine._close("supertrend", PRICE-1000., START+3*M-1, "stop")
+    records = json.loads(json.dumps(engine.fills))
+    records[-1]["time"] -= 3000
+    old = dict(state=json.loads(json.dumps(engine.state)), updated_at=START+3*M)
+    old["state"]["accounts"]["buy_hold"]["max_drawdown_pct"] = 8.
+    preserve_observations(engine, old, records)
+    assert engine.fills == records
+    assert engine.state["accounts"]["buy_hold"]["max_drawdown_pct"] == 8.
+    records[1]["price"] += 1
+    with pytest.raises(ValueError):
+        preserve_observations(engine, old, records)
+
+
 @pytest.mark.asyncio
 async def test_switch_retains_old_run_and_live_minute_is_not_reexecuted(seed,installed_database_runtime):
     db = installed_database_runtime

@@ -61,6 +61,8 @@ class StrategyComparisonRepository:
             # Only the replay copy may clear stops and pending pattern state.
             state = deepcopy(row.state)
             state.update(recipe_version=VERSION, profiles=PROFILES.copy())
+            state["clocks"].setdefault("delays", {})
+            state["clocks"].setdefault("momentum", dict(protected=False, protect_until=0))
             original = state["accounts"][PATTERN]
             replay = SevenComparison(state)
             account = replay.state["accounts"][PATTERN] = empty_account()

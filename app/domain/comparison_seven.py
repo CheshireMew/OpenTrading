@@ -3,20 +3,29 @@ from copy import deepcopy
 import math
 
 from app.domain import comparison_clocks as clocks, comparison_structure as structure
+from app.domain import comparison_entries as entries
+from app.domain.comparison_entries import stop_price as _price
 from app.domain.comparison_clocks import MINUTE as M, DAY, MOMENTUM_DAYS
 from app.domain.comparison_leg import ComparisonLeg, TRACKED_SLEEVES
 from app.domain.strategy_comparison import ForwardComparison, empty_account, equity, INITIAL, FEE
 
 FIXED_VERSION = "btc-seven-rolling-20261214"
-VERSION = "btc-seven-rolling-20261215"
-PROFILES = dict(donchian="20d_10d_event_4h_both_dynamic",
+PREVIOUS_VERSION = "btc-seven-rolling-20261215"
+VERSION = "btc-seven-entries-20261215"
+PREVIOUS_PROFILES = dict(donchian="20d_10d_event_4h_both_dynamic",
                 momentum="15_30_90_ema60_4h_3h_fresh_3atr45_dynamic",
                 neutral="neutral_no_trail_no_impulse",
                 aroon_v2="aroon82_no_trail_no_shock_dynamic",
                 supertrend="supertrend_momentum_exit_veto_dynamic",
                 ema20_5m="event_phase_atr_stop125_cooldown",
                 structure_1h="three_fix_full_equity")
-FIXED_PROFILES = dict(PROFILES, structure_1h="three_fix_fixed_10000")
+FIXED_PROFILES = dict(PREVIOUS_PROFILES, structure_1h="three_fix_fixed_10000")
+PROFILES = dict(PREVIOUS_PROFILES,
+                donchian="20d_10d_event_4h_both_dynamic_wait5_native",
+                momentum="15_30_90_ema60_4h_3h_fresh_3atr45_dynamic_reentry_flip10_lock1",
+                neutral="neutral_no_trail_no_impulse_range_defer",
+                ema20_5m="event_phase_atr_stop125_cooldown_wait5_no_chase",
+                structure_1h="three_fix_full_equity_wait5")
 DYNAMIC = {"donchian", "momentum", "aroon_v2", "supertrend"}
 EMA = "ema20_5m"
 PATTERN = structure.KEY
@@ -26,10 +35,6 @@ WARM_MINUTES = 1500*240
 
 def initial(key, version=VERSION):
     return 10_000. if key == PATTERN and version == FIXED_VERSION else INITIAL
-
-
-def _price(ep, side, dist):
-    return (math.floor if side > 0 else math.ceil)((ep-side*dist)/.01)*.01
 
 
 def size_fraction(close, atr, ep, side):
@@ -92,6 +97,9 @@ class SevenComparison(ForwardComparison):
         rows = super().snapshot(sleeves=sleeves)
         for r in rows:
             k = r["id"]
+            if k in self.state["clocks"]["delays"] or (
+                    k == "momentum" and "wait" in self.state["clocks"]["momentum"]):
+                r["pending"] = "entry"
             r.update(initial_equity=initial(k), return_pct=100*(r["equity"]/initial(k)-1),
                      timeframe={EMA:"5m", PATTERN:"1h"}.get(k,"4h"))
             if k == "supertrend":
@@ -101,7 +109,7 @@ class SevenComparison(ForwardComparison):
     def order_stop(self, account):
         return account["stop"] if account["quantity"] else None
 
-    def _enter(self, k, d, px, at, distance):
+    def _enter(self, k, d, px, at, distance, ticket=None):
         a = self.state["accounts"][k]
         capital = equity(a, px)
         if a["quantity"] or capital <= 0:
@@ -109,7 +117,10 @@ class SevenComparison(ForwardComparison):
         size = capital
         if k in DYNAMIC:
             s = self.state["clocks"]
-            size *= size_fraction(s["close"], s["atr"], px, d)
+            size *= (size_fraction(ticket["price"], ticket["atr"], px, d) if ticket
+                     else size_fraction(s["close"], s["atr"], px, d))
+            if k == "momentum":
+                entries.momentum_open(s, d, at)
         if k in (PATTERN, EMA):
             size /= 1+FEE
             stop = distance if k == PATTERN else px*(1-d*.0125)
@@ -125,8 +136,8 @@ class SevenComparison(ForwardComparison):
             return
         d = 1 if a["quantity"] > 0 else -1
         s = self.state["clocks"]
-        if key == "momentum" and reason == "stop":
-            s["block"] = d
+        if key == "momentum":
+            entries.momentum_close(s, a, d, price, reason)
         elif key == PATTERN:
             self.state["structure"].update(held=None, waiting=None, flip=None)
         elif key == EMA:
@@ -154,12 +165,28 @@ class SevenComparison(ForwardComparison):
                     a["pending"] = dict(kind="entry", side=d, distance=dist)
             else:
                 leg._signals(b)
+                if (key == "neutral" and a["pending"] and a["pending"]["kind"] == "entry"
+                        and b["high"] - b["low"] >= a["pending"]["distance"]):
+                    a["pending"] = None
+
+    def _pattern_wait(self, minute, price):
+        s = self.state
+        clock = s["clocks"]
+        ticket = entries.check_wait(clock, PATTERN, minute)
+        if ticket:
+            self._enter(PATTERN, ticket["side"], price, minute*M-1, ticket["distance"])
+        elif PATTERN not in clock["delays"]:
+            pattern = s["structure"]
+            pattern.update(held=None, waiting=None, flip=None)
+            pattern["low"]["last"] = pattern["high"]["last"] = -1
 
     def _confirmed(self, row, refs, active):
         t, o, h, low, c, v = row
         s = self.state
         clocks.update(s["clocks"], t//M, o,h,low,c, refs)
         s["through"] = t
+        if PATTERN in s["clocks"]["delays"]:
+            self._pattern_wait(t//M+1, c)
         for length in (60, 240):
             width = length*M
             if length == 60 and t < s["first_hour"]-structure.WARMUP*width:
@@ -181,7 +208,8 @@ class SevenComparison(ForwardComparison):
                 if event:
                     d, detail = event
                     if d:
-                        self._enter(PATTERN,d,c,t+M-1,detail)
+                        if not entries.defer(s["clocks"], PATTERN, t//M+1, d, detail):
+                            self._enter(PATTERN,d,c,t+M-1,detail)
                     else:
                         self._close(PATTERN,c,t+M-1,detail)
 
@@ -192,12 +220,47 @@ class SevenComparison(ForwardComparison):
             return (0, None) if pending["kind"] == "exit" else (pending["side"],pending["distance"])
         if key in ("momentum","supertrend") and d and s["leave"] == -d:
             return 0, None
-        if key == "momentum" and not d and s["entry"] and s["entry"] != s["block"]:
-            return s["entry"], min(math.ceil(3*s["atr"]/.01),max(1,math.floor(.045*s["close"]/.01)))*.01
+        if key == "momentum" and not d:
+            return entries.momentum_signal(s)
         if key == "donchian":
             return clocks.donchian(s, m, d)
         if key == EMA:
             return clocks.channel(s["channel"], m, a, d)
+
+    def _open_minute(self, key, account, t, price, eps):
+        s = self.state["clocks"]
+        m = t//M
+        if key in (EMA, "donchian") and key in s["delays"]:
+            order = entries.check_wait(s, key, m)
+            if order:
+                if key == EMA:
+                    s["channel"].update(entry=m, run=0)
+                self._enter(key, order["side"], price, t, order["distance"], order)
+                return
+            if key in s["delays"]:
+                return
+        side = (account["quantity"] > 0) - (account["quantity"] < 0)
+        event = self._decision(key, account, m, side)
+        if (key == "momentum" and side and event and not event[0]
+                and s["momentum"]["protected"]
+                and side * (price - _price(account["entry_price"], side, account["initial_distance"])) > 0):
+            # A scheduled exit at the open already closes the protected position.
+            self._close(key, price, t, "signal")
+        elif side and side * (price - account["stop"]) <= eps * max(price, account["stop"]):
+            self._close(key, price, t, "stop")
+        elif event:
+            direction, distance = event
+            if not direction:
+                self._close(key, price, t, "signal")
+            elif key not in (EMA, "donchian") or not entries.defer(s, key, m, direction, distance):
+                self._enter(key, direction, price, t, distance)
+
+    def stop(self, *, at):
+        super().stop(at=at)
+        clock = self.state["clocks"]
+        clock["delays"].clear()
+        clock["momentum"].pop("wait", None)
+        self.state["structure"].update(held=None, waiting=None, flip=None)
 
     def process_minute(self, row, refs, *, closed=True, observed_at=None):
         s = self.state
@@ -217,15 +280,7 @@ class SevenComparison(ForwardComparison):
                 a = s["accounts"][k]
                 eps = 1e-12 if k == EMA else 0.
                 if fresh:
-                    side = (a["quantity"]>0)-(a["quantity"]<0)
-                    event = self._decision(k, a, t//M, side)
-                    if side and side*(o-a["stop"]) <= eps*max(o, a["stop"]):
-                        self._close(k,o,t,"stop")
-                    elif event:
-                        if event[0]:
-                            self._enter(k,event[0],o,t,event[1])
-                        else:
-                            self._close(k,o,t,"signal")
+                    self._open_minute(k, a, t, o, eps)
                 if a["quantity"]:
                     stop = a["stop"]
                     long = a["quantity"] > 0
@@ -233,6 +288,8 @@ class SevenComparison(ForwardComparison):
                         self._close(k, stop, at, "stop")
                     elif k == EMA:
                         a["extreme"] = max(a["extreme"],h) if long else min(a["extreme"],low)
+                    elif k == "momentum" and closed:
+                        entries.momentum_bar(s["clocks"], a, t, h, low)
         if closed:
             self._confirmed(row, refs, True)
         self.mark(c, at)

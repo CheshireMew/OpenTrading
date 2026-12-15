@@ -113,8 +113,9 @@ const { chartContainer, renderChart } = useEcharts(() => {
     grid: { top: 18, left: 12, right: 20, bottom: 36, containLabel: true },
     tooltip: {
       trigger: 'axis', triggerOn: 'mousemove|click', showContent: true, confine: true,
-      renderMode: 'html', backgroundColor: '#fff', borderColor: '#d5d7db', borderWidth: 1,
-      textStyle: { color: '#555b65', fontSize: 13 }, padding: [9, 11], transitionDuration: 0,
+      // Let ECharts position the popup; the formatter content owns the painted surface.
+      renderMode: 'html', backgroundColor: 'transparent', borderWidth: 0, shadowBlur: 0,
+      shadowColor: 'transparent', padding: 0, transitionDuration: 0,
       formatter: tooltipContent,
     },
     xAxis: { type: 'time', data: dates, boundaryGap: false,
@@ -175,7 +176,7 @@ watch([plotted, () => props.sleeves.join(','), () => props.startedAt, () => prop
 .returns-chart-wrap :deep(.return-positive){color:#089981}
 .returns-chart-wrap :deep(.return-negative){color:#f23645}
 .returns-chart{flex:1;min-height:0;width:100%;min-width:0}
-.returns-chart :deep(.returns-tooltip){display:grid;grid-template-columns:9px 1fr auto;align-items:center;gap:4px 7px;line-height:1.4;font-variant-numeric:tabular-nums}
+.returns-chart :deep(.returns-tooltip){display:grid;grid-template-columns:9px 1fr auto;align-items:center;gap:4px 7px;line-height:1.4;font-variant-numeric:tabular-nums;padding:9px 11px;background:#fff;border:1px solid #d5d7db;border-radius:4px;box-shadow:1px 2px 10px #0003;color:#555b65;font-size:13px}
 .returns-chart :deep(.returns-tooltip time){grid-column:1/-1;margin-bottom:2px}
 .returns-chart :deep(.returns-tooltip i){height:9px;border-radius:50%}
 .returns-chart :deep(.returns-tooltip strong){text-align:right;padding-left:10px}

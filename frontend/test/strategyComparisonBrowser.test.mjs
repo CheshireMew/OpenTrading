@@ -228,7 +228,7 @@ test('seven strategy chart keeps current returns visible while the white tooltip
         chart.getZr().handler.dispatch('mousemove',{zrX:x,zrY:y})
         for(let n=0;n<30&&!document.querySelector('.returns-tooltip');n++)await new Promise(r=>setTimeout(r,30))
         const tip=document.querySelector('.returns-tooltip')
-        return {color:getComputedStyle(tip.parentElement).backgroundColor,visible:tip.getBoundingClientRect().height>0,
+        return {color:getComputedStyle(tip).backgroundColor,visible:tip.getBoundingClientRect().height>0,
           values:Array.from(tip.querySelectorAll('strong'),el=>el.textContent),
           negative:getComputedStyle(tip.querySelector('strong')).color,
           unfaded:chart.getModel().getSeries().every(s=>!s.isBlurred&&s.get('emphasis.disabled')===true)}

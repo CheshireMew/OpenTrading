@@ -106,6 +106,12 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
     assert.deepEqual(writes,['POST'])
     const chart=await page.evaluate(`
       const {echarts}=await import('/test/helpers/vuePage.ts');const instance=echarts.getInstanceByDom(document.querySelector('.returns-chart'));
+      // The return badges come from status; the curve is fetched and rendered separately.
+      const deadline=performance.now()+5000;
+      while(instance.getOption().series?.[0]?.data?.length!==3){
+        if(performance.now()>deadline)throw Error('The live comparison curve did not render its three points');
+        await new Promise(r=>setTimeout(r,25));
+      }
       const option=instance.getOption();return {names:option.series.map(s=>s.name),values:option.series.map(s=>s.data.map(point=>point[1])),length:option.xAxis[0].data.length,text:document.body.innerText,
         connectsMissing:option.series.some(s=>s.connectNulls),
         popup:Array.from(option.tooltip[0].formatter([{axisValue:option.series[0].data[1][0]}]).querySelectorAll('strong'),el=>el.textContent)};
@@ -228,7 +234,7 @@ test('seven strategy chart keeps current returns visible while the white tooltip
         chart.getZr().handler.dispatch('mousemove',{zrX:x,zrY:y})
         for(let n=0;n<30&&!document.querySelector('.returns-tooltip');n++)await new Promise(r=>setTimeout(r,30))
         const tip=document.querySelector('.returns-tooltip')
-        return {color:getComputedStyle(tip.parentElement).backgroundColor,visible:tip.getBoundingClientRect().height>0,
+        return {color:getComputedStyle(tip).backgroundColor,visible:tip.getBoundingClientRect().height>0,
           values:Array.from(tip.querySelectorAll('strong'),el=>el.textContent),
           negative:getComputedStyle(tip.querySelector('strong')).color,
           unfaded:chart.getModel().getSeries().every(s=>!s.isBlurred&&s.get('emphasis.disabled')===true)}

@@ -18,7 +18,7 @@ const POLL_INTERVAL_MS = 3_000
 
 export const useDesktopAlertNotifications = () => {
   let timer: number | undefined
-  let technicalTimer:number|undefined
+  let technicalTimer: number | undefined, refreshTimer: number | undefined, retryTimer: number | undefined
   let running = false
   let deliveryRequested = false
   let disposed = false
@@ -51,7 +51,7 @@ export const useDesktopAlertNotifications = () => {
         const page = await researchApi.listEvents('alert_triggered', true, 100, cursor ?? undefined, controller.signal)
         if (disposed) return
         const items = page.items ?? []
-        const delivered = await browserNotificationStore.delivered(items.map(event => event.id)).catch(() => new Set<string>())
+        const delivered = items.length ? await browserNotificationStore.delivered(items.map(event => event.id)).catch(() => new Set<string>()) : new Set<string>()
         const pending = items.filter(event => !event.acknowledgedAt && !delivered.has(event.id) && !memoryDelivered.has(event.id)).reverse()
         let next = cursor
         try {
@@ -64,13 +64,18 @@ export const useDesktopAlertNotifications = () => {
         } finally {
           // A receipt failure must not suppress delivery or repeat an event
           // already delivered earlier in this poll or session.
-          await commit([], next)
+          if (pendingState || pendingReceipts.size || cursor !== next) await commit([], next)
         }
         cursor = next
         if (!cursor) break
       }
+      if (cursor || pendingState) retryDelivery()
   }
 
+  const retryDelivery = () => {
+    if (!PUBLIC_SITE || disposed || retryTimer !== undefined) return
+    retryTimer = window.setTimeout(() => { retryTimer = undefined; void poll() }, POLL_INTERVAL_MS)
+  }
   const poll = async () => {
     if (disposed) return
     if (running) { deliveryRequested = true; return }
@@ -81,26 +86,42 @@ export const useDesktopAlertNotifications = () => {
         if (navigator.locks) {
           await navigator.locks.request('opentrading:alert-delivery', { ifAvailable: true }, async lock => {
             if (lock) await deliverPending()
+            else retryDelivery()
           })
         } else await deliverPending()
       } while (deliveryRequested && !disposed)
     } catch {
-      // 后台轮询不应打断当前页面，下一轮会自动重试。
+      retryDelivery()
     } finally {
       running = false
     }
   }
 
-  const check = () => {
-    void poll()
-    prices?.refresh()
-    // Network polling is a fallback. It must never hold the delivery lock while
-    // a live crossing is waiting to ring, even when a quote request hangs.
-    if (PUBLIC_SITE) void evaluateBrowserAlerts(controller.signal).then(result => {
-      if (result.triggeredCount) void poll()
+  const checkMarket = () => {
+    void evaluateBrowserAlerts(controller.signal).then(result => {
+      if (result.triggeredCount) { void poll(); prices?.refresh() }
     }).catch(() => {})
   }
-  const checkTechnical=()=>{if(PUBLIC_SITE)void evaluateBrowserTechnicalAlerts(controller.signal,()=>void poll()).catch(()=>{})}
+  const checkTechnical = () => {
+    void evaluateBrowserTechnicalAlerts(controller.signal, () => void poll()).catch(() => {})
+  }
+  // Price subscriptions own the enabled-rule snapshot, including changes from
+  // other tabs. Keep active monitoring alive even when the page is hidden.
+  const schedule = (market: boolean, technical: boolean) => {
+    if (disposed) return
+    if (market && timer === undefined) {
+      checkMarket()
+      timer = window.setInterval(checkMarket, POLL_INTERVAL_MS)
+    } else if (!market && timer !== undefined) {
+      window.clearInterval(timer); timer = undefined
+    }
+    if (technical && technicalTimer === undefined) {
+      checkTechnical()
+      technicalTimer = window.setInterval(checkTechnical, 1000)
+    } else if (!technical && technicalTimer !== undefined) {
+      window.clearInterval(technicalTimer); technicalTimer = undefined
+    }
+  }
 
   const unlockAudio = () => {
     if (prices?.soundEnabled() || alertDeliveryStatus.value === 'alertSoundBlocked') void prepareAlertAudio().then(ready => {
@@ -109,15 +130,21 @@ export const useDesktopAlertNotifications = () => {
   }
 
   const pollWhenVisible = () => {
-    if (document.visibilityState === 'visible') {check();checkTechnical()}
+    if (document.visibilityState !== 'visible') return
+    void poll()
+    prices?.refresh()
+    if (PUBLIC_SITE && timer !== undefined) checkMarket()
+    if (technicalTimer !== undefined) checkTechnical()
   }
 
   onMounted(() => {
     stopPush = startWebPush(() => void poll())
-    if (PUBLIC_SITE) prices = createBrowserPriceAlerts(() => void poll())
-    check()
-    if(PUBLIC_SITE){checkTechnical();technicalTimer=window.setInterval(checkTechnical,1000)}
-    timer = window.setInterval(check, POLL_INTERVAL_MS)
+    void poll()
+    if (PUBLIC_SITE) {
+      prices = createBrowserPriceAlerts(() => void poll(), schedule)
+      // Reconcile lost cross-tab events and storage recovery infrequently.
+      refreshTimer = window.setInterval(() => { prices?.refresh(); void poll() }, typeof BroadcastChannel === 'undefined' ? POLL_INTERVAL_MS : 60_000)
+    } else timer = window.setInterval(poll, POLL_INTERVAL_MS)
     window.addEventListener('pointerdown', unlockAudio, true)
     window.addEventListener('keydown', unlockAudio, true)
     window.addEventListener('focus', pollWhenVisible)
@@ -131,7 +158,9 @@ export const useDesktopAlertNotifications = () => {
     stopPush?.()
     controller.abort()
     if (timer !== undefined) window.clearInterval(timer)
-    if(technicalTimer!==undefined)window.clearInterval(technicalTimer)
+    if (technicalTimer !== undefined) window.clearInterval(technicalTimer)
+    if (refreshTimer !== undefined) window.clearInterval(refreshTimer)
+    if (retryTimer !== undefined) window.clearTimeout(retryTimer)
     window.removeEventListener('focus', pollWhenVisible)
     document.removeEventListener('visibilitychange', pollWhenVisible)
     window.removeEventListener('opentrading:notification-permission', pollWhenVisible)

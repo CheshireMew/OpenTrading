@@ -57,10 +57,10 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
         timeframe: HALVING_PRICE_TIMEFRAME,
       })
       const price = Number(response?.current_price)
-      if (response?.status === 'fresh' && Number.isFinite(price) && price > 0) {
+      if (response?.status === 'fresh' && (!response.valid_until || Date.parse(response.valid_until) > Date.now()) && Number.isFinite(price) && price > 0) {
         currentPrice.value = price
         currentPriceError.value = ''
-        currentPriceUpdatedAt.value = response.timestamp || new Date().toISOString()
+        currentPriceUpdatedAt.value = response.timestamp || null
         currentPriceLoadedAt = Date.now()
       } else {
         currentPriceError.value = 'halving.currentPriceLoadFailed'
@@ -91,17 +91,12 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
 
   const fetchHistory = async (force = false) => {
     try {
-      const response = await store.getPriceHistory(
+      await store.getPriceHistory(
         HALVING_PRICE_SYMBOL,
         HALVING_PRICE_TIMEFRAME,
         HALVING_HISTORY_START_DATE,
         { force },
       )
-      const history = (response?.items || []).filter((row) => row.close > 0)
-      if (currentPrice.value === null && history.length) {
-        currentPrice.value = Number(history[history.length - 1]?.close || 0)
-        currentPriceUpdatedAt.value = new Date(history[history.length - 1].timestamp).toISOString()
-      }
     } catch (requestError) {
       console.error('Fetch halving history failed', requestError)
     }
@@ -135,6 +130,6 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
   const retry = () => Promise.all([fetchHistory(true), refreshCurrentPrice(), refreshHalvingEstimate()])
 
   return {
-    currentPrice, currentPriceUpdatedAt, historyData, loading, error, retry, halvingEstimate, halvingEstimateFailed,
+    currentPrice, currentPriceUpdatedAt, priceStale: computed(() => !!currentPriceError.value), historyData, loading, error, retry, halvingEstimate, halvingEstimateFailed,
   }
 }

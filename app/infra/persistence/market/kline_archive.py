@@ -12,7 +12,7 @@ import struct
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 
 from app.infra.db.schema import Kline, KlineArchiveSegment
 from app.infra.persistence.market.kline_coverage_cache import cold_coverage
@@ -50,11 +50,14 @@ def _verified_file(path: str, size: int, mtime_ns: int, file_hash: str) -> bool:
 class KlineArchive:
     def __init__(self, runtime):
         self.root = getattr(runtime, "archive_root", None)
+        self._resolved_root = None
 
     def _path(self, reference: str) -> Path:
         if self.root is None:
             raise RuntimeError("K-line archive directory is not configured")
-        root = self.root.resolve()
+        if self._resolved_root is None:
+            self._resolved_root = self.root.resolve()
+        root = self._resolved_root
         path = (root / reference).resolve()
         if not path.is_relative_to(root):
             raise RuntimeError("K-line archive path is outside its configured directory")
@@ -111,7 +114,7 @@ class KlineArchive:
 
     @staticmethod
     def read_path(path: Path, *, start: int | None = None, end: int | None = None,
-                  finalized_only: bool = False) -> list[tuple]:
+                  finalized_only: bool = False, windows=None) -> list[tuple]:
         filters = []
         if start is not None:
             filters.append(("timestamp", ">=", start))
@@ -119,6 +122,8 @@ class KlineArchive:
             filters.append(("timestamp", "<=", end))
         if finalized_only:
             filters.append(("finalized", "=", True))
+        if windows:
+            filters = [filters + [("timestamp", ">=", left), ("timestamp", "<", right)] for left, right in windows]
         table = pq.ParquetFile(path).read() if not filters else pq.read_table(path, filters=filters)
         if table.schema.remove_metadata() != SCHEMA:
             raise RuntimeError(f"Unsupported K-line archive schema: {path}")
@@ -132,22 +137,25 @@ class KlineArchive:
             raise RuntimeError(f"K-line archive size mismatch: {path}")
         return path
 
-    def read_segment(self, segment, *, start=None, end=None, finalized_only=False):
+    def read_segment(self, segment, *, start=None, end=None, finalized_only=False, windows=None):
         path = self._segment_path(segment)
         info = path.stat()
         _verified_file(str(path), info.st_size, info.st_mtime_ns, segment.file_sha256)
-        return self.read_path(path, start=start, end=end, finalized_only=finalized_only)
+        return self.read_path(path, start=start, end=end, finalized_only=finalized_only, windows=windows)
 
     def _coverage_flags(self, segment):
+        for stamps, final in self._coverage_batches(segment):
+            yield from zip(stamps, final)
+
+    def _coverage_batches(self, segment):
         """Stream only identity/visibility columns for overlapping corrections."""
         file = pq.ParquetFile(self._segment_path(segment))
         try:
             if file.schema_arrow.remove_metadata() != SCHEMA:
                 raise RuntimeError(f"Unsupported K-line archive schema: {segment.relative_path}")
-            for batch in file.iter_batches(batch_size=4096, columns=["timestamp", "finalized"]):
+            for batch in file.iter_batches(batch_size=65536, columns=["timestamp", "finalized"]):
                 check_external_cancellation()
-                for timestamp, finalized in zip(batch.column(0).to_pylist(), batch.column(1).to_pylist()):
-                    yield int(timestamp), bool(finalized)
+                yield batch.column(0).to_numpy(), batch.column(1).to_numpy(zero_copy_only=False)
         finally:
             file.close()
 
@@ -167,7 +175,7 @@ class KlineArchive:
                 return segments[0].finalized_count, first, last
 
         hot_overlap = bool(hot_bounds and hot_bounds[0] <= last and hot_bounds[1] >= first)
-        hot_times = session.scalars(hot_query.execution_options(yield_per=512)) if hot_overlap else iter(())
+        hot_times = session.connection().scalars(hot_query.order_by(Kline.timestamp).execution_options(yield_per=8192)) if hot_overlap else iter(())
         try:
             return cold_coverage(self, segments, iter(hot_times))
         finally:
@@ -218,13 +226,17 @@ class KlineArchive:
         return list(summaries.values())
 
     def read(self, session, symbol: str, timeframe: str, start: int | None, end: int,
-             *, finalized_only: bool = True, limit: int | None = None) -> list[tuple]:
+             *, finalized_only: bool = True, limit: int | None = None, windows=None) -> list[tuple]:
         statement = select(KlineArchiveSegment).where(
             KlineArchiveSegment.symbol == symbol, KlineArchiveSegment.timeframe == timeframe,
             KlineArchiveSegment.first_timestamp <= end,
         )
         if start is not None:
             statement = statement.where(KlineArchiveSegment.last_timestamp >= start)
+        if windows:
+            statement = statement.where(or_(*(and_(KlineArchiveSegment.first_timestamp < right,
+                                                    KlineArchiveSegment.last_timestamp >= left)
+                                              for left, right in windows)))
         segments = session.scalars(statement.order_by(KlineArchiveSegment.last_timestamp.desc())).all()
         if finalized_only:
             confirmed = [s for s in segments if s.finalized_count]
@@ -242,7 +254,8 @@ class KlineArchive:
                 if len(valid) >= limit and segment.last_timestamp < valid[-limit]:
                     break
             version = (segment.archived_at, segment.id)
-            for row in self.read_segment(segment, start=start, end=end):
+            spans = [(a, b) for a, b in windows if a <= segment.last_timestamp and b > segment.first_timestamp] if windows else None
+            for row in self.read_segment(segment, start=start, end=end, **({'windows': spans} if spans else {})):
                 timestamp = int(row[0])
                 if timestamp not in versions or version > versions[timestamp]:
                     found[timestamp], versions[timestamp] = row, version

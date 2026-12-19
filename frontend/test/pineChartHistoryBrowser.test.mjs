@@ -204,21 +204,24 @@ test('TSMOM browser alert worker warms on compact pages and a partial chart page
   const symbol={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',name:'BTC/USDT',exchange:'binance',market:'spot',
     currency:'USDT',timezone:'Etc/UTC',session:'24x7',timeframes:['1m','1h'],metadata:{mintick:.01,pricescale:100,minmove:1,pointvalue:1}}
   const hour=3600000,minute=60000,end=Date.UTC(2025,7,1)
-  let partial=0,pages=0
+  let partial=0
+  const pages=[]
   browser.respond('/api/v1/chart-workspace/minute-history',req=>{
     const q=new URL(req.url,'http://localhost').searchParams
     const from=Number(q.get('start')),to=Number(q.get('end'))
-    assert.ok(to<=end&&from<to&&to-from<=20000*minute)
+    assert.ok(to<=end+hour&&from<to&&to-from<=20000*minute)
     const rows=Array.from({length:(to-from)/minute},(_,i)=>{
       const time=from+i*minute,price=time<end-5*hour?100:105
       return [time,price,price+1,price-1,price,1]
     })
-    if(rows.length===2){if(++partial===1)rows.pop()}else pages++
+    if(rows.length===2){if(++partial===1)rows.pop()}else pages.push(rows.length)
     return {symbol,rows}
   })
-  browser.respond('/api/v1/chart-workspace/replay/bars',()=>({symbol,timeframe:'1h',
-    bars:Array.from({length:4},(_,i)=>({time:end-(4-i)*hour,closeTime:end-(3-i)*hour,
-      open:105,high:106,low:104,close:105,volume:1,closed:true}))}))
+  browser.respond('/api/v1/chart-workspace/replay/bars',req=>{
+    const q=new URL(req.url,'http://localhost').searchParams,first=Number(q.get('start'))
+    return {symbol,timeframe:'1h',bars:Array.from({length:(Number(q.get('end'))-first)/hour},(_,i)=>({
+      time:first+i*hour,closeTime:first+(i+1)*hour,open:105,high:106,low:104,close:105,volume:1,closed:true}))}
+  })
   const result=await page.evaluate(`
     const {historyApi}=await import('/src/modules/chartData/history.ts')
     const {computeBrowserTechnical}=await import('/src/modules/chartData/browserTechnical.ts')
@@ -228,11 +231,15 @@ test('TSMOM browser alert worker warms on compact pages and a partial chart page
     for(let i=0;i<3;i++)sizes.push((await historyApi.minuteHistory({symbol:symbol.id,start:end-2*minute,end})).bars.length)
     const spec={version:1,kind:'pine',timeframe:'1h',source,seed_start:end-4*hour}
     const outcome=await computeBrowserTechnical(symbol.id,spec,{after:end-hour,end})
-    return {sizes,alerts:outcome.alerts}
+    const next=await computeBrowserTechnical(symbol.id,outcome.spec,{after:end,end:end+hour})
+    return {sizes,alerts:outcome.alerts,next:next.alerts,seed:next.spec.seed_start}
   `,{symbol,end,hour,minute})
   assert.deepEqual(result.sizes,[1,2,2])
   assert.equal(partial,2)
-  assert.equal(pages,15)
+  assert.equal(pages.length,16)
+  assert.equal(pages.at(-1),120)
+  assert.equal(result.seed,end-hour)
+  assert.deepEqual(result.next,[])
   assert.deepEqual(result.alerts.map(a=>[a.time,a.title,a.message]),[[end,'开多','BTCUSDT 动量开多']])
 })
 
@@ -359,6 +366,89 @@ test('a forming minute from the real stream updates a Pine intrabar array withou
   assert.equal(result.corrected['Confirmed total'],result.initial['Confirmed total']+100)
   assert.equal(result.fresherRest.Price,113)
   assert.deepEqual(result.failures,[])
+})
+
+test('switching periods keeps all four EMA lines on their candles when earlier history arrives',options,async t=>{
+  const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:30_000})
+  t.after(async()=>{await page.evaluate('app?.unmount()').catch(()=>{});await page.close();await browser.close()})
+  assert.deepEqual(await mountWorkspace(page),[])
+  const result=await page.evaluate(`
+    const {OpenTradingProvider}=await import('/src/modules/chartWorkspace/provider.ts')
+    const chart=workspace.active.chart,view=renderer(),pending=[]
+    // Delay just the pre-chart warm-up. The visible candles all close at 101.
+    const read=OpenTradingProvider.prototype.getBars
+    OpenTradingProvider.prototype.getBars=function(symbol,tf,range){
+      if(range.to==null||range.to!==view.drawingBars[0]?.time-1)return read.call(this,symbol,tf,range)
+      const step=Number(tf)*60000
+      return new Promise(resolve=>pending.push({tf,finish:()=>resolve(Array.from({length:range.limit},(_,i)=>{
+        const time=range.to+1-(range.limit-i)*step
+        return {time,closeTime:time+step,open:82000,high:82001,low:81999,close:82000,volume:1,closed:true}
+      }))}))
+    }
+    const ema=chart.addNativeIndicator('ema')
+    ema.setInputs({length:20,additionalLines:JSON.stringify([50,100,200].map(length=>({length})))})
+    await waitFor(()=>pending.length===1)
+    const old=pending.shift(),checks=[]
+    for(const tf of ['5','60','5']){
+      await setup.chart.setPeriod(tf);await chart.historyComplete()
+      await waitFor(()=>pending.some(p=>p.tf===tf))
+      const model=()=>view.scene.indicators.get(ema.id)
+      const bars=view.drawingBars
+      pending.shift().finish()
+      await waitFor(()=>model()?.series[0]?.points[0].time<bars[0].time)
+      if(!checks.length)old.finish()
+      await settle()
+      const offset=view.scene.offsetOf(ema.id)
+      const lines=model().series.map((s,index)=>{
+        const points=s.points,tail=points[bars.length-1-offset]
+        const length=[20,50,100,200][index]
+        const expected=101+(82000-101)*((length-1)/(length+1))**bars.length
+        return {aligned:bars.every((bar,i)=>points[i-offset]?.time===bar.time),displayed:tail?.value,expected}
+      })
+      checks.push({tf:workspace.active.timeframe,offset,lines})
+    }
+    return {checks,errors}
+  `)
+  assert.deepEqual(result.errors,[])
+  assert.deepEqual(result.checks.map(c=>c.tf),['5','60','5'])
+  for(const {offset,lines} of result.checks){
+    assert.equal(lines.length,4)
+    for(const line of lines){
+      assert.ok(line.aligned,JSON.stringify({offset,line}))
+      assert.ok(Math.abs(line.displayed-line.expected)<1e-7,JSON.stringify(line))
+    }
+  }
+})
+
+test('native EMA follows the displayed candles through history and price style changes',options,async t=>{
+  const browser=await browserSession(),page=await browser.page(await browser.context(),{evaluateTimeout:30000})
+  t.after(async()=>{await page.evaluate('app?.unmount()').catch(()=>{});await page.close();await browser.close()})
+  assert.deepEqual(await mountWorkspace(page),[])
+  const result=await page.evaluate(`
+    const cell=workspace.active,chart=cell.chart,view=renderer()
+    await chart.setMarket({bars:5000});await chart.historyComplete();await settle()
+    const ema=chart.addNativeIndicator('ema')
+    ema.setInputs({length:20,additionalLines:JSON.stringify([50,100,200].map(length=>({length})))})
+    const samples=[]
+    for(const [start,style,value] of [[3000,'candles',101],[3000,'heikinashi',100.5],
+      [4800,'heikinashi',100.5],[3000,'candles',101],[4800,'candles',101]]){
+      cell.setPriceStyle(style)
+      const bars=view.drawingBars
+      chart.setVisibleRange({from:bars[start].time,to:bars[start+99].time})
+      const lines=()=>view.scene.indicators.get(ema.id)?.series
+      const at=(s,i)=>s.points[i-view.scene.offsetOf(ema.id)]
+      await waitFor(()=>lines()?.length===4&&lines().every(s=>at(s,start)?.time===bars[start].time))
+      await settle()
+      const matched=lines().every(s=>bars.slice(start,start+100).every((bar,i)=>{
+        const point=at(s,start+i)
+        return point?.time===bar.time&&Math.abs(point.value-value)<1e-7&&bar.close===value
+      }))
+      samples.push({style,start,matched,values:lines().map(s=>at(s,start)?.value)})
+    }
+    return {samples,errors}
+  `)
+  assert.deepEqual(result.errors,[])
+  for(const sample of result.samples)assert.ok(sample.matched,JSON.stringify(sample))
 })
 
 test('MA, EMA and RSI paint bounded windows on the real chart and follow panning',options,async t=>{

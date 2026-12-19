@@ -941,6 +941,7 @@
     "autoRefreshOn": "On",
     "autoRefreshOff": "Off",
     "updatedAt": "Updated at {time}",
+    "invalidThreshold": "Enter a threshold between 1% and 30%.",
     "minRisePct": "Rise threshold",
     "resultCount": "{count} results",
     "loadFailure": "{labels} failed to load",
@@ -1232,6 +1233,7 @@
     "assetPrice": "{symbol} price",
     "resultDailyAmount": "Daily amount {amount}",
     "editInputs": "Edit inputs",
+    "rateMissing": "The {currency} rate is unavailable.",
     "amountPositive": "Investment amount must be greater than 0.",
     "expandResults": "Expand results",
     "collapseResults": "Restore layout"
@@ -1510,6 +1512,7 @@
     "daysLeft": "Days left",
     "currentPrice": "Current Price",
     "updatedAt": "Updated: {time}",
+    "lastQuote": "Last quote (stale)",
     "currentPriceLoadFailed": "The current price could not be refreshed. Historical data is still available.",
     "historyIncomplete": "Some historical prices are missing. The chart shows the available observations.",
     "cycleProgress": "Current Cycle Progress",
@@ -1592,6 +1595,7 @@
     }
   },
   "common": {
+    "chartUnavailable": "The chart could not be loaded.",
     "close": "Close",
     "yes": "Yes",
     "no": "No",
@@ -2339,6 +2343,9 @@
     "addToActive": "Apply to active chart",
     "stop": "Stop",
     "noLogs": "No run logs yet.",
+    "scrollToolsBack": "Previous tools",
+    "scrollToolsForward": "More tools",
+    "unavailableDocuments": "Could not load {names}",
     "resizeWatchlist": "Resize watchlist",
     "watchlists": "Watchlists",
     "newList": "＋ List",

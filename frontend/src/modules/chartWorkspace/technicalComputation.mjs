@@ -15,7 +15,7 @@ export async function runTechnicalComputation(payload,options){
   if(spec.kind==='footprint')return {...await computeFootprintAlerts(payload,spec,payload.after??Number.MAX_SAFE_INTEGER),engine:PINE_ENGINE_VERSION,adapter:PINE_ADAPTER_VERSION}
   const after=payload.after??Number.MAX_SAFE_INTEGER
   const momentum=spec.kind==='pine'&&isMomentumStudy(spec.source)&&!spec.chart
-  const bars=momentum?await momentumAlertBars(payload,raw,after,spec.timeframe):chartSeriesBars(raw,spec.chart,payload.symbol,spec.timeframe)
+  const bars=momentum?await momentumAlertBars(payload,raw,after,spec.timeframe,options?.minuteCache):chartSeriesBars(raw,spec.chart,payload.symbol,spec.timeframe)
   const result=await runPineComputation({...payload,bars,rawBars:raw,chart:spec.chart,chartStyle:spec.chart?.type,prepareOnly:bars.length===0,
     source:technicalPineSource(spec,bars),libraries:spec.libraries??{},alertOnly:true,alertAfter:after,
     request:{symbol:payload.symbol.id,timeframe:spec.timeframe,start:momentum?bars[0].time:raw[0].time,end:raw.at(-1).closeTime,inputs:spec.inputs??{},props:spec.props??{}}},options)
@@ -25,6 +25,8 @@ export async function runTechnicalComputation(payload,options){
   if(!bars.length)warnings.push({message:'所选参数尚未生成合成图形，提醒将继续监控新行情。'})
   const alerts=technicalAlertEvents(result,bars,spec,momentum?Math.max(after,raw[0].time):after)
   if(momentum)for(const alert of alerts)alert.message=alert.message.replaceAll('{{ticker}}',payload.symbol.symbol)
-  return {alerts,through:raw.at(-1).closeTime,seed_start:raw[0].time,
+  // Momentum rebuilds from the rolling minute seed. The last two primary
+  // candles suffice for the next handoff, including a no-change evaluation.
+  return {alerts,through:raw.at(-1).closeTime,seed_start:momentum?raw.at(-2).time:raw[0].time,
     engine:result.engine??PINE_ENGINE_VERSION,adapter:result.adapter??PINE_ADAPTER_VERSION,metadata:result.metadata,warnings,barCount:momentum?raw.length:bars.length,sourceBarCount:raw.length}
 }

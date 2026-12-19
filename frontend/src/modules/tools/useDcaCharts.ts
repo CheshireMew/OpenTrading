@@ -1,6 +1,6 @@
 import { DARK_PALETTE } from '@/theme/palette.mjs'
 import { nextTick, onBeforeUnmount, ref, type Ref } from 'vue'
-import { Chart } from '@/utils/chartJsRuntime'
+import type { Chart } from '@/utils/chartJsRuntime'
 
 import { useMoney } from '@/composables/useMoney'
 import type { DCAResponse } from './contracts'
@@ -39,8 +39,16 @@ export const useDcaCharts = ({
     investmentChart = null
   }
 
-  const renderCharts = () => {
+  const chartFailed = ref(false)
+  let renderId = 0
+  const renderCharts = async () => {
+    const request = ++renderId
     if (!result.value?.history) return
+    const runtime = await import('@/utils/chartJsRuntime').catch(() => null)
+    if (request !== renderId) return
+    chartFailed.value = !runtime
+    if (!runtime) { destroyCharts(); return }
+    const { Chart } = runtime
 
     const history = result.value.history
     const sourceCurrency = result.value.pricing_currency || 'USDT'
@@ -49,7 +57,8 @@ export const useDcaCharts = ({
     const textColor = isDark ? DARK_PALETTE.muted : '#6b7280'
     const gridColor = isDark ? DARK_PALETTE.grid : '#e5e7eb'
 
-    nextTick(() => {
+    await nextTick(() => {
+      if (request !== renderId) return
       if (roiChartCanvas.value) {
         roiChart?.destroy()
         const ctx = roiChartCanvas.value.getContext('2d')
@@ -117,7 +126,7 @@ export const useDcaCharts = ({
               datasets: [
                 {
                   label: t('dca.assetPrice', { symbol: assetLabel.value }),
-                  data: history.map((item) => toDisplayAmount(item.price, sourceCurrency) ?? 0),
+                  data: history.map((item) => toDisplayAmount(item.price, sourceCurrency)),
                   borderColor: 'rgb(59, 130, 246)',
                   backgroundColor: 'rgba(59, 130, 246, 0.1)',
                   tension: 0.4,
@@ -126,7 +135,7 @@ export const useDcaCharts = ({
                 },
                 {
                   label: t('dca.averageCost'),
-                  data: history.map((item) => toDisplayAmount(item.avg_cost, sourceCurrency) ?? 0),
+                  data: history.map((item) => toDisplayAmount(item.avg_cost, sourceCurrency)),
                   borderColor: 'rgb(251, 191, 36)',
                   backgroundColor: 'rgba(251, 191, 36, 0.1)',
                   tension: 0.4,
@@ -183,7 +192,7 @@ export const useDcaCharts = ({
               labels,
               datasets: [{
                 label: t('dca.investAmount'),
-                data: history.map((item, index) => toDisplayAmount(item.invested - (history[index - 1]?.invested || 0), sourceCurrency) ?? 0),
+                data: history.map((item, index) => toDisplayAmount(item.invested - (history[index - 1]?.invested || 0), sourceCurrency)),
                 backgroundColor: 'rgba(167, 139, 250, 0.6)',
                 borderColor: 'rgb(167, 139, 250)',
                 borderWidth: 0,
@@ -223,6 +232,7 @@ export const useDcaCharts = ({
   }
 
   onBeforeUnmount(() => {
+    renderId++
     destroyCharts()
   })
 
@@ -230,7 +240,7 @@ export const useDcaCharts = ({
     roiChartCanvas,
     priceChartCanvas,
     investmentChartCanvas,
-    renderCharts,
+    chartFailed, renderCharts,
   }
 }
 

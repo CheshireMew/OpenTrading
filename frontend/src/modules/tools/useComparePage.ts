@@ -200,7 +200,7 @@ export function useComparePage() {
   })
 
   const canCompare = computed(() => (
-    Boolean(config.symbolA)
+    ready.value && Boolean(config.symbolA)
     && Boolean(config.symbolB)
     && config.symbolA !== config.symbolB
     && Number.isFinite(config.days)

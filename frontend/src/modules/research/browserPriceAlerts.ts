@@ -5,7 +5,8 @@ import { evaluateBrowserPriceAlerts } from './browserResearch'
 import type { ResearchAlertResponse } from './contracts'
 
 /** App-owned subscriptions survive chart switches, hidden tabs and navigation. */
-export function createBrowserPriceAlerts(triggered: () => void) {
+export function createBrowserPriceAlerts(triggered: () => void,
+  onRules?: (market: boolean, technical: boolean) => void) {
   const subscriptions = new Map<string, () => void>(), previous = new Map<string, MarketBarMessage>()
   const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel('opentrading:price-alerts')
   let rules: ResearchAlertResponse[] = [], disposed = false
@@ -36,6 +37,8 @@ export function createBrowserPriceAlerts(triggered: () => void) {
         refreshAgain = false
         const current = await researchTransaction('readonly', tx => researchAll(tx, 'alerts', 'enabled', 1))
         if (disposed) return
+        onRules?.(current.some(rule => !rule.configuration?.technical),
+          current.some(rule => !!rule.configuration?.technical || !!rule.configuration?.expiresAt))
         rules = current.filter(rule => rule.configuration?.chartSymbolId&&!rule.configuration?.technical)
         const symbols = new Set(rules.map(rule => String(rule.configuration!.chartSymbolId)))
         for (const [symbol, release] of subscriptions) if (!symbols.has(symbol)) {
@@ -56,6 +59,7 @@ export function createBrowserPriceAlerts(triggered: () => void) {
   if (channel) channel.onmessage = event => { if (event.data === 'triggered') triggered(); refreshQuietly() }
   window.addEventListener('opentrading:alerts-changed', changed)
   window.addEventListener('online', refreshQuietly)
+  window.addEventListener('opentrading:personal-sync', refreshQuietly)
   refreshQuietly()
   return {
     refresh: refreshQuietly,
@@ -64,6 +68,7 @@ export function createBrowserPriceAlerts(triggered: () => void) {
       disposed = true; channel?.close()
       window.removeEventListener('opentrading:alerts-changed', changed)
       window.removeEventListener('online', refreshQuietly)
+      window.removeEventListener('opentrading:personal-sync', refreshQuietly)
       for (const release of subscriptions.values()) release()
       subscriptions.clear(); previous.clear()
     },

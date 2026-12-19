@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import asyncio
+from collections import OrderedDict
 import json
 import subprocess
 import time
@@ -26,6 +27,7 @@ class ChartTechnicalAlerts:
         self.slots = slots if slots is not None else asyncio.Semaphore(settings.PINE_RUN_CONCURRENCY)
         self.timeout = timeout or settings.PINE_RUN_TIMEOUT_SECONDS
         self.processes = set()
+        self._minute_seeds = OrderedDict()
         self._jobs = {}
         self.tasks = set()
         self.closed = False
@@ -162,6 +164,12 @@ class ChartTechnicalAlerts:
                 "checkpoint": checkpoint.model_dump(exclude_none=True) if checkpoint is not None else None,
                 "api": f"http://{host}:{settings.API_PORT}/api/v1/chart-workspace",
             }
+            # Only the bundled indicator produces a seed. Retain its compact
+            # inputs across disposable workers, never the worker or Pine state.
+            seed_key = (info.id, spec.source) if spec.kind == "pine" and spec.chart is None else None
+            previous = self._minute_seeds.get(seed_key)
+            if previous is not None:
+                payload["minuteSeed"] = previous
 
             def spawn():
                 process, job = start_worker(
@@ -175,6 +183,14 @@ class ChartTechnicalAlerts:
                 process.stdin = None
                 return process, job
 
+            def receive(process):
+                # Parse the packed minute seed away from the event loop.
+                stdout, stderr = process.communicate(timeout=self.timeout)
+                for line in reversed(stdout.splitlines()):
+                    if line.startswith(b"OPENTRADING_ALERT\t"):
+                        return json.loads(line.split(b"\t", 1)[1])
+                raise ValueError("技术警报引擎没有返回结果：" + stderr.decode("utf-8", "replace")[-1200:])
+
             spawning = asyncio.create_task(run_workspace(spawn))
             process = job = None
             try:
@@ -184,15 +200,7 @@ class ChartTechnicalAlerts:
                     process, job = await spawning
                     raise
                 self.processes.add(process)
-                stdout, stderr = await asyncio.to_thread(process.communicate, timeout=self.timeout)
-                frames = [
-                    json.loads(line.split(b"\t", 1)[1])
-                    for line in stdout.splitlines()
-                    if line.startswith(b"OPENTRADING_ALERT\t")
-                ]
-                if not frames:
-                    raise ValueError("技术警报引擎没有返回结果：" + stderr.decode("utf-8", "replace")[-1200:])
-                result = frames[-1]
+                result = await asyncio.to_thread(receive, process)
                 if process.returncode or result.get("error"):
                     raise ValueError(result.get("error") or "技术警报计算失败")
                 engine = f"{result['engine']}/{result['adapter']}"
@@ -205,7 +213,7 @@ class ChartTechnicalAlerts:
                         "engine": engine,
                     }
                 )
-                return TechnicalPreview(
+                preview = TechnicalPreview(
                     spec=updated,
                     symbol=info,
                     through=result["through"],
@@ -215,6 +223,13 @@ class ChartTechnicalAlerts:
                     warnings=[str(row.get("message", "")) for row in result.get("warnings", [])],
                     checkpoint=result.get("checkpoint"),
                 )
+                seed = result.get("minuteSeed")
+                if seed_key and seed and not self.closed and self._minute_seeds.get(seed_key) is previous:
+                    self._minute_seeds[seed_key] = seed
+                    self._minute_seeds.move_to_end(seed_key)
+                    if len(self._minute_seeds) > 4:
+                        self._minute_seeds.popitem(last=False)
+                return preview
             except subprocess.TimeoutExpired as exc:
                 raise ValueError("技术警报计算超时，已终止对应进程") from exc
             finally:
@@ -231,6 +246,7 @@ class ChartTechnicalAlerts:
 
     async def close(self):
         self.closed = True
+        self._minute_seeds.clear()
         if not hasattr(self, "_cleanup"):
             self._cleanup = AsyncCleanup((("technical.requests", self._close_requests),))
         await self._cleanup.close()

@@ -1,4 +1,4 @@
-import { upgradePineStore } from './browserPineStore'
+import { upgradePineHistory, upgradePineStore } from './browserPineStore'
 import { NOTIFICATION_STORE } from './browserNotificationStore'
 import { upgradeResearch } from './researchSchema'
 import { browserStorageError, idbValue } from './browserPersistence'
@@ -66,7 +66,7 @@ async function migrateExternal(db: IDBDatabase) {
 }
 export async function personalDatabase(): Promise<IDBDatabase> {
   const db = await (pending ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('opentrading-browser-records', 8)
+    const request = indexedDB.open('opentrading-browser-records', 9)
     let abandoned = false
     request.onupgradeneeded = event => {
       const db = request.result, tx = request.transaction!
@@ -89,6 +89,7 @@ export async function personalDatabase(): Promise<IDBDatabase> {
         db.createObjectStore('personal-sync-chunks',{keyPath:['vault','id']})
       }
       if (event.oldVersion < 8) upgradePaperHistory(db, tx)
+      if (event.oldVersion < 9) upgradePineHistory(db, tx, event.oldVersion >= 2)
     }
     request.onsuccess = () => {
       if (abandoned) { request.result.close(); return }

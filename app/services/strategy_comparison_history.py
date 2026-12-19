@@ -1,7 +1,9 @@
 """Read a frozen backtest artifact; never access or start the forward ledger."""
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from functools import lru_cache
+from operator import itemgetter
 import gzip
 import json
 from pathlib import Path
@@ -24,13 +26,19 @@ def _read(path: str, mtime_ns: int):
     return result
 
 
+@lru_cache(maxsize=32)
+def _sample(path, mtime_ns, left, right, limit):
+    return tuple(sample_curve(_read(path, mtime_ns)["points"][left:right], limit))
+
+
 def comparison_history(since: int | None = None, *, until: int | None = None, path: Path = HISTORY_PATH, limit: int = 1800):
-    data = _read(str(path), path.stat().st_mtime_ns)
+    version = path.stat().st_mtime_ns
+    data = _read(str(path), version)
     points = data["points"]
-    if since is not None:
-        points = [p for p in points if p["time"] >= since]
-    if until is not None:
-        points = [p for p in points if p["time"] <= until]
-    sampled = sample_curve(points, limit)
+    timestamp = itemgetter("time")
+    left = bisect_left(points, since, key=timestamp) if since is not None else 0
+    right = bisect_right(points, until, key=timestamp) if until is not None else len(points)
+    sampled = (points[left:right] if right - left <= limit
+               else list(_sample(str(path), version, left, right, limit)))
     return {**{key: value for key, value in data.items() if key not in {"points", "fills"}},
             "points": sampled, "fills": list(reversed(data["fills"][-30:]))}

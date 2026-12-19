@@ -43,7 +43,7 @@
       </button>
     </div>
 
-    <AppFeedback :message="errorMessage" :action-label="initialized?$t('common.retry'):undefined" :action-disabled="loading||initializing" @action="ready?fetchComparisonData():initialize()" />
+    <AppFeedback persistent :message="errorMessage" :action-label="initialized?$t('common.retry'):undefined" :action-disabled="loading||initializing" @action="ready?fetchComparisonData():initialize()" />
 
     <section v-if="statistics" class="app-metric-strip compare-metrics">
       <article v-for="card in [
@@ -129,7 +129,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue"
 import { useI18n } from "vue-i18n"
 const formatStatistic = value => value == null ? '—' : typeof value === 'number' ? value.toLocaleString(undefined, { maximumFractionDigits: 3 }) : value
 import { ArrowPathIcon, ArrowsPointingOutIcon, ArrowsPointingInIcon } from '@heroicons/vue/24/outline'
-import MarketChart from '@/components/MarketChart.vue'
+import { lazyView } from '@/app/lazyView'
+const MarketChart = lazyView(() => import('@/components/MarketChart.vue'))
 import SymbolSearchBox from '@/components/SymbolSearchBox.vue'
 import { useComparePage } from '@/modules/tools'
 

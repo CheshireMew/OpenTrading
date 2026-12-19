@@ -26,7 +26,7 @@ export const systemApi = {
     return apiGet('get_binance_trade_history', { query: { symbol, days, refresh }, client: 'longTask', timeout: 180_000, signal })
   },
   getDataHealth(): Promise<DataHealthResponse> {
-    return apiGet('get_data_health')
+    return apiGet('get_data_health', { client: 'longTask', timeout: 60_000 })
   },
   repairData(body: DataRepairCommand): Promise<DataRepairResponse> {
     return apiPost('repair_data_source', body, {

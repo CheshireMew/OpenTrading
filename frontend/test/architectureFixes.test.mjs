@@ -34,7 +34,7 @@ function asyncPage(kind, api, isIndexSymbol = () => false) {
     '@/modules/market': { ensureSymbolCatalogLoaded: async () => {}, isIndexSymbol },
     '@/composables/useRequestError': { useRequestError: () => ({ error: vue.ref(''), setError() {}, clearError() {} }) },
     '@/composables/useUserPreferences': { useUserPreferences: () => ({ timezone: vue.ref('UTC'), setTimezone() {} }) },
-    '@/composables/useMoney': { useMoney: () => ({ displayCurrency: vue.ref('USD') }) },
+    '@/composables/useMoney': { useMoney: () => ({ displayCurrency: vue.ref('USD'), fromDisplayAmount: value => value === '' ? null : Number(value), formatDisplayNumber: Number }) },
     './pageSnapshots': { createEmptyCompareSnapshot: () => ({ config: { symbolA: 'BTC', symbolB: 'ETH', days: 30, timeframe: '1d' } }),
       createEmptyDcaSnapshot: () => ({config:{symbol:'BTC',amount:100,start_date:'',investment_time:'12:00',timezone:'UTC',strategy:'standard',strategy_params:{}}}), normalizeDcaConfig: value => ({...value}) },
     './useDcaMarketContext': { createEmptyMarketData: () => ({}), useDcaMarketContext: () => ({ marketData: {}, fetchMarketIndicators: async () => {} }) },
@@ -42,7 +42,7 @@ function asyncPage(kind, api, isIndexSymbol = () => false) {
     '@/utils/localDate': { localIsoDateDaysAgo: () => '2020-01-01', todayLocalIsoDate: () => '2026-11-14' },
     './api': { toolsApi: api },
   })[`use${kind}Page`]()
-  if (kind === 'Dca') page.ready.value = true
+  page.ready.value = true
   return { page, unmount: () => unmount() }
 }
 
@@ -66,6 +66,17 @@ for (const kind of ['Compare', 'Dca']) for (const action of ['change', 'unmount'
     assert.equal(page.config.amount, 200)
   }
   assert.equal(page.loading.value, false)
+  unmount()
+})
+
+test('clearing a DCA amount cannot submit the previous budget', async () => {
+  let submitted = false
+  const { page, unmount } = asyncPage('Dca', { runSimulation: async () => { submitted = true } })
+  assert.equal(page.canRunSimulation.value, true)
+  page.displayAmount.value = ''
+  assert.equal(page.canRunSimulation.value, false)
+  await page.runSimulation()
+  assert.equal(submitted, false)
   unmount()
 })
 

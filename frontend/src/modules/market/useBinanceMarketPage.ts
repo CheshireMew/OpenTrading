@@ -1,4 +1,4 @@
-import { onActivated, onDeactivated, onMounted, onUnmounted } from 'vue'
+import { onActivated, onDeactivated, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { createPersistentPageSnapshot, PAGE_SNAPSHOT_KEYS } from '@/composables/pageSnapshot'
@@ -74,6 +74,10 @@ export function useBinanceMarketPage() {
     market.clearMonitorDetail()
     chart.closeChart()
   }
+
+  watch(market.minRisePct, () => {
+    if (market.detailKey.value) closeChart()
+  }, { flush: 'sync' })
 
   onMounted(async () => {
     await market.fetchData()

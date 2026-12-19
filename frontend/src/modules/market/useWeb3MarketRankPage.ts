@@ -55,11 +55,11 @@ export function useWeb3MarketRankPage() {
       errorKey.value = ''
       try {
         const pnlRes = await binanceWeb3Api.getBinanceWeb3AddressPnlRank({ chain_id: requestChainId, page_size: 10 })
-        if (requestKey !== addressPnlRequestKey()) return
+        if (addressPnlFetchState?.task !== task || requestKey !== addressPnlRequestKey()) return
         addressPnl.value = pnlRes?.items || []
         addressPnlUpdatedAt.value = new Date().toISOString()
       } catch (err) {
-        if (requestKey !== addressPnlRequestKey()) return
+        if (addressPnlFetchState?.task !== task || requestKey !== addressPnlRequestKey()) return
         console.error('Failed to load Binance Web3 rank page', err)
         errorKey.value = 'web3Rank.loadFailed'
       } finally {

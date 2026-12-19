@@ -761,6 +761,34 @@ for (const name of ['chunk-BKHSQ4YM.js', 'ui.cjs', 'index.cjs', 'widget.cjs', 'w
     else updates.push({ file, source, name })
   }
 }
+// A warm-up can prepend indicator points without changing the chart's bars.
+// Vela counts points before the first candle to find the signed offset. Count
+// the incoming series, including when a backfill keeps the same first time.
+const oldAnchorUpdate = `    if (patch.kind === "value" && patch.anchorTime !== void 0) {
+      const next = patch.anchorTime ?? void 0;
+      if (next !== model.anchorTime) {
+        model.anchorTime = next;
+        this.refreshAnchorOffset(model);
+      }
+    }
+    applyPatch(model, patch);`
+const alignedAnchorUpdate = `    applyPatch(model, patch);
+    if (patch.kind === "value" && patch.anchorTime !== void 0) {
+      const next = patch.anchorTime ?? void 0;
+      if (next !== model.anchorTime || next != null && next < this.bars[0]?.time) {
+        model.anchorTime = next;
+        this.refreshAnchorOffset(model);
+      }
+    }`
+for (const name of files) {
+  const file = new URL('dist/' + name, root), queued = updates.find(update => update.name === name)
+  const original = queued?.source ?? fs.readFileSync(file, 'utf8')
+  if (original.includes(alignedAnchorUpdate)) continue
+  if (!original.includes(oldAnchorUpdate)) throw new Error(`Unexpected Vela indicator alignment: ${name}`)
+  const source = original.replace(oldAnchorUpdate, alignedAnchorUpdate)
+  if (queued) queued.source = source
+  else updates.push({ file, source, name })
+}
 // Bounded native computations use the same model anchor as Pine. Carry it
 // through the native-model bridge so indexes address the matching chart bars.
 for (const name of files) {

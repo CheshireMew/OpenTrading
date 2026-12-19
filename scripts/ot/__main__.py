@@ -221,7 +221,17 @@ def main(argv=None):
         else:
             from contextlib import redirect_stdout
 
+            output = sys.stdout
             with redirect_stdout(sys.stderr):
+                if key == "market.bars":
+                    from .market import write_bars
+
+                    api = Api()
+                    try:
+                        write_bars(api, a, {**envelope, "ok": True, "command": key}, output)
+                    finally:
+                        api.client.close()
+                    return 0
                 result = execute(key, a)
         print(
             json.dumps(

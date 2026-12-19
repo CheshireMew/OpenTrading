@@ -19,8 +19,8 @@ export function useHalvingPage() {
   const { t } = useI18n()
   const translate = (key: string, params?: Record<string, unknown>) => String(t(key, params ?? {}))
   const { theme } = useTheme()
-  const { formatDate } = useDateTime()
-  const { displayCurrency, toDisplayAmount, formatMoney } = useMoney()
+  const { formatDate, formatDateTime } = useDateTime()
+  const { displayCurrency, toDisplayAmount, formatMoney, loadCurrencyRates } = useMoney()
   const marketData = useHalvingMarketData(translate)
   const snapshot = createPersistentPageSnapshot(
     PAGE_SNAPSHOT_KEYS.halving,
@@ -49,10 +49,12 @@ export function useHalvingPage() {
     const elapsed = now.value - last.timestamp
     return Math.min(Math.max((elapsed / totalDuration) * 100, 0), 100).toFixed(1)
   })
-  const seriesData = computed(() => marketData.historyData.value.map((row) => ({
-    x: row.timestamp,
-    y: toDisplayAmount(row.close, 'USDT') ?? 0,
-  })))
+  const rateMissing = computed(() => toDisplayAmount(1, 'USDT') === null)
+  const chartFailed = ref(false)
+  const seriesData = computed(() => marketData.historyData.value.flatMap(row => {
+    const price = toDisplayAmount(row.close, 'USDT')
+    return price === null ? [] : [{ x: row.timestamp, y: price }]
+  }))
   const chartRanges = computed(() => {
     const data = seriesData.value
     return halvingChartRanges(timeline.value, data[0]?.x ?? timeline.value.history[0]!.timestamp,
@@ -66,13 +68,19 @@ export function useHalvingPage() {
   }
 
   const syncChart = async () => {
-    if (!chartCanvas.value || !seriesData.value.length) return
     const token = ++renderToken
+    if (!chartCanvas.value || !seriesData.value.length) {
+      chartInstance?.destroy()
+      chartInstance = null
+      return
+    }
     await nextTick()
     await nextAnimationFrame()
     if (token !== renderToken || !chartCanvas.value) return
-    const runtime = await loadHalvingChartRuntime()
+    const runtime = await loadHalvingChartRuntime().catch(() => null)
     if (token !== renderToken || !chartCanvas.value) return
+    chartFailed.value = !runtime
+    if (!runtime) return
     const context = chartCanvas.value.getContext('2d')
     if (!context) return
 
@@ -109,7 +117,7 @@ export function useHalvingPage() {
       resizeObserver = new ResizeObserver(updateSize)
       resizeObserver.observe(container)
     }
-    void loadHalvingChartRuntime().then(syncChart)
+    void syncChart()
   })
   onDeactivated(() => {
     if (clockTimer !== null) window.clearInterval(clockTimer)
@@ -136,14 +144,16 @@ export function useHalvingPage() {
 
   return {
     loading: marketData.loading,
-    error: marketData.error,
-    retry: marketData.retry,
+    error: computed(() => rateMissing.value ? translate('dca.rateMissing', { currency: displayCurrency.value })
+      : chartFailed.value ? translate('common.chartUnavailable') : marketData.error.value),
+    retry: () => rateMissing.value ? loadCurrencyRates() : chartFailed.value ? syncChart() : marketData.retry(),
     chartCanvas,
     visibleRange,
     setVisibleRange,
     chartRanges,
     rangePresets,
     overviewPoints,
+    priceStale: marketData.priceStale, formatDateTime,
     currentPrice: marketData.currentPrice,
     currentPriceUpdatedAt: marketData.currentPriceUpdatedAt,
     showPhases,

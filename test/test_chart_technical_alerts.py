@@ -67,6 +67,58 @@ def condition():
 
 
 @pytest.mark.asyncio
+async def test_momentum_seed_survives_owned_worker_replacement(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from urllib.parse import parse_qs, urlsplit
+    from config import settings
+    from config.settings import BASE_DIR
+
+    market = Market()
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            query = parse_qs(urlsplit(self.path).query)
+            start, end = (int(query[name][0]) for name in ("start", "end"))
+            rows = [[ts, 100, 101, 99, 100, 1] for ts in range(start, end, 60_000)]
+            requests.append(len(rows))
+            body = json.dumps({"symbol": {"id": market.info.id}, "rows": rows}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    source = (BASE_DIR / "strategies/pine/tsmom_15_30_90.pine").read_text(encoding="utf-8")
+    spec = TechnicalSpec(kind="pine", timeframe="1m", source=source, initial_bars=4)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        monkeypatch.setattr(settings, "API_HOST", "127.0.0.1")
+        monkeypatch.setattr(settings, "API_PORT", server.server_port)
+        service = ChartTechnicalAlerts(market)
+        try:
+            first = await service.preview(market.info.id, spec.model_copy(update={"seed_start": market.history[0].time}))
+            assert first.through == market.history[-1].closeTime
+            assert len(requests) == 15 and sum(requests) == 288_000
+            market.history.append(market.history[-1].model_copy(
+                update={"time": first.through, "closeTime": first.through + 60_000}
+            ))
+            second = await service.compute(market.info.id, first.spec, after=first.through, end=first.through + 60_000)
+            assert second.through == first.through + 60_000
+            assert second.sourceBarCount == 3
+            assert requests[15:] == [3]
+        finally:
+            await service.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+@pytest.mark.asyncio
 async def test_footprint_conditions_freeze_settings_and_run_in_the_owned_worker():
     market = Market()
     market.history = [

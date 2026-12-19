@@ -2,6 +2,14 @@
 @tailwind components;
 @tailwind utilities;
 
+#app-recovery {
+  position: fixed; z-index: 10000; top: 16px; left: 50%; transform: translateX(-50%);
+  padding: 10px 16px; background: var(--ui-panel, white); color: var(--ui-accent, #075eae);
+  border: 1px solid currentColor; border-radius: 6px; text-decoration: underline;
+}
+#app-recovery:not(.load-failed) { animation: wait-for-app 8s step-end backwards; }
+@keyframes wait-for-app { from { visibility: hidden; } to { visibility: visible; } }
+
 [data-page-dialog-inactive] { display: none !important; }
 
 @layer components {

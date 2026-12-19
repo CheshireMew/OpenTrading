@@ -1,6 +1,6 @@
 <template>
   <button v-if="compact && visible && !embedded" class="watch-backdrop" type="button" :aria-label="cw('close')" @click="emit('close')" />
-  <component :is="embedded ? 'div' : 'aside'" v-if="visible" ref="dialogRef" class="watch-panel" :class="{ 'watch-drawer': compact && !embedded, 'watch-embedded': embedded }" :style="embedded ? undefined : { width: width + 'px' }"
+  <component :is="embedded ? 'div' : 'aside'" v-if="visible" :inert="initializing" :aria-busy="initializing" ref="dialogRef" class="watch-panel" :class="{ 'watch-drawer': compact && !embedded, 'watch-embedded': embedded }" :style="embedded ? undefined : { width: width + 'px' }"
     tabindex="-1" :role="compact && !embedded ? 'dialog' : undefined" :aria-modal="compact && !embedded ? true : undefined" :aria-label="cw('watchlist')" >
     <header class="watch-header">
       <div class="watch-list-select">
@@ -86,6 +86,7 @@ const props = defineProps<{
   controller: WorkspaceWatchlists
   symbols: ChartSymbol[]
   activeSymbolId: string
+  initializing?: boolean
   visible: boolean
   compact: boolean
   width: number

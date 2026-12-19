@@ -28,18 +28,18 @@
         </div>
       </section>
 
-      <AppFeedback :message="activeView==='addresses'?error:''" />
+      <AppFeedback persistent :message="activeView==='addresses' && addressPnl.length ? error : ''" />
 
 <AppTabs id="web3" v-model="activeView" :label="t('web3Rank.title')" :tabs="viewTabs" />
       <label v-show="activeView === 'heat'" class="block"><span class="sr-only">{{ t('workspaceViews.search') }}</span><input v-model="query" type="search" class="app-control w-full" :placeholder="t('workspaceViews.search')" /></label>
-      <AppFeedback :message="activeView==='heat'?web3Error:''" />
+      <AppFeedback persistent :message="activeView==='heat' && web3HeatRank.length ? web3Error : ''" />
       <div class="market-workspace" :class="{ 'is-split': pageLayout === 'split' && activeView === 'heat' }">
       <div class="market-results" :id="`web3-panel-${activeView}`" role="tabpanel" :aria-labelledby="`web3-tab-${activeView}`" tabindex="0">
         <div v-if="pageLayout === 'split' && activeView === 'heat'" class="market-quick-list">
           <button v-for="item in web3HeatRank" :key="`${item.chain_id}:${item.contract_address}`" type="button" :aria-pressed="web3Dialog.open && web3Dialog.token?.contract_address === item.contract_address && web3Dialog.token?.chain_id === item.chain_id" :aria-label="t('workspaceViews.openDetail', { name: item.symbol || item.contract_address })" @click.stop="selectToken(item)">
             <span><strong>{{ item.symbol || '—' }}</strong><small>{{ item.chain_id }} · #{{ item.rank }}</small></span><span class="market-list-value" :class="changeClass(item.metrics?.percent_change_24h)">{{ formatPercent(item.metrics?.percent_change_24h) }}<small>{{ t('web3Rank.columns.heat') }} {{ formatScore(item.heat_score) }}</small></span>
           </button>
-          <p v-if="!web3HeatRank.length" class="p-6 text-sm app-muted">{{ web3Loading ? t('web3Rank.refreshing') : t('web3Rank.heatRank.noRows') }}</p>
+          <p v-if="!web3HeatRank.length" class="p-6 text-sm app-muted">{{ heatEmptyMessage }}</p>
         </div>
       <section v-show="activeView === 'heat' && pageLayout !== 'split'">
             <article class="app-panel app-responsive-table overflow-hidden">
@@ -128,7 +128,7 @@
                 <td class="px-5 py-4 text-stone-600 dark:text-slate-300" :data-label="t('web3Rank.columns.smartMoney')">{{ formatCompact(item.metrics?.smart_money_inflow) }}</td>
               </tr>
               <tr v-if="!web3HeatRank.length">
-                <td colspan="8" class="px-5 py-8 text-center text-sm app-muted">{{ t('web3Rank.heatRank.noRows') }}</td>
+                <td colspan="8" class="px-5 py-8 text-center text-sm app-muted">{{ heatEmptyMessage }}</td>
               </tr>
             </tbody>
           </table>
@@ -265,6 +265,8 @@ const query = ref('')
 rememberPreferences('web3-market-view', { activeView, query }, { activeView: value => ['heat', 'addresses'].includes(value) })
 const layoutOptions = computed(() => ['table', 'split'].map(value => ({ value, label: t(`workspaceViews.${value}`) })))
 const web3HeatRank = computed(() => allHeatRank.value.filter(item => `${item.symbol} ${item.contract_address}`.toLowerCase().includes(query.value.toLowerCase())))
+
+const heatEmptyMessage = computed(() => web3Loading.value ? t('web3Rank.refreshing') : web3Error.value || t('web3Rank.heatRank.noRows'))
 
 const selectToken = (item: typeof allHeatRank.value[number]) => {
   if (pageLayout.value === 'split' && web3Dialog.value.open && web3Dialog.value.token?.contract_address === item.contract_address && web3Dialog.value.token?.chain_id === item.chain_id) closeWeb3Token()

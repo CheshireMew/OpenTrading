@@ -36,7 +36,8 @@ export const useBinanceMarketPageResource = (
       ? translate(LOAD_ERROR_LABEL_KEYS[label]) : label).join(locale.value === 'zh-CN' ? '、' : ', ')
     return translate(failure.key, labels ? { labels } : undefined)
   })
-  const monitor = ref<BinanceBreakoutMonitorResponse>({ ...EMPTY_RESPONSE })
+  const emptyMonitor = () => ({ ...EMPTY_RESPONSE, min_rise_pct: minRisePct.value })
+  const monitor = ref<BinanceBreakoutMonitorResponse>(emptyMonitor())
   const spotBoards = ref<Record<string, BinanceTickerStatsResponse>>({})
   const contractBoards = ref<Record<string, BinanceContractBoardResponse>>({})
   const monitorAvailable = ref(false), spotAvailable = ref(false), contractAvailable = ref(false)
@@ -72,12 +73,13 @@ export const useBinanceMarketPageResource = (
     contractAvailable.value = hasRows(payload.contract_boards) || (boardsReady && !failures.some(label => label.startsWith('U本位')) && Object.keys(payload.contract_boards || {}).length > 0)
     monitorAvailable.value = Boolean(payload.monitor?.items?.length) || (Boolean(payload.monitor?.updated_at)
       && (payload.refresh_status?.monitor_ready ?? true) && (payload.refresh_status?.snapshot_ready ?? !failures.length))
-    monitor.value = payload.monitor || { ...EMPTY_RESPONSE }
+    monitor.value = payload.monitor || emptyMonitor()
     spotBoards.value = payload.spot_boards || {}
     contractBoards.value = payload.contract_boards || {}
     setLoadFailures([...(payload.load_errors || [])])
   }
 
+  const validThreshold = () => Number.isFinite(minRisePct.value) && minRisePct.value >= 1 && minRisePct.value <= 30
   const requestKey = () => `${minRisePct.value}:${MARKET_PAGE_LIMIT}:${MARKET_PAGE_QUOTE_ASSET}`
 
   const schedulePendingRefresh = (payload: BinanceMarketPageResponse) => {
@@ -93,11 +95,11 @@ export const useBinanceMarketPageResource = (
 
   const restoreWarmSnapshot = () => {
     const payload = binanceMarketWarmSnapshot.read(minRisePct.value, MARKET_PAGE_QUOTE_ASSET)
-    if (payload) applyPayload(payload)
+    if (payload && payload.monitor?.min_rise_pct === minRisePct.value) applyPayload(payload)
   }
 
   const fetchData = async () => {
-    if (disposed) return
+    if (disposed || !validThreshold()) return
     const current = generation
     const requestedRise = minRisePct.value
     const key = requestKey()
@@ -113,6 +115,9 @@ export const useBinanceMarketPageResource = (
           quote_asset: MARKET_PAGE_QUOTE_ASSET,
         })
         if (disposed || current !== generation || key !== requestKey()) return
+        if (response.monitor?.min_rise_pct != null && response.monitor.min_rise_pct !== requestedRise) {
+          throw new Error('Unexpected market threshold')
+        }
         applyPayload(response)
         snapshotPending = response.refresh_status?.monitor_ready === false
         lastLoadedAt = Date.now()
@@ -162,12 +167,23 @@ export const useBinanceMarketPageResource = (
 
   watch(autoRefresh, startAutoRefresh)
   watch(minRisePct, () => {
+    // An old response or delayed refresh belongs to the previous filter.
+    generation++
+    fetchState = null
+    if (pendingRefreshTimer) clearTimeout(pendingRefreshTimer)
     if (thresholdTimer) clearTimeout(thresholdTimer)
-    thresholdTimer = setTimeout(() => {
-      restoreWarmSnapshot()
-      void fetchData()
-    }, 350)
-  })
+    lastLoadedAt = 0
+    snapshotPending = false
+    errorState.value = null
+    monitor.value = emptyMonitor()
+    monitorAvailable.value = false
+    loading.value = false
+    if (!validThreshold()) { errorState.value = { key: 'binanceMarket.invalidThreshold' }; return }
+    restoreWarmSnapshot()
+    if (stopped) return
+    loading.value = true
+    thresholdTimer = setTimeout(() => { thresholdTimer = null; void fetchData() }, 350)
+  }, { flush: 'sync' })
   restoreWarmSnapshot()
 
   return {

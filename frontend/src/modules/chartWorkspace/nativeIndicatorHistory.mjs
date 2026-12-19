@@ -1,5 +1,5 @@
 import {getNativeIndicator,nativeIndicatorTypes,registerNativeIndicator} from '@luxalgo/vela/plugin'
-import {indicatorHistoryWindow,historyIndex,sameHistoryBar} from './indicatorHistory.mjs'
+import {indicatorHistoryWindow,historyIndex,sameHistoryBar,INDICATOR_RIGHT_PADDING} from './indicatorHistory.mjs'
 import {isTickTimeframe} from './intervals.mjs'
 import {chartSeriesBars} from './chartSeriesContext.mjs'
 
@@ -15,10 +15,27 @@ export function nativeHistoryWarmup(type,inputs){
 export function withNativeIndicatorHistory(original){
   if(original[wrapped]||original.reactsToViewport)return original
   return {...original,[wrapped]:true,reactsToViewport:true,create(){
-    let context,inputs={},range,active,live,prefix=[],stopped=false,suspended=false,pending,generation=0,viewportTimer
+    let context,inputs={},range,active,live,stopped=false,suspended=false,pending,generation=0,viewportTimer
+    let style,rawPrefix=[],prefix=[],exhausted,retryTimer,failures=0
     const entries=new Set()
-    const attempted=new Set()
-    const fullRows=()=>{const rows=context?.bars()??[];return rows.length?[...prefix.filter(row=>row.time<rows[0].time),...rows]:prefix}
+    const discard=entry=>{
+      if(!entry)return
+      entries.delete(entry)
+      if(active===entry)active=undefined
+      if(live===entry)live=undefined
+      entry.instance.stop()
+    }
+    const clearWindows=()=>{for(const entry of entries)discard(entry)}
+    const resetRetry=()=>{
+      clearTimeout(retryTimer);retryTimer=undefined;failures=0
+    }
+    const projectPrefix=()=>{
+      prefix=style==='heikinashi'?chartSeriesBars(rawPrefix,{type:style},null,context.timeframe):rawPrefix
+    }
+    // A provider may revise the same object in place. Retain the values the
+    // indicator actually consumed, including its off-screen dependency bars.
+    const snapshot=rows=>rows.map(row=>({...row}))
+    const matches=(entry,rows,start)=>entry.rows.every((row,i)=>sameHistoryBar(row,rows[start+i]))
     const publish=entry=>{
       if(stopped||suspended||active!==entry)return
       // The renderer patches series objects in place. Keep cached windows owned
@@ -27,50 +44,87 @@ export function withNativeIndicatorHistory(original){
       if(entry.payload!==undefined)context.pushData(entry.payload)
     }
     const make=plan=>{
-      const entry={rows:plan.rows,live:plan.live,instance:original.create(),output:null,payload:undefined,paused:false}
+      const entry={rows:snapshot(plan.rows),capacity:plan.rows.length,live:plan.live,instance:original.create(),output:null,payload:undefined,paused:false}
+      if(entry.live){discard(live);live=entry}
       entries.add(entry);active=entry
-      if(entry.live){if(live){live.instance.stop();entries.delete(live)}live=entry}
       entry.instance.start({...context,live:context.live&&entry.live,bars:()=>entry.rows,
         emit:output=>{entry.output={...output,anchorTime:entry.rows[0]?.time};publish(entry)},pushData:payload=>{entry.payload=payload;publish(entry)},
         setStatus:status=>{if(active===entry&&!suspended)context.setStatus(status)},
       },inputs)
-      for(const old of entries)if(entries.size>3&&old!==active&&old!==live){old.instance.stop();entries.delete(old)}
+      for(const old of entries)if(entries.size>3&&old!==active&&old!==live)discard(old)
+    }
+    const requestSeed=(first,missing)=>{
+      if(!missing||pending||retryTimer||exhausted===first||!String(context.symbol).startsWith('opentrading:'))return
+      const resolved=context.data?.resolve?.(context.symbol),provider=resolved&&context.data.providerInstance(resolved.provider)
+      if(!provider)return
+      const token=generation
+      const fetchSeed=async()=>provider.getBars(context.symbol,context.timeframe,{to:first-1,limit:missing})
+      pending=fetchSeed().then(earlier=>{
+        if(stopped||token!==generation)return
+        resetRetry()
+        const before=earlier.filter(row=>row.time<first)
+        if(!before.length){exhausted=first;return}
+        rawPrefix=[...new Map([...before,...rawPrefix].map(row=>[row.time,row])).values()].sort((a,b)=>a.time-b.time)
+        projectPrefix()
+        // No provisional window can claim a complete seed after a prepend.
+        clearWindows()
+      }).catch(()=>{
+        if(stopped||token!==generation)return
+        // The provider reports the failure. Do not record it as end of data
+        // or retry on every tick. After three retries wait for fresh activity.
+        const attempt=++failures
+        retryTimer=setTimeout(()=>{
+          retryTimer=undefined
+          if(attempt<=3)sync()
+        },Math.min(30000,1000*2**Math.min(attempt-1,5)))
+      }).finally(()=>{if(token===generation){pending=undefined;sync()}})
+    }
+    const updateLive=(rows,plan)=>{
+      if(!live)return
+      const entry=live
+      let start=historyIndex(rows,entry.rows[0].time)
+      if(start===rows.length){discard(entry);return}
+      if(plan.live)entry.capacity=plan.rows.length
+      // Keep one right-hand buffer for advancing candles, even while the
+      // viewport is parked in the past. Never materialize the whole backlog.
+      if(rows.length-start>entry.capacity+INDICATOR_RIGHT_PADDING)
+        start=rows.length-entry.capacity
+      if(rows.length-start===entry.rows.length&&matches(entry,rows,start))return
+      entry.rows=snapshot(rows.slice(start))
+      entry.instance.onBars()
     }
     const sync=()=>{
       if(!context||stopped||suspended)return
       const canonical=context.bars()
-      // Equal-time trade/brick sequences retain their existing logical runtime.
-      if(isTickTimeframe(context.timeframe)||canonical.some(row=>row.key)){
+      if(!canonical.length){clearWindows();return}
+      const nextStyle=isTickTimeframe(context.timeframe)||canonical.some(row=>row.key)?'logical':
+        Number.isFinite(canonical[0].rawOpen)?'heikinashi':'candles'
+      if(style!==nextStyle){
+        clearWindows();style=nextStyle;projectPrefix()
+      }
+      if(style==='logical'){
         if(!active)make({rows:canonical,live:true})
         else{active.rows=canonical;active.instance.onBars()}
         return
       }
-      const rows=fullRows(),warmup=nativeHistoryWarmup(original.type,inputs),plan=indicatorHistoryWindow(rows,range,warmup)
-      if(!rows.length)return
+      const rows=prefix.length?[...prefix.filter(row=>row.time<canonical[0].time),...canonical]:canonical
+      const warmup=nativeHistoryWarmup(original.type,inputs),plan=indicatorHistoryWindow(rows,range,warmup)
       if(!range)range={left:plan.left,right:plan.right}
-      const updateLive=entry=>{
-        const next=rows.slice(historyIndex(rows,entry.rows[0].time))
-        const changed=next.length!==entry.rows.length||next.some((row,index)=>!sameHistoryBar(row,entry.rows[index]))
-        entry.rows=next;if(changed)entry.instance.onBars()
-      }
-      if(live)updateLive(live)
-      const entry=[...entries].reverse().find(item=>item.live===plan.live&&item.rows[0].time<=(rows[Math.max(0,plan.first-warmup)]?.time??plan.left)&&(item.live||item.rows.at(-1).time>=(rows[plan.last]?.time??plan.right)))
-      if(entry){const changed=active!==entry;active=entry;entries.delete(entry);entries.add(entry);if(changed){if(entry.paused){entry.paused=false;entry.instance.resume()}else publish(entry)}return}
-      const fetchKey=`${generation}:${rows[0].time}:${plan.missing}`
-      if(plan.missing&&!pending&&!attempted.has(fetchKey)&&String(context.symbol).startsWith('opentrading:')){
-        const resolved=context.data?.resolve?.(context.symbol),provider=resolved&&context.data.providerInstance(resolved.provider)
-        if(provider){
-          attempted.add(fetchKey)
-          const token=generation,first=rows[0].time,heikin=Number.isFinite(rows[0].rawOpen)
-          pending=Promise.resolve(provider.getBars(context.symbol,context.timeframe,{to:first-1,limit:plan.missing})).then(earlier=>{
-            if(stopped||token!==generation)return
-            const values=heikin?chartSeriesBars(earlier,{type:'heikinashi'},null,context.timeframe):earlier
-            prefix=[...new Map([...values,...prefix].map(row=>[row.time,row])).values()].sort((a,b)=>a.time-b.time)
-            // Start from the additional context rather than retaining a shorter
-            // provisional SMA/EMA state with an insufficient seed.
-            if(active){active.instance.stop();entries.delete(active);if(live===active)live=undefined;active=undefined}
-          }).catch(()=>{}).finally(()=>{if(token===generation){pending=undefined;sync()}})
+      requestSeed(rows[0].time,plan.missing)
+      updateLive(rows,plan)
+      const needed=rows[Math.max(0,plan.first-warmup)].time
+      for(const entry of [...entries].reverse()){
+        if(entry.live!==plan.live||entry.rows[0].time>needed||entry.rows.at(-1).time<rows[plan.last].time)continue
+        if(!entry.live&&!matches(entry,rows,historyIndex(rows,entry.rows[0].time))){
+          discard(entry);continue
         }
+        const changed=active!==entry
+        active=entry;entries.delete(entry);entries.add(entry)
+        if(changed){
+          if(entry.paused){entry.paused=false;entry.instance.resume()}
+          else publish(entry)
+        }
+        return
       }
       make(plan)
     }
@@ -78,10 +132,10 @@ export function withNativeIndicatorHistory(original){
       start(ctx,values){context=ctx;inputs={...values};sync()},
       onBars:sync,
       onViewport(next){range={left:next.from,right:next.to};clearTimeout(viewportTimer);viewportTimer=setTimeout(sync,120)},
-      setInputs(values){inputs={...inputs,...values};generation++;pending=undefined;for(const entry of entries)entry.instance.stop();entries.clear();active=live=undefined;sync()},
+      setInputs(values){inputs={...inputs,...values};generation++;pending=undefined;resetRetry();clearWindows();sync()},
       suspend(){suspended=true;for(const entry of entries){entry.paused=true;entry.instance.suspend()}},
-      resume(){suspended=false;sync();if(active?.paused){active.paused=false;active.instance.resume()}},
-      stop(){stopped=true;generation++;clearTimeout(viewportTimer);for(const entry of entries)entry.instance.stop();entries.clear();attempted.clear();prefix=[];active=live=undefined},
+      resume(){suspended=false;resetRetry();sync();if(active?.paused){active.paused=false;active.instance.resume()}},
+      stop(){stopped=true;generation++;clearTimeout(viewportTimer);resetRetry();clearWindows();rawPrefix=[];prefix=[]},
     }
   }}
 }

@@ -12,7 +12,7 @@
           <button type="button" class="app-icon-button binance-refresh" :disabled="loading" :aria-label="t('binanceMarket.refresh')" :title="loading ? t('binanceMarket.refreshing') : t('binanceMarket.refresh')" @click="fetchData"><ArrowPathIcon :class="{ 'animate-spin': loading }" aria-hidden="true" /></button>
         </div>
       </header>
-      <AppFeedback :message="error" :action-label="t('common.retry')" :action-disabled="loading" @action="fetchData" />
+      <AppFeedback persistent :message="error" :action-label="t('common.retry')" :action-disabled="loading" @action="fetchData" />
       <div class="binance-overview-row">
         <AppTabs id="binance" v-model="activeView" :label="t('nav.binanceMarket')" :tabs="viewTabs" />
         <dl class="binance-summary">

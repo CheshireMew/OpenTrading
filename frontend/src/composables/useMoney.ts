@@ -37,9 +37,12 @@ export function useMoney() {
     if (numeric === null) return null
     const source = normalizeCurrency(sourceCurrency)
     const target = normalizeCurrency(targetCurrency)
-    const sourceRate = rates.value[source] || 1
-    const targetRate = rates.value[target] || 1
-    return (numeric / sourceRate) * targetRate
+    if (source === target) return numeric
+    const rate = (code: string) => code === 'USD' || code === 'USDT' ? 1 : rates.value[code]
+    const sourceRate = rate(source), targetRate = rate(target)
+    if (!(sourceRate > 0 && targetRate > 0) || !Number.isFinite(sourceRate) || !Number.isFinite(targetRate)) return null
+    const converted = (numeric / sourceRate) * targetRate
+    return Number.isFinite(converted) ? converted : null
   }
 
   const fromDisplayAmount = (value: unknown, targetSourceCurrency = 'USD') => (
@@ -58,6 +61,7 @@ export function useMoney() {
     const converted = toDisplayAmount(value, sourceCurrency)
     if (converted === null) return '--'
     const meta = selectedCurrencyMeta.value
+    if (meta.code !== normalizeCurrency(displayCurrency.value)) return '--'
     const absolute = Math.abs(converted)
     const usesSignificantDigits = options.maximumSignificantDigits !== undefined || options.minimumSignificantDigits !== undefined
     const maximumFractionDigits: number | undefined = usesSignificantDigits
@@ -82,7 +86,8 @@ export function useMoney() {
   const formatSignedMoney = (value: unknown, sourceCurrency = 'USD') => {
     const numeric = value == null || value === '' ? null : asNumber(value)
     if (numeric === null) return '--'
-    return `${numeric >= 0 ? '+' : '-'}${formatMoney(Math.abs(numeric), sourceCurrency)}`
+    const amount = formatMoney(Math.abs(numeric), sourceCurrency)
+    return amount === '--' ? amount : `${numeric >= 0 ? '+' : '-'}${amount}`
   }
 
   const formatDisplayNumber = (value: unknown, sourceCurrency = 'USD', maximumFractionDigits = 2) => {

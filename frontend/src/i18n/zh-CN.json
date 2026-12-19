@@ -941,6 +941,7 @@
     "autoRefreshOn": "开启",
     "autoRefreshOff": "关闭",
     "updatedAt": "更新于 {time}",
+    "invalidThreshold": "请输入 1% 到 30% 之间的涨幅阈值。",
     "minRisePct": "涨幅阈值",
     "resultCount": "{count} 个结果",
     "loadFailure": "{labels}加载失败",
@@ -1232,6 +1233,7 @@
     "assetPrice": "{symbol} 价格",
     "resultDailyAmount": "每日金额 {amount}",
     "editInputs": "修改参数",
+    "rateMissing": "暂时无法获取 {currency} 汇率。",
     "amountPositive": "投入金额必须大于 0。",
     "expandResults": "放大结果",
     "collapseResults": "还原布局"
@@ -1510,6 +1512,7 @@
     "daysLeft": "剩余天数",
     "currentPrice": "当前价格",
     "updatedAt": "更新时间：{time}",
+    "lastQuote": "上次报价（已过期）",
     "currentPriceLoadFailed": "当前价格刷新失败，历史图表仍可继续查看",
     "historyIncomplete": "部分历史行情缺失，图表仅显示已有数据",
     "cycleProgress": "当前周期进度",
@@ -1592,6 +1595,7 @@
     }
   },
   "common": {
+    "chartUnavailable": "图表加载失败。",
     "close": "关闭",
     "yes": "是",
     "no": "否",
@@ -2339,6 +2343,9 @@
     "addToActive": "应用到活动图",
     "stop": "停止",
     "noLogs": "暂无运行日志。",
+    "scrollToolsBack": "上一组工具",
+    "scrollToolsForward": "更多工具",
+    "unavailableDocuments": "{names}加载失败",
     "resizeWatchlist": "调整自选宽度",
     "watchlists": "自选列表",
     "newList": "＋列表",

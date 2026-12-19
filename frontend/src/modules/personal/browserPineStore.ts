@@ -1,7 +1,8 @@
 import type { PineRun, PineRecords, PineRunPage } from '@/modules/chartWorkspace/generatedContracts'
 import { browserStorageError, sameStoredValue } from './browserPersistence'
 
-export const PINE_STORES = ['pine-runs', 'pine-rows']
+const HISTORY = 'pine-history'
+export const PINE_STORES = ['pine-runs', 'pine-rows', HISTORY]
 const [RUNS, ROWS] = ['pine-runs', 'pine-rows'] as const
 export type SavedPineRun = { run: PineRun; result?: Record<string, any>; counts?: Record<string, number> }
 export type PineHistoryQuery = { query?: string; status?: string; symbol?: string; offset?: number; limit?: number }
@@ -11,6 +12,24 @@ function migrateProgress(run: PineRun): PineRun {
 }
 const runRange = (id: string) => IDBKeyRange.bound([id], [id, []])
 const rowRange = (id: string, kind: string, offset = 0) => IDBKeyRange.bound([id, kind, offset], [id, kind, Number.MAX_SAFE_INTEGER])
+
+// Keep search independent of script source and backtest results. All mutations,
+// including restore and old-store migration, share the same IDB transaction.
+function historyKey(run: PineRun): [number, string, string, string, string] {
+  return [run.created_at ?? 0, run.id, run.status ?? '', run.request?.symbol ?? '',
+    run.request?.script_name ?? run.request?.script_id ?? '']
+}
+export function upgradePineHistory(database: IDBDatabase, tx: IDBTransaction, backfill: boolean) {
+  const history = database.createObjectStore(HISTORY)
+  if (!backfill) return
+  const cursor = tx.objectStore(RUNS).openCursor()
+  cursor.onsuccess = () => {
+    const row = cursor.result
+    if (!row) return
+    history.put(1, historyKey(row.value.run))
+    row.continue()
+  }
+}
 
 function writeRun(tx: IDBTransaction, id: string, value: SavedPineRun, result?: Record<string, any>) {
   const stored = { ...value }
@@ -34,6 +53,7 @@ function writeRun(tx: IDBTransaction, id: string, value: SavedPineRun, result?: 
     }
   }
   tx.objectStore(RUNS).put(stored, id)
+  tx.objectStore(HISTORY).put(1, historyKey(stored.run))
   return stored
 }
 
@@ -108,25 +128,48 @@ export function createBrowserPineStore(database: () => Promise<IDBDatabase>) {
     },
     async page(options: PineHistoryQuery = {}): Promise<PineRunPage> {
       const offset = Math.max(0, Math.trunc(options.offset ?? 0)), limit = Math.min(100, Math.max(1, Math.trunc(options.limit ?? 20)))
-      return transact(await database(), [RUNS], 'readonly', (tx, done) => {
-        const query = options.query?.trim().toLocaleLowerCase() ?? '', items: PineRun[] = []
-        let total = 0
-        const request = tx.objectStore(RUNS).index('created').openCursor(undefined, 'prev')
-        request.onsuccess = () => {
-          const row = request.result
-          if (!row) { done({ items, total, offset, limit }); return }
-          const run = (row.value as SavedPineRun).run
-          if ((!options.status || run.status === options.status) && (!options.symbol || run.request.symbol === options.symbol)
-            && (!query || [run.request.script_name ?? run.request.script_id, run.request.symbol].some(value => value.toLocaleLowerCase().includes(query)))) {
-            if (total >= offset && items.length < limit) items.push(run)
-            total++
+      return transact<PineRunPage>(await database(), [RUNS, HISTORY], 'readonly', (tx, done) => {
+        const query = options.query?.trim().toLocaleLowerCase() ?? ''
+        const runs = tx.objectStore(RUNS), items: PineRun[] = []
+        const page = { items, total: 0, offset, limit }
+        done(page)
+        if (!query && !options.status && !options.symbol) {
+          const index = runs.index('created')
+          const count = index.count()
+          count.onsuccess = () => {
+            page.total = count.result
+            if (offset >= page.total) return
+            const request = index.openCursor(undefined, 'prev')
+            let skip = offset
+            request.onsuccess = () => {
+              const row = request.result
+              if (!row) return
+              if (skip) { row.advance(skip); skip = 0; return }
+              items.push(row.value.run)
+              if (items.length < limit) row.continue()
+            }
           }
-          row.continue()
+          return
+        }
+        // getAllKeys avoids deserializing thousands of IDB values. The first
+        // two fields preserve the created index's timestamp and id tie-break.
+        const request = tx.objectStore(HISTORY).getAllKeys()
+        request.onsuccess = () => {
+          const rows = request.result as ReturnType<typeof historyKey>[]
+          for (let i = rows.length - 1; i >= 0; i--) {
+            const [, id, status, symbol, name] = rows[i]!
+            if ((options.status && status !== options.status) || (options.symbol && symbol !== options.symbol)) continue
+            if (query && !name.toLocaleLowerCase().includes(query) && !symbol.toLocaleLowerCase().includes(query)) continue
+            const position = page.total++ - offset
+            if (position < 0 || position >= limit) continue
+            const run = runs.get(id)
+            run.onsuccess = () => { items[position] = run.result.run }
+          }
         }
       })
     },
     async remove(ids: string[]): Promise<number> {
-      return transact(await database(), [RUNS, ROWS], 'readwrite', (tx, done, fail) => {
+      return transact(await database(), PINE_STORES, 'readwrite', (tx, done, fail) => {
         const store = tx.objectStore(RUNS)
         let removed = 0
         done(0)
@@ -138,18 +181,22 @@ export function createBrowserPineStore(database: () => Promise<IDBDatabase>) {
             if (['queued', 'loading', 'running'].includes(value.run.status)) {
               fail(new Error('Stop the backtest and wait for it to finish before deleting')); return
             }
-            tx.objectStore(ROWS).delete(runRange(id)); store.delete(id); done(++removed)
+            tx.objectStore(ROWS).delete(runRange(id)); store.delete(id); tx.objectStore(HISTORY).delete(historyKey(value.run)); done(++removed)
           }
         }
       })
     },
     async update(id: string, change: (previous: SavedPineRun | undefined) => SavedPineRun, result?: Record<string, any>) {
-      return transact<SavedPineRun>(await database(), [RUNS, ROWS], 'readwrite', (tx, done, fail) => {
+      return transact<SavedPineRun>(await database(), PINE_STORES, 'readwrite', (tx, done, fail) => {
         const request = tx.objectStore(RUNS).get(id)
         request.onsuccess = () => {
           try {
             const previous = request.result as SavedPineRun | undefined
+            const priorKey = previous && historyKey(previous.run)
             const next = change(previous)
+            if (priorKey && next !== previous && indexedDB.cmp(priorKey, historyKey(next.run)) !== 0) {
+              tx.objectStore(HISTORY).delete(priorKey)
+            }
             // A terminal-state rejection must not replace its report either.
             done(next === previous ? next : writeRun(tx, id, next, result))
           } catch (error) { fail(error) }
@@ -200,7 +247,7 @@ export function createBrowserPineStore(database: () => Promise<IDBDatabase>) {
       })
     },
     async restore(value: SavedPineRun) {
-      return transact<void>(await database(), [RUNS, ROWS], 'readwrite', (tx, done, fail) => {
+      return transact<void>(await database(), PINE_STORES, 'readwrite', (tx, done, fail) => {
         restorePineRun(tx, value).then(done, fail)
       })
     },

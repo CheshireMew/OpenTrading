@@ -101,19 +101,21 @@ class KlineStore:
                         cached_klines = self._exact(session, symbol, timeframe, start_ts, end_ts)
             return self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, cached_klines)
 
-    def _exact(self, session, symbol, timeframe, start, end, *, limit=None):
+    def _exact(self, session, symbol, timeframe, start, end, *, limit=None, windows=None):
         query = session.query(Kline.timestamp, Kline.open, Kline.high, Kline.low, Kline.close, Kline.volume).filter(
             Kline.symbol == symbol, Kline.timeframe == timeframe, Kline.timestamp <= end, Kline.finalized.is_(True)
         )
         if start is not None:
             query = query.filter(Kline.timestamp >= start)
+        if windows:
+            query = query.filter(or_(*(Kline.timestamp.between(a, b - 1) for a, b in windows)))
         if limit:
             query = query.order_by(Kline.timestamp.desc()).limit(limit)
         # Read hot rows before archive references: an atomic archival commit
         # between the two reads can create overlap, but cannot create a gap.
         hot = [list(row) for row in query.all()]
         cold_start = max(start or 0, min(int(r[0]) for r in hot)) if limit and len(hot) == limit else start
-        cold = self.archive.read(session, symbol, timeframe, cold_start, end, limit=limit)
+        cold = self.archive.read(session, symbol, timeframe, cold_start, end, limit=limit, windows=windows)
         merged = {int(row[0]): list(row[:6]) for row in cold}
         merged.update({int(row[0]): row for row in hot})
         rows = [merged[t] for t in sorted(merged)]
@@ -161,8 +163,19 @@ class KlineStore:
                     ranges[-1] = (ranges[-1][0], right)
                 else:
                     ranges.append((timestamp, right))
-            for left, right in ranges:
-                rows = self._exact(session, symbol, source, left, right - 1)
+            # Keep the same per-read data budget while batching scattered gaps.
+            index = 0
+            while index < len(ranges):
+                batch, span = [], 0
+                while index < len(ranges) and len(batch) < 64:
+                    left, right = ranges[index]
+                    if batch and span + right - left > 30 * 86400000:
+                        break
+                    batch.append((left, right))
+                    span += right - left
+                    index += 1
+                rows = self._exact(session, symbol, source, batch[0][0], batch[-1][1] - 1,
+                                   windows=batch if len(batch) > 1 else None)
                 for row in aggregate_complete(rows, source, timeframe):
                     merged.setdefault(int(row[0]), row)
             missing = [t for t in missing if t not in merged]

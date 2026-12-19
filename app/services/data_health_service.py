@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
 from typing import Any, Callable
 
 from app.application.data_health_ports import DataHealthRepositoryPort
@@ -188,6 +188,16 @@ class DataHealthService:
         series = []
         total_gaps = 0
         coverage_errors = 0
+        # Build the calendar once for the combined span of each exchange.
+        ranges = {}
+        for row in rows:
+            if row["timeframe"] != "1d" or row["first"] is None or row["last"] is None:
+                continue
+            instrument = get_stored_index_instrument(row["symbol"])
+            if instrument:
+                market = instrument.calendar or instrument.market
+                left, right = ranges.get(market, (row["first"], row["last"]))
+                ranges[market] = min(left, row["first"]), max(right, row["last"])
         for row in rows:
             check_external_cancellation()
             interval_ms = timeframe_to_milliseconds(row["timeframe"])
@@ -196,10 +206,15 @@ class DataHealthService:
                 instrument = get_stored_index_instrument(row["symbol"])
                 try:
                     if instrument and row["timeframe"] == "1d":
-                        expected = cls._session_count(
-                            instrument.calendar or instrument.market,
-                            cls._from_ms(row["first"]).date(), cls._from_ms(row["last"]).date(),
-                        )
+                        market = instrument.calendar or instrument.market
+                        left, right = ranges[market]
+                        start, end_date = cls._from_ms(row["first"]).date(), cls._from_ms(row["last"]).date()
+                        try:
+                            dates = session_dates(market, cls._from_ms(left).date(), cls._from_ms(right).date())[1]
+                        except (KeyError, ValueError, OSError):
+                            # An unsupported historical span must not hide a valid shorter one.
+                            dates = session_dates(market, start, end_date)[1]
+                        expected = bisect_right(dates, end_date.isoformat()) - bisect_left(dates, start.isoformat())
                     else:
                         expected = candle_count_between(row["first"], row["last"], row["timeframe"])
                 except (KeyError, ValueError, OSError) as exc:
@@ -364,8 +379,3 @@ class DataHealthService:
         # Windows' C runtime rejects dates before 1970. Arithmetic also handles
         # the epoch itself and retains millisecond precision.
         return datetime(1970, 1, 1) + timedelta(milliseconds=int(value)) if value is not None else None
-
-    @staticmethod
-    @lru_cache(maxsize=512)
-    def _session_count(calendar, first, last):
-        return len(session_dates(calendar, first, last)[1])

@@ -132,6 +132,7 @@ async function evaluateAlerts(signal?: AbortSignal) {
       }
       if (await recordObservation(tx, rule, price, observedAt, [price], rule.configuration?.chartSymbolId ? Date.now() : started)) triggeredCount++
     }
+    if (triggeredCount) tx.addEventListener('complete', alertsChanged, { once: true })
     return { evaluatedAt, ruleCount: rules.length, evaluatedCount, triggeredCount, unavailableCount }
   })
 }

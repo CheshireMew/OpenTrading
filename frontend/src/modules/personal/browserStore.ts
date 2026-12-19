@@ -19,7 +19,10 @@ export async function restoreBrowserRecords(records: Record<string, unknown>) {
   })
 }
 export async function restoreBrowserRecordsInTransaction(tx: IDBTransaction, records: Record<string, unknown>) {
-  if (records.research) await restoreResearch(tx, records.research as ResearchState)
+  if (records.research) {
+    await restoreResearch(tx, records.research as ResearchState)
+    tx.addEventListener('complete', () => window.dispatchEvent(new Event('opentrading:alerts-changed')), { once: true })
+  }
   if (records['paper-trades']) await restorePaperRecords(tx, records['paper-trades'] as PaperRecord[])
   for (const [key, value] of Object.entries(records)) if (key.startsWith('pine-run:')) {
     await restorePineRun(tx, value as SavedPineRun)

@@ -1,7 +1,7 @@
 <template>
   <div class="app-page"><div class="app-page-inner-wide">
     <header class="app-workspace-header"><div><h1 class="app-title">{{ t('dataHealth.title') }}</h1><p class="app-muted">{{ health ? dateTime(health.checkedAt) : '\u00a0' }}</p></div><div class="flex flex-wrap gap-2"><button type="button" class="app-button-secondary" :disabled="loading || repairing" @click="load"><AppActionLabel :busy="loading" :idle="t('dataHealth.refresh')" :pending="t('dataHealth.loading')" /></button><button type="button" class="app-button-secondary" :disabled="repairing" @click="repair('verify_database')">{{ t('dataHealth.verifyDb') }}</button></div></header>
-    <AppFeedback :message="error" :action-label="t('common.retry')" :action-disabled="loading" @action="load" />
+    <AppFeedback persistent :message="error" :action-label="t('common.retry')" :action-disabled="loading" @action="load" />
     <AppFeedback :message="feedback" kind="success" />
     <section v-if="lastRepair?.coverage && !lastRepair.coverage.complete" class="app-inline-note" aria-live="polite">
       <h2 class="font-semibold">{{ t('dataHealth.remainingGaps') }}</h2>

@@ -18,7 +18,7 @@ export function useDcaPage() {
   const { theme } = useTheme()
   const { t, locale } = useI18n()
   const { timezone, setTimezone } = useUserPreferences()
-  const { displayCurrency, fromDisplayAmount, formatDisplayNumber, formatMoney } = useMoney()
+  const { displayCurrency, fromDisplayAmount, formatDisplayNumber, formatMoney, loadCurrencyRates, loadingRates } = useMoney()
   const pageSnapshot = createPersistentPageSnapshot(
     PAGE_SNAPSHOT_KEYS.dca,
     normalizeDcaSnapshot,
@@ -52,7 +52,7 @@ export function useDcaPage() {
     roiChartCanvas,
     priceChartCanvas,
     investmentChartCanvas,
-    renderCharts,
+    chartFailed, renderCharts,
   } = useDcaCharts({
     theme,
     t,
@@ -122,11 +122,12 @@ export function useDcaPage() {
     }
   })
 
+  const rateAvailable = computed(() => fromDisplayAmount(1, 'USDT') !== null)
   const displayAmount = computed({
-    get: () => formatDisplayNumber(config.amount, 'USDT', 2),
+    get: () => config.amount === 0 ? '' : formatDisplayNumber(config.amount, 'USDT', 2),
     set: (value: number | string) => {
       const converted = fromDisplayAmount(value, 'USDT')
-      config.amount = converted ?? config.amount
+      if (rateAvailable.value) config.amount = converted ?? 0
     },
   })
 
@@ -137,7 +138,7 @@ export function useDcaPage() {
     if (marketReady.value) void fetchMarketIndicators()
   })
 
-  watch([theme, displayCurrency, locale], () => {
+  watch([theme, displayCurrency, locale, () => fromDisplayAmount(1, 'USDT')], () => {
     if (result.value) {
       renderCharts()
     }
@@ -193,6 +194,7 @@ export function useDcaPage() {
   const dcaStartMax = todayLocalIsoDate()
   const canRunSimulation = computed(() => (
     marketReady.value
+    && rateAvailable.value && Number(displayAmount.value) > 0
     && Boolean(config.symbol)
     && Number.isFinite(config.amount)
     && config.amount > 0
@@ -212,6 +214,7 @@ export function useDcaPage() {
     initializationError,
     initialize,
     ready: marketReady,
+    rateAvailable, loadCurrencyRates, loadingRates,
     displayAmount,
     loading,
     errorMessage,
@@ -222,6 +225,7 @@ export function useDcaPage() {
     roiChartCanvas,
     priceChartCanvas,
     investmentChartCanvas,
+    chartFailed, renderCharts,
     runSimulation,
     isPositiveRoi,
     isIndexSelected,

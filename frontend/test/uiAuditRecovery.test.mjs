@@ -273,6 +273,14 @@ test('DCA preserves saved dollar budgets across index native currencies and disp
     assert.equal(state.formatMoney(state.resultContext.value.amount, state.result.value.pricing_currency), '$100.00')
     assert.equal(snapshots.buildDcaSnapshot(state.config).config.amount, 100)
     displayCurrency.value = 'CNY'
+    rates.value.CNY = 0
+    assert.equal(state.canRunSimulation.value, false)
+    assert.equal(state.displayAmount.value, '')
+    state.displayAmount.value = 700
+    await state.runSimulation()
+    assert.equal(sent.length, 1)
+    assert.equal(state.config.amount, 100)
+    rates.value.CNY = 7
     assert.equal(state.displayAmount.value, 700)
     state.displayAmount.value = 1400
     assert.equal(state.config.amount, 200)
@@ -372,6 +380,35 @@ test('market failures with empty board objects are unavailable, while healthy em
   assert.equal(state.monitorAvailable.value, true)
   assert.equal(state.error.value, '')
   scope.stop()
+})
+
+test('a changed Binance threshold survives navigation and rejects an older pending page', async () => {
+  const rise = vue.ref(5), pending = deferred(), calls = []
+  const response = value => ({ monitor: { min_rise_pct: value, items: [{ symbol: 'TEST', price_change_pct: value + 1 }] } })
+  const { useBinanceMarketPageResource } = load('modules/market/useBinanceMarketPageResource.ts', {
+    './api': { binanceMarketApi: { getBinanceMarketPage: async ({ min_rise_pct }) => {
+      calls.push(min_rise_pct)
+      return calls.length === 2 ? pending.promise : response(min_rise_pct)
+    } } },
+    './binanceMarketWarmSnapshot': { binanceMarketWarmSnapshot: { read: () => null, write() {} } },
+    './binanceMarketShared': { EMPTY_RESPONSE: { items: [] } },
+  })
+  const scope = vue.effectScope()
+  try {
+    const state = scope.run(() => useBinanceMarketPageResource(rise, vue.ref(false), vue.ref('zh-CN'), key => key))
+    await state.fetchData()
+    assert.equal(state.monitor.value.items[0].price_change_pct, 6)
+    const old = state.fetchData()
+    rise.value = 20
+    assert.equal(state.monitor.value.items.length, 0)
+    state.stopAutoRefresh()
+    state.resume()
+    await settle()
+    pending.resolve(response(5))
+    await old
+    assert.deepEqual(calls, [5, 5, 20])
+    assert.equal(state.monitor.value.items[0].price_change_pct, 21)
+  } finally { scope.stop() }
 })
 
 test('address rankings use an explicit chain and format the API win-rate ratio', async () => {

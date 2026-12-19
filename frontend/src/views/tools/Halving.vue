@@ -14,15 +14,16 @@
             {{ daysToHalving }} {{ $t('halving.daysLeft') }}
           </span>
         </div>
-        <AppFeedback :message="halvingEstimateFailed?$t(nextHalvingDate?'halving.estimateStale':'halving.estimateUnavailable'):''" kind="warning" />
+        <AppFeedback persistent :message="halvingEstimateFailed?$t(nextHalvingDate?'halving.estimateStale':'halving.estimateUnavailable'):''" kind="warning" />
       </div>
 
       <!-- Card 2: Price -->
       <div class="app-card relative overflow-hidden transition-all">
-        <div class="halving-price-label"><h3 class="text-sm font-medium text-stone-500 dark:text-slate-400">{{ $t('halving.currentPrice') }}</h3><span>BTC/USDT</span></div>
-        <p class="halving-current-price font-semibold text-stone-950 dark:text-white">
-          {{ formatPrice(currentPrice) }}
-        </p>
+        <div class="halving-price-label"><h3 class="text-sm font-medium text-stone-500 dark:text-slate-400">{{ $t(priceStale && currentPrice != null ? 'halving.lastQuote' : 'halving.currentPrice') }}</h3><span>BTC/USDT</span></div>
+        <div class="halving-next-value">
+          <p class="halving-current-price font-semibold text-stone-950 dark:text-white">{{ formatPrice(currentPrice) }}</p>
+          <time v-if="currentPriceUpdatedAt" :datetime="currentPriceUpdatedAt" class="app-muted text-xs">{{ formatDateTime(currentPriceUpdatedAt) }}</time>
+        </div>
       </div>
 
       <!-- Card 3: Cycle Progress -->
@@ -44,7 +45,7 @@
       </div>
     </div>
 
-    <AppFeedback :message="error" :action-label="$t('halving.retry')" @action="retry" />
+    <AppFeedback persistent :message="error" :action-label="$t('halving.retry')" @action="retry" />
 
     <!-- Main Chart -->
     <div class="app-panel halving-chart-panel">
@@ -123,7 +124,7 @@ const {
   chartRanges,
   rangePresets,
   overviewPoints,
-  currentPrice,
+  currentPrice, currentPriceUpdatedAt, priceStale, formatDateTime,
   showPhases,
   scaleType,
   halvingEstimateFailed,
@@ -149,7 +150,7 @@ const {
 .halving-countdown { display:inline-flex; align-items:center; gap:4px; font-size:12px; white-space:nowrap; color:var(--ui-muted); }
 .halving-price-label,.halving-progress-label { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .halving-price-label > span { font-size:11px; color:var(--ui-muted); }
-.halving-current-price { margin-top:6px; }
+.halving-next-value time { font-variant-numeric:tabular-nums; }
 .halving-summary-strip .halving-progress-card { grid-column:auto; }
 .halving-progress-track { height:6px; margin-top:10px; }
 .halving-progress-dates { display:flex; justify-content:space-between; gap:8px; margin-top:8px; font-size:11px; }

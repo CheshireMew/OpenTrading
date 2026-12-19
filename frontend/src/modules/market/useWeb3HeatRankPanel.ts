@@ -81,12 +81,12 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
           chain_id: web3ApiChainId(requestChainId),
           size: WEB3_HEAT_RANK_SIZE,
         })
-        if (disposed || requestKey !== heatRankRequestKey()) return
+        if (disposed || heatRankFetchState?.task !== task || requestKey !== heatRankRequestKey()) return
         applyHeatRankPayload(response)
         web3UpdatedAt.value = new Date().toISOString()
         web3HeatRankWarmSnapshot.write(response, requestChainId, WEB3_HEAT_RANK_SIZE)
       } catch (requestError) {
-        if (disposed || requestKey !== heatRankRequestKey()) return
+        if (disposed || heatRankFetchState?.task !== task || requestKey !== heatRankRequestKey()) return
         web3ErrorKey.value = web3HeatRank.value.length
           ? 'web3Rank.heatRankRefreshFailedWithCache'
           : 'web3Rank.heatRankLoadFailed'
@@ -167,6 +167,7 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
 
   watch(chainId, () => {
     closeWeb3Token()
+    web3UpdatedAt.value = null
     if (!restoreHeatRankWarmSnapshot()) web3HeatRankBoards.value = {}
     void fetchWeb3HeatRank()
   })

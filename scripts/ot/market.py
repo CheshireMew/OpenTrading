@@ -7,6 +7,7 @@ import math
 import re
 import shutil
 import time
+import tempfile
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
@@ -31,7 +32,7 @@ def search(api, query):
     return {"items": sorted(found.values(), key=lambda s: (not s["symbol"].casefold().startswith(needle), s["id"]))}
 
 
-def pages(api, a):
+def _fetch_pages(api, a):
     symbol = symbol_id(a["symbol"])
     tf = a["tf"]
     start, end = bounds(a)
@@ -52,7 +53,14 @@ def pages(api, a):
                 from app.domain.market.candles import current_candle_open_ms
 
                 until = current_candle_open_ms(min(int(time.time() * 1000), end), tf)
-                yield local_page(store.get_before(name, tf, until, remaining))
+                while remaining:
+                    size = min(remaining, 1000)
+                    rows = store.get_before(name, tf, until, size)
+                    yield local_page(rows)
+                    if len(rows) < size:
+                        break
+                    remaining -= len(rows)
+                    until = int(rows[0][0])
                 return
             for left, right in windows(start, end, tf):
                 rows = store.read_existing(name, tf, left, right - 1)
@@ -65,7 +73,6 @@ def pages(api, a):
         return
     # Backwards paging implements "latest N", forward paging implements "from".
     backward = start is None
-    pending = []
     while remaining is None or remaining > 0:
         size = min(remaining or 1000, 1000)
         page = api.call("/bars", {"symbol": symbol, "timeframe": tf, "start": start, "end": end - 1, "limit": size})
@@ -78,10 +85,7 @@ def pages(api, a):
             raise Failure("invalid_page", "行情页重复、乱序或超出范围")
         selected = [bar for bar in raw if not a.get("closed") or (bar["closed"] and bar["closeTime"] <= end)]
         result = {**page, "bars": selected}
-        if backward:
-            pending.append(result)
-        else:
-            yield result
+        yield result
         if remaining is not None:
             remaining -= len(selected)
         if not raw:
@@ -94,7 +98,56 @@ def pages(api, a):
                 raise Failure("invalid_page", "K 线结束时间无效")
             if start >= end:
                 break
-    yield from reversed(pending)
+
+
+def _spool():
+    # Hold small replies in memory. Large pages spill to a task-local anonymous
+    # file, so a failed late request can still return a single error envelope.
+    folder = ROOT / ".runtime" / "tasks" / "ot"
+    folder.mkdir(parents=True, exist_ok=True)
+    return tempfile.SpooledTemporaryFile(max_size=512 * 1024, mode="w+b", dir=folder)
+
+
+def pages(api, a):
+    if a.get("from") is not None:
+        yield from _fetch_pages(api, a)
+        return
+    with _spool() as spool:
+        offsets = []
+        for page in _fetch_pages(api, a):
+            offsets.append(spool.tell())
+            spool.write(json.dumps(page, ensure_ascii=False, allow_nan=False).encode() + b"\n")
+        for offset in reversed(offsets):
+            spool.seek(offset)
+            yield json.loads(spool.readline())
+
+
+def write_bars(api, a, envelope, output):
+    # Validate and encode page by page before publishing any bytes. Keep only
+    # page offsets for latest-N requests, which arrive newest page first.
+    with _spool() as spool:
+        offsets, sources, count, info = [], set(), 0, None
+        backward = a.get("from") is None
+        for page in _fetch_pages(api, a):
+            if info is None or not backward:
+                info = page["symbol"]
+            sources.add(page["source"])
+            if not page["bars"]:
+                continue
+            count += len(page["bars"])
+            offsets.append(spool.tell())
+            chunk = json.dumps(page["bars"], ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            spool.write(chunk[1:-1].encode() + b"\n")
+        data = {"symbol": info, "timeframe": a["tf"], "sources": sorted(sources), "count": count}
+        prefix = json.dumps(envelope, ensure_ascii=False, allow_nan=False)[:-1] + ',"data":'
+        prefix += json.dumps(data, ensure_ascii=False, allow_nan=False)[:-1] + ',"bars":['
+        output.write(prefix)
+        for index, offset in enumerate(reversed(offsets) if backward else offsets):
+            spool.seek(offset)
+            if index:
+                output.write(",")
+            output.write(spool.readline().rstrip().decode())
+        output.write("]}}\n")
 
 
 def bars(api, a):

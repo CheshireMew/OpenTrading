@@ -7,6 +7,7 @@ import {isMomentumStudy, momentumWindow, MOMENTUM_WARMUP} from '../src/modules/c
 import {installPineRuntimeCompat, setPinePrimaryBars} from '../src/modules/chartWorkspace/pineRuntimeCompat.mjs'
 import {runTechnicalComputation} from '../src/modules/chartWorkspace/technicalComputation.mjs'
 import {minuteBars} from '../src/modules/chartData/minutePage.mjs'
+import {momentumAlertBars} from '../src/modules/chartWorkspace/momentumAlerts.mjs'
 import {TIME_SERIES_MOMENTUM_SOURCE as source} from '../src/modules/chartData/timeSeriesMomentum.mjs'
 
 installPineRuntimeCompat()
@@ -128,6 +129,78 @@ test('hourly alerts with only 1000 primary bars get full minute context, the cor
   assert.deepEqual((await runTechnicalComputation({...payload,after:opened+60*M},{})).alerts,[])
   missing=true
   await assert.rejects(runTechnicalComputation(payload,{}),/缺口/)
+})
+
+test('successive momentum alerts reuse only a complete seed and recheck late corrections',async t=>{
+  const cache={},reads=[]
+  let missing=false,revision=false
+  t.mock.method(globalThis,'fetch',async url=>{
+    const q=new URL(url).searchParams,a=Number(q.get('start')),b=Number(q.get('end'))
+    reads.push((b-a)/M)
+    const rows=[]
+    for(let time=a;time<b;time+=M){
+      if(missing&&time===start-M)continue
+      const p=revision&&time===start-M?120:100
+      rows.push([time,p,p+1,p-1,p,1])
+    }
+    return {ok:true,json:async()=>({symbol,rows})}
+  })
+  async function evaluate(i,store=cache){
+    reads.length=0
+    const input=[bar(i),bar(i+1)]
+    await momentumAlertBars({symbol,api:'http://fixture'},input,at(i+1),'1m',store)
+    return reads.reduce((a,b)=>a+b,0)
+  }
+  assert.equal(await evaluate(0),288000)
+  assert.equal(await evaluate(1),3)
+  missing=true
+  await assert.rejects(evaluate(2),/缺口/)
+  missing=false;revision=true
+  assert.equal(await evaluate(1),288000)
+  assert.equal(await evaluate(2),3)
+  assert.equal(await evaluate(3,{}),288000)
+})
+
+test('ordinary replay pages share only continuous confirmed minutes and expire from first observation',async t=>{
+  const cache={},market={...symbol,id:'other:BTC',exchange:'other'}
+  let reads=0,now=1000,hole=false
+  t.mock.method(Date,'now',()=>now)
+  t.mock.method(globalThis,'fetch',async url=>{
+    const q=new URL(url).searchParams,first=(Number(q.get('start'))-start)/M,end=(Number(q.get('end'))-start)/M
+    assert.equal(q.get('timeframe'),'1m')
+    assert.ok(end-first<=1000)
+    const bars=Array.from({length:end-first},(_,i)=>bar(first+i))
+    if(hole&&first===-288000)bars[0].closed=false
+    reads+=bars.length
+    return {ok:true,json:async()=>({symbol:market,timeframe:'1m',bars})}
+  })
+  const count=async i=>{
+    reads=0
+    await momentumAlertBars({symbol:market,api:'http://fixture'},[bar(i),bar(i+1)],at(i+1),'1m',cache)
+    return reads
+  }
+  hole=true
+  assert.equal(await count(0),288000)
+  assert.equal(cache.value,undefined)
+  hole=false
+  assert.equal(await count(0),288000)
+  now+=3600000
+  assert.equal(await count(1),3)
+  now+=23*3600000
+  assert.equal(await count(2),288000)
+})
+
+test('alert retries respect Retry-After in both seconds and HTTP date format',async t=>{
+  let calls=0
+  for(const retry of ['60',new Date(Date.now()+60000).toUTCString()]){
+    const mock=t.mock.method(globalThis,'fetch',async()=>{
+      calls++
+      return new Response('busy',{status:429,headers:{'Retry-After':retry}})
+    })
+    await assert.rejects(momentumAlertBars({symbol,api:'http://fixture'},[bar(0)],start,'1m',{}),/HTTP 429/)
+    mock.mock.restore()
+  }
+  assert.equal(calls,2)
 })
 
 test('compact minute pages reject invalid OHLC, timestamps, volume and unexpected symbols',()=>{

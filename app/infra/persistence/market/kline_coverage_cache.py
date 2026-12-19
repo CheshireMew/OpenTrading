@@ -1,18 +1,17 @@
-"""Exact, versioned cold visibility flags; no repeated writes to PostgreSQL.
-
-The source Parquet files remain authoritative. Only their two identity columns
-are merged, once per manifest/content version, using bounded local batches.
-"""
+"""Versioned coverage of overlapping immutable Parquet segments."""
 from contextlib import closing
 from hashlib import sha256
-from itertools import islice
 import json
 import sqlite3
 import time
+import zlib
+
+import numpy as np
 
 from app.infra.executor import check_external_cancellation
 
 BUDGET = 128 * 1024**2
+BLOCK_MS = 65_536 * 60_000
 
 
 def execute_ready(connection, sql):
@@ -26,68 +25,109 @@ def execute_ready(connection, sql):
             time.sleep(.025)
 
 
+def _project(archive, segment):
+    if segment.row_count <= 4096:
+        rows = np.fromiter(archive._coverage_flags(segment), dtype=[('time', '<i8'), ('final', '?')])
+        yield rows['time'], rows['final']
+    else:
+        yield from archive._coverage_batches(segment)
+
+
+def _unpack(data):
+    return np.frombuffer(zlib.decompress(data), dtype='<i8').cumsum(dtype=np.int64)
+
+
+def _build(archive, ordered):
+    # Each block holds exact timestamps, including off-grid values. Keep only
+    # one file open and expand only the affected blocks for a new revision.
+    blocks = {}
+    for segment in ordered:
+        check_external_cancellation()
+        for stamps, final in _project(archive, segment):
+            if not len(stamps):
+                continue
+            if np.any(stamps[1:] <= stamps[:-1]):
+                order = np.argsort(stamps, kind='stable')
+                stamps, final = stamps[order], final[order]
+                keep = np.r_[stamps[:-1] != stamps[1:], True]
+                stamps, final = stamps[keep], final[keep]
+            keys = stamps // BLOCK_MS
+            start = 0
+            for stop in np.r_[np.flatnonzero(keys[1:] != keys[:-1]) + 1, len(keys)]:
+                key = int(keys[start])
+                times, visible = stamps[start:stop], final[start:stop]
+                start = stop
+                previous = blocks.get(key)
+                current = times[visible]
+                if previous:
+                    old = _unpack(previous)
+                    if times[0] > old[-1]:
+                        current = np.concatenate((old, current))
+                    else:
+                        # A newer unconfirmed correction masks an earlier close.
+                        if not visible.all():
+                            old = np.setdiff1d(old, times[~visible], assume_unique=True)
+                        current = np.union1d(old, current)
+                if len(current):
+                    delta = np.diff(current, prepend=np.int64(0)).astype('<i8', copy=False)
+                    blocks[key] = zlib.compress(delta.tobytes(), level=1)
+                else:
+                    blocks.pop(key, None)
+    return blocks
+
+
+def _save(connection, version, blocks):
+    size = sum(len(payload) + 96 for payload in blocks.values())
+    if size > BUDGET:
+        return
+    # Never hold the write lock while reading Parquet or the caller's snapshot.
+    execute_ready(connection, 'BEGIN IMMEDIATE')
+    if connection.execute('SELECT 1 FROM versions WHERE version=?', (version,)).fetchone():
+        connection.rollback()
+        return
+    remaining = BUDGET - size
+    for old, weight in connection.execute('SELECT version,weight FROM versions ORDER BY created DESC').fetchall():
+        remaining -= weight
+        if remaining < 0:
+            connection.execute('DELETE FROM blocks WHERE version=?', (old,))
+            connection.execute('DELETE FROM versions WHERE version=?', (old,))
+    connection.executemany('INSERT INTO blocks VALUES (?,?,?)', ((version, k, v) for k, v in blocks.items()))
+    connection.execute('INSERT INTO versions VALUES (?,?,?)', (version, size, time.time()))
+    connection.commit()
+
+
 def cold_coverage(archive, segments, hot_times):
     ordered = sorted(segments, key=lambda s: (s.archived_at, s.id))
-    identity = [(s.id, str(s.archived_at), archive._segment_path(s).stat().st_mtime_ns, s.size_bytes) for s in ordered]
+    identity = [(s.id, str(s.archived_at), archive._segment_path(s).stat().st_mtime_ns,
+                 s.size_bytes, s.file_sha256) for s in ordered]
     version = sha256(json.dumps(identity).encode()).hexdigest()
-    scope = (ordered[0].symbol, ordered[0].timeframe,
-             min(s.first_timestamp for s in ordered), max(s.last_timestamp for s in ordered))
-    key = sha256(json.dumps(scope).encode()).hexdigest()
-    archive.root.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(archive.root / '.coverage.sqlite3', timeout=.25)) as connection:
+    with closing(sqlite3.connect(archive.root / '.coverage-v2.sqlite3', timeout=.25)) as connection:
         execute_ready(connection, 'PRAGMA journal_mode=WAL')
-        connection.execute('PRAGMA cache_size=-4096')
-        execute_ready(connection, '''CREATE TABLE IF NOT EXISTS versions (
-            key TEXT PRIMARY KEY, version TEXT, count INTEGER, first INTEGER, last INTEGER, used REAL)''')
-        execute_ready(connection, '''CREATE TABLE IF NOT EXISTS flags (
-            key TEXT, timestamp INTEGER, finalized INTEGER, PRIMARY KEY(key,timestamp)) WITHOUT ROWID''')
-        while True:
-            check_external_cancellation()
-            try:
-                connection.execute('BEGIN IMMEDIATE')
-                break
-            except sqlite3.OperationalError as exc:
-                if 'locked' not in str(exc).lower():
-                    raise
-                time.sleep(.025)
-        try:
-            saved = connection.execute('SELECT version,count,first,last FROM versions WHERE key=?', (key,)).fetchone()
-            if saved is None or saved[0] != version:
-                # Evict derived entries before replacing a component. Free SQLite
-                # pages are reused; a single large component can exceed the budget.
-                remaining = BUDGET - min(BUDGET, sum(s.row_count for s in ordered) * 32)
-                entries = connection.execute('SELECT key,count FROM versions WHERE key<>? ORDER BY used DESC', (key,)).fetchall()
-                for old_key, count in entries:
-                    remaining -= count * 32
-                    if remaining < 0:
-                        connection.execute('DELETE FROM flags WHERE key=?', (old_key,))
-                        connection.execute('DELETE FROM versions WHERE key=?', (old_key,))
-                connection.execute('DELETE FROM flags WHERE key=?', (key,))
-                for segment in ordered:
-                    stream = archive._coverage_flags(segment)
-                    try:
-                        while batch := list(islice(stream, 4096)):
-                            check_external_cancellation()
-                            connection.executemany('''INSERT INTO flags VALUES (?,?,?)
-                                ON CONFLICT(key,timestamp) DO UPDATE SET finalized=excluded.finalized''',
-                                ((key, timestamp, int(finalized)) for timestamp, finalized in batch))
-                    finally:
-                        stream.close()
-                connection.execute('DELETE FROM flags WHERE key=? AND finalized=0', (key,))
-                count, first, last = connection.execute('SELECT COUNT(*),MIN(timestamp),MAX(timestamp) FROM flags WHERE key=?', (key,)).fetchone()
-                connection.execute('INSERT OR REPLACE INTO versions VALUES (?,?,?,?,?,?)', (key, version, count, first, last, time.time()))
-            else:
-                _, count, first, last = saved
-                connection.execute('UPDATE versions SET used=? WHERE key=?', (time.time(), key))
-            # Keep this cache version pinned while subtracting the caller's hot
-            # snapshot. Another process may be reconciling newer manifests.
-            overlap = 0
-            while batch := list(islice(hot_times, 512)):
-                check_external_cancellation()
-                overlap += connection.execute('SELECT COUNT(*) FROM flags WHERE key=? AND timestamp IN (' + ','.join('?' for _ in batch) + ')',
-                                               (key, *batch)).fetchone()[0]
-            connection.commit()
-            return count - overlap, first, last
-        except BaseException:
-            connection.rollback()
-            raise
+        execute_ready(connection, 'CREATE TABLE IF NOT EXISTS versions (version TEXT PRIMARY KEY, weight INTEGER, created REAL)')
+        execute_ready(connection, 'CREATE TABLE IF NOT EXISTS blocks (version TEXT, bucket INTEGER, data BLOB, PRIMARY KEY(version,bucket)) WITHOUT ROWID')
+        # A single statement also distinguishes a cached empty projection.
+        entries = connection.execute('SELECT bucket,data FROM versions LEFT JOIN blocks USING(version) WHERE version=?', (version,)).fetchall()
+        if entries:
+            blocks = {key: data for key, data in entries if key is not None}
+        else:
+            blocks = _build(archive, ordered)
+            _save(connection, version, blocks)
+
+    count, first, last = 0, None, None
+    hot = next(hot_times, None)
+    for key in sorted(blocks):
+        check_external_cancellation()
+        times = _unpack(blocks[key])
+        if first is None:
+            first = int(times[0])
+        last = int(times[-1])
+        count += len(times)
+        # Both streams are sorted. Never materialize the entire hot series.
+        while hot is not None and hot <= last:
+            batch = [hot]
+            hot = next(hot_times, None)
+            while len(batch) < 4096 and hot is not None and hot <= last:
+                batch.append(hot)
+                hot = next(hot_times, None)
+            count -= int(np.count_nonzero(times[times.searchsorted(batch)] == batch))
+    return count, first, last

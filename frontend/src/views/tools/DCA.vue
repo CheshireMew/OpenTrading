@@ -4,7 +4,7 @@
       <div ref="overview" class="dca-overview">
       <header class="app-workspace-header"><h1 class="app-title">{{ $t('nav.dca') }}</h1></header>
       <span v-if="initializing" role="status" class="sr-only">{{ $t('ui.initializing') }}</span>
-      <AppFeedback :message="initializationError" :action-label="$t('common.retry')" :action-disabled="initializing" @action="initialize" />
+      <AppFeedback persistent :message="initializationError" :action-label="$t('common.retry')" :action-disabled="initializing" @action="initialize" />
       <section class="dca-market-context app-panel">
         <div class="dca-market-strip">
           <h2 class="app-section-title">{{ $t('dca.market') }}</h2>
@@ -15,7 +15,7 @@
           </dl>
           <div class="dca-market-actions"><time v-if="marketData.updatedAt" class="app-muted">{{ $t('dca.marketUpdated', { time: formatDateTime(marketData.updatedAt) }) }}</time><button type="button" class="app-icon-button" :disabled="!ready || marketData.loading" :aria-label="$t('dca.refreshMarket')" :title="marketData.loading ? $t('dca.marketLoading') : $t('dca.refreshMarket')" @click="fetchMarketIndicators"><ArrowPathIcon :class="{ 'animate-spin': marketData.loading }" aria-hidden="true" /></button></div>
         </div>
-        <AppFeedback :message="marketData.error" kind="warning" />
+        <AppFeedback persistent :message="marketData.error" kind="warning" />
       </section>
       </div>
       <div class="dca-workspace" :class="{ 'dca-results-expanded': resultsExpanded }">
@@ -24,13 +24,14 @@
             <h2 class="app-section-title">{{ $t('dca.config') }}</h2>
             <div class="dca-primary-fields">
               <div class="dca-symbol-field"><label class="label">{{ $t('dca.pair') }}</label><SymbolSearchBox v-model="config.symbol" :aria-label="$t('dca.pair')" /></div>
-              <label><span class="label">{{ config.strategy === 'value_averaging' ? $t('dca.dailyTarget', { currency: displayCurrency }) : $t('dca.dailyBase', { currency: displayCurrency }) }}</span><input id="dca-amount" :aria-invalid="ready && (!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0)" aria-describedby="dca-amount-hint" v-model.number="displayAmount" type="number" min="0" step="any" class="app-control w-full" /><p v-if="ready && (!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0)" id="dca-amount-hint" class="mt-1 text-xs text-rose-700 dark:text-rose-300">{{ $t('dca.amountPositive') }}</p></label>
+              <label><span class="label">{{ config.strategy === 'value_averaging' ? $t('dca.dailyTarget', { currency: displayCurrency }) : $t('dca.dailyBase', { currency: displayCurrency }) }}</span><input id="dca-amount" required :disabled="!ready || !rateAvailable" :aria-invalid="ready && rateAvailable && (!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0)" aria-describedby="dca-amount-hint" v-model.number="displayAmount" type="number" min="0" step="any" class="app-control w-full" /><p v-if="ready && !rateAvailable" id="dca-amount-hint" role="alert" class="text-sm app-muted">{{ $t('dca.rateMissing', { currency: displayCurrency }) }} <button type="button" class="underline" :disabled="loadingRates" @click="loadCurrencyRates()">{{ $t('common.retry') }}</button></p><p v-else-if="ready && (!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0)" id="dca-amount-hint" class="mt-1 text-xs text-rose-700 dark:text-rose-300">{{ $t('dca.amountPositive') }}</p></label>
               <div><AppDateField v-model="config.start_date" :label="$t('dca.startDate')" :min="dcaStartMin" :max="dcaStartMax" input-class="app-control w-full" label-class="label" /></div>
               <label class="dca-strategy-field"><span class="label">{{ $t('dca.strategy') }}</span><select id="dca-strategy" v-model="config.strategy" class="app-control w-full"><option value="standard">{{ $t('dca.strategies.standard') }}</option><option value="ema_deviation">{{ $t('dca.strategies.ema20') }}</option><option value="rsi_dynamic">{{ $t('dca.strategies.rsi') }}</option><option v-if="!isIndexSelected" value="ahr999">{{ $t('dca.strategies.ahr999') }}</option><option v-if="!isIndexSelected" value="fear_greed">{{ $t('dca.strategies.fg') }}</option><option value="value_averaging">{{ $t('dca.strategies.va') }}</option></select></label>
               <label v-if="config.strategy && config.strategy !== 'standard' && config.strategy !== 'value_averaging'"><span class="label">{{ $t('dca.strength') }}</span><input id="dca-strength" v-model.number="config.strategy_params.multiplier" type="number" min="0" step="0.1" class="app-control w-full" /></label>
             </div>
             <div class="dca-execution-settings"><label><span class="label">{{ $t('dca.investTime') }}</span><select id="dca-investment-time" v-model="config.investment_time" class="app-control w-full"><option v-for="time in ['00:00','02:00','04:00','06:00','08:00','10:00','12:00','14:00','16:00','18:00','20:00','22:00','23:00']" :key="time" :value="time">{{ time }}</option></select></label><label><span class="label">{{ $t('dca.timezone') }}</span><AppTimezoneSelect id="dca-timezone" :aria-label="$t('dca.timezone')" /></label></div>
-            <AppFeedback :message="errorMessage" />
+            <AppFeedback persistent :message="errorMessage" />
+            <AppFeedback persistent :message="chartFailed ? $t('common.chartUnavailable') : ''" :action-label="$t('common.retry')" @action="renderCharts" />
             <button type="submit" :disabled="loading || !canRunSimulation" class="app-button-primary dca-submit w-full"><ArrowPathIcon class="h-4 w-4 animate-spin" :class="{ invisible: !loading }" aria-hidden="true" /><AppActionLabel :busy="loading" :idle="$t('dca.calculate')" :pending="$t('dca.calculating')" /></button>
           </form>
         </aside>
@@ -83,9 +84,10 @@ const {
   initializationError,
   initialize,
   ready,
-  displayAmount,
+  displayAmount, rateAvailable, loadCurrencyRates, loadingRates,
   loading,
   errorMessage,
+  chartFailed, renderCharts,
   result,
   resultContext,
   marketData,

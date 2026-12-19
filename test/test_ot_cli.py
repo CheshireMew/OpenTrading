@@ -207,6 +207,26 @@ def test_paged_market_sync_recovery_and_parquet(api, monkeypatch, tmp_path):
     assert dispatch("market.bars", {**args, "limit": 1001}, api)["count"] == 1001
 
 
+def test_bars_json_paging_and_late_failure(api, monkeypatch, capsys):
+    adapter = SimpleNamespace(client=SimpleNamespace(close=lambda: None), call=api.call)
+    monkeypatch.setattr(cli, "Api", lambda: adapter)
+    args = ["market", "bars", "BTCUSDT", "--tf", "1m", "--limit", "1202", "--to", str(BEGIN + 1202 * STEP)]
+    assert cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] and result["data"]["count"] == 1202
+    assert [row["time"] for row in result["data"]["bars"]] == list(range(BEGIN, BEGIN + 1202 * STEP, STEP))
+
+    def fail_second(path, params):
+        if params["start"] > BEGIN:
+            raise TimeoutError("offline")
+        return api.call(path, params)
+
+    adapter.call = fail_second
+    assert cli.main([*args, "--from", str(BEGIN)]) == 1
+    error = json.loads(capsys.readouterr().out)
+    assert error["ok"] is False and "data" not in error and error["error"]["message"] == "offline"
+
+
 def test_combined_screen_and_indicator_values(api):
     args = {"symbol": "BTCUSDT", "tf": "1m", "source": INDICATOR, "from": BEGIN, "to": BEGIN + 60 * STEP}
     result = run("indicator.compute", args, api)

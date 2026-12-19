@@ -66,6 +66,7 @@ export const useDcaMarketContext = ({
 
   const fetchMarketIndicators = async () => {
     const generation = ++requestGeneration
+    Object.assign(marketData, createEmptyMarketData())
     marketData.loading = true
     marketData.error = ''
     try {
@@ -92,13 +93,20 @@ export const useDcaMarketContext = ({
           const latest = indexResponse.data?.[indexResponse.data.length - 1]
           marketData.rsi = '--'
           marketData.currentPrice = latest?.close ?? null
+          marketData.updatedAt = latest ? new Date(latest.timestamp).toISOString() : null
+          if (!latest) failures.push(t('dca.marketPriceLoadFailed'))
           marketData.pricingCurrency = indexResponse.pricing_currency || indexResponse.currency || 'USD'
           marketData.pricingSymbol = indexResponse.pricing_symbol || indexResponse.symbol
         } else {
           const realtimeResponse = marketRes as RealtimeResponse
-          marketData.rsi = realtimeResponse.indicators?.rsi?.toFixed(2) || '--'
-          marketData.currentPrice = realtimeResponse.current_price
-          if (realtimeResponse.status !== 'fresh') failures.push(t('dca.marketPriceLoadFailed'))
+          const valid = realtimeResponse.status === 'fresh' && Number.isFinite(realtimeResponse.current_price)
+            && (!realtimeResponse.valid_until || Date.parse(realtimeResponse.valid_until) > Date.now())
+          if (valid) {
+            marketData.rsi = realtimeResponse.indicators?.rsi?.toFixed(2) || '--'
+            marketData.currentPrice = realtimeResponse.current_price
+            marketData.updatedAt = realtimeResponse.timestamp ?? null
+          }
+          if (!valid) failures.push(t('dca.marketPriceLoadFailed'))
           marketData.pricingCurrency = 'USDT'
           marketData.pricingSymbol = `${toBaseSymbol(currentSymbol)}/USDT`
         }
@@ -118,7 +126,6 @@ export const useDcaMarketContext = ({
         failures.push(t('dca.sentimentLoadFailed'))
       }
       marketData.error = failures.join(' ')
-      marketData.updatedAt = new Date().toISOString()
     } catch (error) {
       console.warn('Failed to fetch market indicators:', error)
       if (generation === requestGeneration) marketData.error = t('dca.marketLoadFailed')

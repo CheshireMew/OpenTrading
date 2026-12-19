@@ -14,7 +14,7 @@
         </div>
       </header>
       <div class="strategy-context"><span>BTC/USDT</span><span>{{ fixedPattern ? t('strategyComparison.fixedInitial') : t('strategyComparison.initial', { amount: number(status?.initial_equity ?? 100000, 0) }) }}</span><span>{{ t('strategyComparison.fee') }}</span><span v-if="mode === 'live' && status?.price && !clocksDiffer">BTC {{ number(status.price) }} USDT</span><span v-if="mode === 'history' && history">{{ t(history.timeframe === '1m' ? 'strategyComparison.minuteBars' : 'strategyComparison.historyBars', { count: history.bars.toLocaleString(locale) }) }}</span></div>
-      <AppFeedback :message="error" :action-label="t('common.retry')" :action-disabled="loading || busy" @action="refresh" />
+      <AppFeedback persistent :message="error" :action-label="t('common.retry')" :action-disabled="loading || busy" @action="refresh" />
       <div v-if="mode === 'live' && confirmStop" class="strategy-stop-confirm" role="alert"><span>{{ t('strategyComparison.stopConfirm') }}</span><button class="app-button-secondary" :disabled="busy" @click="confirmStop = false">{{ t('strategyComparison.cancel') }}</button><button class="app-button-primary" :disabled="busy" @click="stop">{{ t(busy ? 'strategyComparison.stopping' : 'strategyComparison.stop') }}</button></div>
       <AppFeedback :message="mode === 'live' ? status?.last_error || (stale ? t('strategyComparison.stale') : '') : ''" kind="warning" />
       <div :id="`comparison-panel-${mode}`" class="strategy-mode-panel" role="tabpanel" :aria-labelledby="`comparison-tab-${mode}`" :aria-busy="loading">
@@ -30,9 +30,9 @@
                 <button v-for="item in ranges" :key="item" :aria-pressed="range === item" @click="changeRange(item)">{{ t(`strategyComparison.ranges.${item}`) }}</button>
               </div>
             </div>
-            <ComparisonReturnsChart ref="returnsChart" :key="mode" :log-scale="canLog && logScale" :points="curve" :detail-points="detailPoints" :accounts="status?.accounts" :sleeves="displayAccounts.map(account => account.id)" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
+            <ComparisonReturnsChart ref="returnsChart" :key="mode + ':' + range" :log-scale="canLog && logScale" :points="curve" :detail-points="detailPoints" :accounts="status?.accounts" :sleeves="displayAccounts.map(account => account.id)" :started-at="status?.started_at ?? null" :mode="mode" :loading="loading" @detail="loadDetail" />
             <div class="strategy-chart-foot">
-              <span v-if="mode === 'history' && history">{{ t('strategyComparison.historyPeriod', { start: formatDateTime(history.start), end: formatDateTime(history.end) }) }}</span>
+              <span v-if="mode === 'history' && history">{{ t('strategyComparison.historyPeriod', { start: formatDateTime(curve[0]?.time ?? history.start), end: formatDateTime(curve[curve.length - 1]?.time ?? history.end) }) }}</span>
               <span v-else-if="status?.started_at">{{ t('strategyComparison.since', { time: formatDateTime(status.started_at) }) }}</span>
               <span v-else-if="mode === 'live'">{{ t('strategyComparison.waiting') }}</span>
               <span v-if="mode === 'live' && status?.updated_at">{{ t('strategyComparison.updated', { time: formatDateTime(status.updated_at) }) }}</span>
@@ -123,6 +123,7 @@ const loading = ref(false), busy = ref(false), error = ref(''), confirmStop = re
 const ranges = ['all', '7d', '30d', '90d'] as const
 type Range = typeof ranges[number]
 const range = ref<Range>('all')
+let requestedRange: Range = 'all'
 const { theme } = useTheme()
 const colors = computed(() => seriesColors(theme.value))
 const pollInterval = computed(() => Math.max(5, liveStatus.value?.refresh_interval_seconds ?? 5) * 1000)
@@ -173,25 +174,27 @@ async function refresh() {
   try {
     if (mode.value === 'history') {
       const end = history.value?.end ?? Date.now()
-      const since = range.value === 'all' ? undefined : end - Number(range.value.slice(0, -1)) * 86400000
+      const since = requestedRange === 'all' ? undefined : end - Number(requestedRange.slice(0, -1)) * 86400000
       const result = await api.history(since, request.signal)
       if (request.signal.aborted) return
       history.value = result
     } else {
       const next = await api.status(request.signal)
       if (request.signal.aborted) return
-      liveStatus.value = next
       now.value = Date.now()
       if (next.status === 'not_started') { liveCurve.value = []; liveFills.value = []; curveAt = '' }
       const observed = [next.recipe_version, next.updated_at, ...next.accounts.map(a => a.observed_at)].join('/')
       const changed = observed !== curveAt || !liveCurve.value.length
       if (next.status !== 'not_started' && changed) {
-        const since = range.value === 'all' ? undefined : Date.now() - Number(range.value.slice(0, -1)) * 86400000
+        const since = requestedRange === 'all' ? undefined : Date.now() - Number(requestedRange.slice(0, -1)) * 86400000
         const [points, trades] = await Promise.all([api.curve(since, request.signal), api.fills(request.signal)])
         if (request.signal.aborted) return
         liveCurve.value = points.points; liveFills.value = trades.items; curveAt = observed
       }
+      liveStatus.value = next
     }
+    if (range.value !== requestedRange) clearDetail()
+    range.value = requestedRange
     error.value = ''
   } catch (cause) {
     if (!request.signal.aborted) error.value = normalizeApiError(cause).payload?.detail ?? t('strategyComparison.loadError')
@@ -215,13 +218,14 @@ const stop = () => control('stop')
 function cancelRead() { controller?.abort(); controller = null; loading.value = false }
 function changeMode(value: Mode) {
   if (mode.value === value || busy.value) return
-  cancelRead(); clearDetail(); mode.value = value; range.value = 'all'; curveAt = ''; confirmStop.value = false; error.value = ''
+  cancelRead(); clearDetail(); mode.value = value; requestedRange = range.value = 'all'; curveAt = ''; confirmStop.value = false; error.value = ''
   if (value === 'history') history.value = null
+  else { liveCurve.value = []; liveFills.value = []; liveStatus.value = null }
   void refresh()
 }
 function changeRange(value: Range) {
-  if (range.value === value) return
-  range.value = value; curveAt = ''; cancelRead(); clearDetail(); void refresh()
+  if (busy.value || (requestedRange === value && !error.value)) return
+  requestedRange = value; curveAt = ''; cancelRead(); clearDetail(); void refresh()
 }
 function visibility() { if (active && document.visibilityState === 'visible' && mode.value === 'live') void refresh() }
 function activate() {

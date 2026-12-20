@@ -51,7 +51,10 @@ test('live book settings, partial limits, reload, remaining fills and detailed j
       const {validatePaperRecords,paperJournalExport}=await import('/src/modules/chartWorkspace/paperJournalModel.ts');validatePaperRecords(journal.records.value);
       const entries=JSON.parse(JSON.stringify(paper.account.entries)),remaining=paper.account.pendingOrders.length;
       if(!await paper.close())throw Error(paper.error.value);await journal.flush();validatePaperRecords(journal.records.value);
-      document.querySelectorAll('.cw-bottom-tabs button')[2].click();await settle();document.querySelector('.paper-journal tbody button').click();await settle();
+      document.querySelectorAll('.cw-bottom-tabs button')[2].click();
+      await waitFor(()=>document.querySelector('.paper-journal tbody button'));
+      document.querySelector('.paper-journal tbody button').click();
+      await waitFor(()=>document.querySelector('.paper-detail'));
       const details=[...document.querySelectorAll('.paper-book-fill')];details.forEach(node=>node.open=true);await settle();
       return {original,second,entries,remaining,position:!!paper.account.position,record:paperJournalExport(journal.records.value).records[0],detailCount:details.length,detail:details[0]?.textContent,errors};
     `)

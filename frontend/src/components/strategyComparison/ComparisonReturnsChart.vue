@@ -113,7 +113,7 @@ const { chartContainer, renderChart } = useEcharts(() => {
     grid: { top: 18, left: 12, right: 20, bottom: 36, containLabel: true },
     tooltip: {
       trigger: 'axis', triggerOn: 'mousemove|click', showContent: true, confine: true,
-      renderMode: 'html', backgroundColor: '#fff', borderColor: '#d5d7db', borderWidth: 1,
+      renderMode: 'html', extraCssText: 'transition:none;background-color:#fff', backgroundColor: '#fff', borderColor: '#d5d7db', borderWidth: 1,
       textStyle: { color: '#555b65', fontSize: 13 }, padding: [9, 11], transitionDuration: 0,
       formatter: tooltipContent,
     },

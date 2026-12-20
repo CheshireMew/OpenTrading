@@ -32,7 +32,9 @@ test('live UI saves execution assumptions, respects a full budget, and restores 
       button(cw('replayBuy')).click();await waitFor(()=>!paper.loading.value);await settle();
       if(!paper.account.position)throw Error(paper.error.value||paper.account.lastError);
       const quantity=paper.account.position.quantity,available=paper.capital.value.available,fill=JSON.parse(JSON.stringify(paper.account.entries[0]));
-      [...ticket.querySelectorAll('.cw-ticket-position-actions button')].find(node=>node.textContent.trim()===cw('paperReduce')).click();await settle();const estimatedText=ticket.querySelector('.cw-ticket-actions b').textContent,estimated=Number.parseFloat(estimatedText.replaceAll(',','')),preview=paper.account.estimateClose().profit;
+      const reduce=()=>[...document.querySelectorAll('.cw-ticket-position-actions button')].find(node=>node.textContent.trim()===cw('paperReduce'));
+      await waitFor(()=>reduce() && !reduce().disabled);reduce().click();
+      await waitFor(()=>document.querySelector('.cw-ticket-actions b'));const estimatedText=document.querySelector('.cw-ticket-actions b').textContent,estimated=Number.parseFloat(estimatedText.replaceAll(',','')),preview=paper.account.estimateClose().profit;
       if(!await paper.close(quantity/2))throw Error(paper.error.value);await setup.chart.journal.flush();
       const position=JSON.parse(JSON.stringify(paper.account.position)),stored=JSON.parse(localStorage.getItem('opentrading:paper-costs'));
       return {quantity,available,fill,estimated,estimatedText,preview,position,stored,errors};
@@ -55,7 +57,7 @@ test('live UI saves execution assumptions, respects a full budget, and restores 
       close.click();await waitFor(()=>!paper.loading.value);await setup.chart.journal.flush();await settle();
       if(paper.account.position)throw Error(paper.error.value||paper.account.lastError);
       const records=setup.chart.journal.records.value,exported=paperJournalExport(records);validatePaperRecords(JSON.parse(JSON.stringify(exported.records)));
-      setup.bottomTab='paper';await settle();document.querySelector('.paper-list tbody button').click();await settle();
+      setup.bottomTab='paper';await settle();document.querySelector('.paper-list tbody button').click();await waitFor(()=>document.querySelector('.paper-detail'));await settle();
       return {before,costs:paper.costs.value,exported:JSON.parse(JSON.stringify(exported)),costsTotal:recordPriceCosts(records[0]),detail:document.querySelector('.paper-detail').textContent,balance:paper.capital.value.balance,errors};
     `)
     near(restored.before.quantity,initial.quantity/2);near(restored.before.entryExecution.impactCost,initial.position.entryExecution.impactCost)

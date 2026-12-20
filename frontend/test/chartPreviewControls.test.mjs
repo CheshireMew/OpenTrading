@@ -6,7 +6,8 @@ import { browserSession } from './helpers/browserSession.mjs'
 test('native market previews share live feeds, keep interactive tools and release hidden and closed charts', {
   timeout: 60_000, skip: !process.env.OPENTRADING_TEST_BROWSER || process.env.OPENTRADING_TEST_COLLECT === '1',
 }, async () => {
-  const session=await browserSession(),page=await session.page(await session.context())
+  // The first evaluation imports the lazy chart, subscribes and opens its menu.
+  const session=await browserSession(),page=await session.page(await session.context(),{evaluateTimeout:30_000})
   try {
     await page.viewport(1280,900)
     const initial=await page.evaluate(`
@@ -35,7 +36,7 @@ test('native market previews share live feeds, keep interactive tools and releas
       window.wait=async check=>{const end=performance.now()+8000;while(!check()){if(performance.now()>end)throw Error('Preview did not settle: '+check+' '+errors.join(';')+' '+[...document.querySelectorAll('[role=menu],[popover],[class*=menu]')].map(n=>n.className+':'+n.textContent.slice(0,150)).join('|'));await new Promise(r=>setTimeout(r,20))}};
       window.settle=async()=>{await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))};
       window.preview=()=>{const value=document.querySelector('.market-chart').__vueParentComponent.exposed;return {...value,chart:value.chart.value,workspace:value.workspace.value}};
-      await wait(()=>preview().isReady());await settle();await wait(()=>messages.some(item=>item.type==='subscribe'));
+      await wait(()=>document.querySelector('.market-chart')&&preview().isReady());await settle();await wait(()=>messages.some(item=>item.type==='subscribe'));
       window.chart=preview().chart;window.cell=preview().workspace.active;
       window.renderer=(await import('/src/modules/chartWorkspace/chartPresentation.ts')).WorkspaceRenderer.forHost(cell.host);
       window.stream=(await import('/src/modules/chartWorkspace/marketStream.ts')).sharedMarketStream;
@@ -73,7 +74,7 @@ test('native market previews share live feeds, keep interactive tools and releas
     if(process.env.OPENTRADING_PREVIEW_SCREENSHOT) await writeFile(process.env.OPENTRADING_PREVIEW_SCREENSHOT,await page.screenshot())
     const periods=await page.evaluate(`
       chart.renderer.set('autoScale',false);await settle();const frozen=renderer.priceScaleRange();
-      previewProps.timeframe='1h';await settle();await wait(()=>preview().isReady()&&chart.market.timeframe==='60');
+      previewProps.timeframe='1h';await settle();await wait(()=>document.querySelector('.market-chart')&&preview().isReady()&&chart.market.timeframe==='60');
       const count=requests.length;await new Promise(r=>setTimeout(r,5200));
       return {same:preview().chart===chart,frozen,restoredScale:renderer.priceScaleRange(),feed:stream.inspect(),polls:requests.length-count,identity:chart.market.symbol,requests:requests.map(q=>[q.symbol,q.timeframe]),span:chart.getVisibleRange().to-chart.getVisibleRange().from,
         viewport:renderer.readFeature('opentrading.priceTimeline').viewport,spacing:renderer.defaultCandleSpacing,errors};
@@ -92,7 +93,7 @@ test('native market previews share live feeds, keep interactive tools and releas
     `)
     assert.equal(hidden.paused.channels,0);assert.equal(hidden.tabHidden.channels,0);assert.equal(hidden.background,0);assert.equal(hidden.resumed.same,true);assert.equal(hidden.resumed.feed.channels,1);assert.equal(hidden.closed.channels,0);assert.deepEqual(hidden.errors,[])
     await page.viewport(390,780)
-    const mobile=await page.evaluate(`previewProps.open=true;theme.value='light';await settle();await wait(()=>preview().isReady());return {fits:document.documentElement.scrollWidth<=innerWidth,engine:preview().chart.renderer.name,errors}`)
+    const mobile=await page.evaluate(`previewProps.open=true;theme.value='light';await settle();await wait(()=>document.querySelector('.market-chart')&&preview().isReady());return {fits:document.documentElement.scrollWidth<=innerWidth,engine:preview().chart.renderer.name,errors}`)
     assert.equal(mobile.fits,true);assert.equal(mobile.engine,'native');assert.deepEqual(mobile.errors,[])
   }finally{await page.evaluate('app?.unmount()').catch(()=>{});await page.close();await session.close()}
 })
@@ -127,18 +128,18 @@ test('Web3 previews preserve chain identity and address case, recover chart erro
       window.wait=async check=>{const end=performance.now()+6000;while(!check()){if(performance.now()>end)throw Error('Web3 chart did not settle: '+check+' '+errors.join(';'));await new Promise(r=>setTimeout(r,20))}};
       window.settle=async()=>{await nextTick();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))};
       window.preview=()=>{const raw=document.querySelector('.market-chart').__vueParentComponent.exposed;return {...raw,chart:raw.chart.value,workspace:raw.workspace.value}};
-      await wait(()=>preview().isReady());await settle();window.chart=preview().chart;chart.drawings.add('hline',{price:1e-9});await settle();
+      await wait(()=>document.querySelector('.market-chart')&&preview().isReady());await settle();window.chart=preview().chart;chart.drawings.add('hline',{price:1e-9});await settle();
       window.renderer=(await import('/src/modules/chartWorkspace/chartPresentation.ts')).WorkspaceRenderer.forHost(preview().workspace.active.host);
       return {id:chart.market.symbol,engine:chart.renderer.name,price:renderer.latestPrice,audit:document.querySelector('[role=alert]').textContent,errors};
     `)
     assert.equal(initial.engine,'native');assert.match(initial.id,/web3:bsc:0x(?:ab){20}$/);assert.equal(initial.price,1.2e-9);assert.match(initial.audit,/audit fixture unavailable/);assert.deepEqual(initial.errors,[])
     const switched=await page.evaluate(`
       chart.renderer.set('autoScale',false);await settle();
-      props.token={...props.token,platform:'ethereum',chain_id:'1'};await settle();await wait(()=>preview().isReady()&&chart.market.symbol.includes('ethereum'));
+      props.token={...props.token,platform:'ethereum',chain_id:'1'};await settle();await wait(()=>document.querySelector('.market-chart')&&preview().isReady()&&chart.market.symbol.includes('ethereum'));
       const ethereum=chart.market.symbol,foreignDrawings=chart.drawings.toJSON().drawings.length,scaleCleared=chart.renderer.get('autoScale');
-      props.token={...props.token,platform:'bsc',chain_id:'56'};await settle();await wait(()=>preview().isReady()&&chart.market.symbol.includes(':bsc:'));
+      props.token={...props.token,platform:'bsc',chain_id:'56'};await settle();await wait(()=>document.querySelector('.market-chart')&&preview().isReady()&&chart.market.symbol.includes(':bsc:'));
       const restoredDrawings=chart.drawings.toJSON().drawings.length;props.token={...props.token,platform:'solana',chain_id:'CT_501',contract_address:solana};await settle();
-      await wait(()=>preview().isReady()&&chart.market.symbol.endsWith(solana));
+      await wait(()=>document.querySelector('.market-chart')&&preview().isReady()&&chart.market.symbol.endsWith(solana));
       return {ethereum,foreignDrawings,restoredDrawings,scaleCleared,solana:chart.market.symbol,same:preview().chart===chart,ids:[...new Set(requests.map(row=>row.symbol))],errors};
     `)
     assert.equal(switched.scaleCleared,true)
@@ -146,7 +147,7 @@ test('Web3 previews preserve chain identity and address case, recover chart erro
     const recovery=await page.evaluate(`
       fail=true;props.interval='1h';await settle();await wait(()=>document.querySelector('.market-chart-error'));
       const message=document.querySelector('.market-chart-error').textContent;fail=false;document.querySelector('.market-chart-error button').click();
-      await settle();await wait(()=>preview().isReady()&&!document.querySelector('.market-chart-error'));
+      await settle();await wait(()=>document.querySelector('.market-chart')&&preview().isReady()&&!document.querySelector('.market-chart-error'));
       return {message,same:preview().chart===chart,timeframe:chart.market.timeframe,price:renderer.latestPrice,errors};
     `)
     assert.match(recovery.message,/fixture chart unavailable/);assert.equal(recovery.same,true);assert.equal(recovery.timeframe,'60');assert.equal(recovery.price,1.2e-9);assert.deepEqual(recovery.errors,[])

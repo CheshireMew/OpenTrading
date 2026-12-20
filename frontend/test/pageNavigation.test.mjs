@@ -77,6 +77,9 @@ const prepare = `
   stub(toolsApi,'comparePairs',{});stub(toolsApi,'runSimulation',{});
   const {systemApi}=await import('/src/modules/system/api.ts');
   stub(systemApi,'getCurrencyRates',{base:'USD',rates:{USD:1,USDT:1},aliases:{USDT:'USD'},supported:[{code:'USD',name:'USD',symbol:'$',locale:'en-US',fraction_digits:2}],updated_at:new Date().toISOString(),source:'test',is_fallback:false});
+  const {strategyComparisonApi}=await import('/src/modules/tools/strategyComparisonApi.ts');
+  stub(strategyComparisonApi,'status',{status:'not_started',symbol:'binance:spot:BTCUSDT',timeframe:'4h',accounts:[],can_start:true,can_stop:false});
+  stub(systemApi,'getBinanceAccount',{configured:false,markets:['spot','usdm'],historyDays:30});
   stub(systemApi,'getConfig',{version:'test',exchange:'binance',symbols:['BTC/USDT'],timeframe:'1h',indicators:{},runtime:{database_engine:'sqlite',cache_backend:'memory'}});
   stub(systemApi,'getLlmConfig',{provider:'deepseek',apiKeySet:false,baseUrl:'https://api.deepseek.com',modelId:'deepseek-chat',presets:[{id:'deepseek',label:'DeepSeek',baseUrl:'https://api.deepseek.com',defaultModel:'deepseek-chat'}]});
   stub(systemApi,'getDataHealth',{status:'healthy',checkedAt:new Date().toISOString(),sources:[],summary:{}});stub(systemApi,'repairData',{});

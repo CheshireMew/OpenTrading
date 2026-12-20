@@ -22,7 +22,7 @@
         <div class="halving-price-label"><h3 class="text-sm font-medium text-stone-500 dark:text-slate-400">{{ $t(priceStale && currentPrice != null ? 'halving.lastQuote' : 'halving.currentPrice') }}</h3><span>BTC/USDT</span></div>
         <div class="halving-next-value">
           <p class="halving-current-price font-semibold text-stone-950 dark:text-white">{{ formatPrice(currentPrice) }}</p>
-          <time v-if="currentPriceUpdatedAt" :datetime="currentPriceUpdatedAt" class="app-muted text-xs">{{ formatDateTime(currentPriceUpdatedAt) }}</time>
+          <time :datetime="currentPriceUpdatedAt || undefined" class="app-muted text-xs">{{ currentPriceUpdatedAt ? formatDateTime(currentPriceUpdatedAt) : '\u00a0' }}</time>
         </div>
       </div>
 
@@ -150,7 +150,7 @@ const {
 .halving-countdown { display:inline-flex; align-items:center; gap:4px; font-size:12px; white-space:nowrap; color:var(--ui-muted); }
 .halving-price-label,.halving-progress-label { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .halving-price-label > span { font-size:11px; color:var(--ui-muted); }
-.halving-next-value time { font-variant-numeric:tabular-nums; }
+.halving-next-value time { display:block; flex-basis:100%; font-variant-numeric:tabular-nums; }
 .halving-summary-strip .halving-progress-card { grid-column:auto; }
 .halving-progress-track { height:6px; margin-top:10px; }
 .halving-progress-dates { display:flex; justify-content:space-between; gap:8px; margin-top:8px; font-size:11px; }

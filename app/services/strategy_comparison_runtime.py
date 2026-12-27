@@ -42,6 +42,9 @@ class StrategyComparisonRuntime:
         self.initial_error = None
         self.periodic = PeriodicTask("strategy-comparison", self.tick, lambda: 5.0)
 
+    def monitor_health(self):
+        return {"strategy_comparison": self.periodic.health()}
+
     async def start(self):
         if self.minute_store is not None:
             await run_database(self.repository.upgrade_pattern_equity)

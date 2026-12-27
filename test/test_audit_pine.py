@@ -80,7 +80,7 @@ async def test_real_hung_node_process_exits_on_every_termination(tmp_path, monke
     worker = tmp_path / "hung.mjs"
     worker.write_text("process.stdin.once('data', () => { setInterval(() => {}, 1000) });", encoding="utf-8")
     monkeypatch.setattr(module, "freeze_engine", lambda _: "fixture-engine")
-    monkeypatch.setattr(module, "engine_worker", lambda *_: worker)
+    monkeypatch.setattr("app.services.pine_run_worker.engine_worker", lambda *_: worker)
     children = []
     from threading import Event
     import time
@@ -114,3 +114,76 @@ async def test_real_hung_node_process_exits_on_every_termination(tmp_path, monke
     assert all(child.poll() is not None for child in children)
     assert not runs.processes
     await runs.close()
+
+
+@pytest.mark.asyncio
+async def test_repeated_cancel_waits_for_worker_handles_and_cleans_up():
+    from unittest.mock import Mock
+    from app.infra.worker_process import WorkerProcess
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    process, job = Mock(), Mock()
+    process.poll.return_value = None
+
+    async def spawn():
+        entered.set()
+        await release.wait()
+        return process, job
+
+    async def run():
+        worker = WorkerProcess()
+        try:
+            await worker.start(spawn())
+        finally:
+            await worker.close()
+
+    task = asyncio.create_task(run())
+    await entered.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    process.terminate.assert_called_once()
+    process.wait.assert_called_once()
+    job.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_worker_closes_pipes_only_after_cancelled_consumer_finishes():
+    from threading import Event
+    from unittest.mock import Mock
+    from app.infra.worker_process import WorkerProcess
+
+    entered, terminated, release = Event(), Event(), Event()
+    process, job = Mock(), Mock()
+    process.poll.return_value = None
+    process.terminate.side_effect = terminated.set
+
+    def consume():
+        entered.set()
+        release.wait(5)
+
+    async def run():
+        worker = WorkerProcess()
+        try:
+            await worker.start(asyncio.sleep(0, result=(process, job)))
+            await asyncio.shield(worker.start_reader(consume))
+        finally:
+            await worker.close()
+
+    task = asyncio.create_task(run())
+    try:
+        assert await asyncio.to_thread(entered.wait, 3)
+        task.cancel()
+        assert await asyncio.to_thread(terminated.wait, 3)
+        process.stdout.close.assert_not_called()
+        assert not task.done()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    process.stdout.close.assert_called_once()
+    job.close.assert_called_once()

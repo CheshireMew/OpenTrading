@@ -26,7 +26,10 @@ async def test_shared_symbol_catalog_can_wait_for_the_completed_exchange_snapsho
             waits.append(wait_for_refresh)
             if not wait_for_refresh:
                 return []
-            return [SimpleNamespace(market="spot", name="QQQB/USDT", symbol="QQQBUSDT", exchange="binance", currency="USDT", id="binance:spot:QQQBUSDT")]
+            return [
+                SimpleNamespace(market="spot", name="QQQB/USDT", symbol="QQQBUSDT", exchange="binance", currency="USDT", id="binance:spot:QQQBUSDT"),
+                SimpleNamespace(market="spot", name="HYPE/USDC", symbol="HYPEUSDC", exchange="hyperliquid", currency="USDC", id="hyperliquid:spot:@107"),
+            ]
     runtime = SimpleNamespace(require_api=lambda: SimpleNamespace(chart_workspace=SimpleNamespace(market=Market())))
 
     preview = await list_market_symbols(runtime)
@@ -34,4 +37,5 @@ async def test_shared_symbol_catalog_can_wait_for_the_completed_exchange_snapsho
 
     assert not any(item["symbol"] == "QQQB/USDT" for item in preview)
     assert any(item["symbol"] == "QQQB/USDT" for item in completed)
+    assert not any(item.get("exchange") == "HYPERLIQUID" for item in completed)
     assert waits == [False, True]

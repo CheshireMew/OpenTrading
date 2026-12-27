@@ -42,10 +42,12 @@ def build_breakout_snapshot(
         "bar_change_pct": percentage_change(last_price, close_values[-2]) if len(close_values) >= 2 else None,
         "window_change_pct": percentage_change(last_price, close_values[-(window_bars + 1)]) if len(close_values) > window_bars else None,
         "pullback_from_high_pct": percentage_change(last_price, recent_high),
+        "rebound_from_low_pct": percentage_change(last_price, recent_low),
         "range_position_pct": ((last_price - recent_low) / recent_range * 100.0) if recent_range > 0 else None,
         "ema20_gap_pct": percentage_change(last_price, ema20),
         "rsi": rsi14,
         "macd_hist": macd_hist,
         "green_ratio_pct": (sum(1 for open_price, close_price in green_pairs if close_price > open_price) / len(green_pairs) * 100.0) if green_pairs else None,
+        "red_ratio_pct": (sum(1 for open_price, close_price in green_pairs if close_price < open_price) / len(green_pairs) * 100.0) if green_pairs else None,
         "max_bar_change_pct": max_bar_change_pct,
     }

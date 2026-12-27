@@ -27,7 +27,7 @@ const market={toBaseSymbol:value=>String(value).split('/')[0].toUpperCase(),isIn
 function asyncPage(kind, api, isIndexSymbol = () => false) {
   let unmount
   const page = load(`../src/modules/tools/use${kind}Page.ts`, {
-    vue: { ...vue, onMounted() {}, onBeforeUnmount: fn => { unmount = fn } },
+    vue: { ...vue, onMounted() {}, onActivated() {}, onBeforeUnmount: fn => { unmount = fn } },
     '@/theme/palette.mjs': { DARK_PALETTE: {} }, '@/composables/useTheme': { useTheme: () => ({ theme: vue.ref('light') }) },
     'vue-i18n': { useI18n: () => ({ t: key => key, locale: vue.ref('zh-CN') }) }, 'vue-router': { useRoute: () => ({ query: {} }) },
     '@/composables/pageSnapshot': { PAGE_SNAPSHOT_KEYS: {}, createPersistentPageSnapshot: (_key, _normalize, fallback) => ({ initial: fallback }) },

@@ -5,7 +5,7 @@
         <header><strong>{{ cw(settingsOpen ? 'alertSettings' : editing ? form.id ? 'alertEdit' : 'addPriceAlert' : 'priceAlerts') }}</strong><div class="alert-header-actions"><button v-if="!editing && !settingsOpen" class="app-icon-button" type="button" :disabled="saving" :aria-label="cw('alertSettings')" :title="cw('alertSettings')" @click="showSettings"><Cog6ToothIcon /></button><button class="app-icon-button" type="button" :aria-label="cw('close')" @click="close">×</button></div></header>
         <AppFeedback :message="error" :active="open" />
         <p v-if="preparingRemote" role="status">{{ cw('remoteSyncing') }}</p>
-        <AppFeedback v-if="webPushError&&!replayMode" :message="pushError" :action-label="cw('retry')" @action="retryRemote" />
+        <AppFeedback persistent v-if="webPushError&&!replayMode" :message="pushError" :action-label="cw('retry')" @action="retryRemote" />
         <nav v-if="!editing&&!settingsOpen&&!replayMode" class="alert-tabs" :aria-label="cw('technicalKind')"><button type="button" :class="{active:tab==='price'}" :disabled="saving" @click="tab='price'">{{ cw('priceAlerts') }}</button><button type="button" :class="{active:tab==='technical'}" :disabled="saving" @click="tab='technical'">{{ cw('technicalAlerts') }}</button></nav>
         <WorkspaceTechnicalAlerts v-if="tab==='technical'&&!editing&&!settingsOpen&&!replayMode" :controller="controller" :scripts="scripts" :watchlists="watchlists" />
         <form v-else-if="editing || settingsOpen" @submit.prevent="submit">

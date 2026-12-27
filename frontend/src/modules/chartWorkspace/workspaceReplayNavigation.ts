@@ -12,11 +12,18 @@ const pageActive=ref(true),dateOpen=ref(false),date=ref(defaultDate())
 function defaultDate() { return replayDateInput(Date.now()-86400000,'Asia/Shanghai').slice(0,10)+'T00:00' }
 function togglePlayback() { if(r.playing.value)r.pause();else r.play() }
 function playbackKey(event:KeyboardEvent) {
-  if ((event.code!=='Space' && event.key!==' ') || event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+  if ((event.code!=='Space' && event.key!==' ') || event.defaultPrevented || event.isComposing || event.keyCode===229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   if (!pageActive.value || document.hidden || !r.open.value || !r.active.value || r.ended.value || r.loading.value && !r.playing.value || dateOpen.value) return
   if (!deps.workspace()?.context().host.getClientRects().length) return
   const target=event.target instanceof Element?event.target:undefined
-  if (target?.closest('input,textarea,select,form,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="menu"],[role="listbox"],summary,[popover]:popover-open,.pine-editor,.cw-replay-menu,.cw-replay-price-editor')) return
+  if (target?.closest([
+    'button,a[href],input,textarea,select,form,summary,audio[controls],video[controls]',
+    '[contenteditable]:not([contenteditable="false"]),[popover]:popover-open',
+    '[role="button"],[role="link"],[role="switch"],[role="checkbox"],[role="radio"],[role="tab"]',
+    '[role="menu"],[role^="menuitem"],[role="listbox"],[role="option"],[role="treeitem"]',
+    '[role="textbox"],[role="combobox"],[role="slider"],[role="spinbutton"]',
+    '.pine-editor,.cw-replay-menu,.cw-replay-price-editor',
+  ].join(','))) return
   const modal=Array.from(document.querySelectorAll<HTMLElement>('[aria-modal="true"],[role="dialog"],[role="alertdialog"]'))
     .some(element=>element.getClientRects().length>0 && getComputedStyle(element).visibility!=='hidden')
   if (modal) return

@@ -1,10 +1,10 @@
+import { useRankRequest } from './useRankRequest'
 import { nextBoardSort } from './boardSort'
 import { computed, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rememberPreferences } from '@/composables/rememberPreferences'
 
 import type {
-  BinanceWeb3HeatRankBoardsResponse,
   BinanceWeb3HeatRankItemResponse,
   BinanceWeb3HeatRankResponse,
   BinanceWeb3TokenAuditResponse,
@@ -44,7 +44,6 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
     web3Sort: value => ['heat_score', 'percent_change_24h', 'market_cap', 'liquidity'].includes(value.field) && ['asc', 'desc'].includes(value.direction),
     web3KlineInterval: value => WEB3_KLINE_INTERVALS.includes(value),
   })
-  let heatRankFetchState: { key: string; task: Promise<void> } | null = null
   let detailRequestId = 0
   let disposed = false
 
@@ -66,46 +65,21 @@ export function useWeb3HeatRankPanel(chainId: Ref<string>) {
     return false
   }
 
-  const heatRankRequestKey = () => `${chainId.value}:${WEB3_HEAT_RANK_SIZE}`
-
-  const fetchWeb3HeatRank = async () => {
-    const requestChainId = chainId.value
-    const requestKey = heatRankRequestKey()
-    if (heatRankFetchState?.key === requestKey) return heatRankFetchState.task
-    let task!: Promise<void>
-    task = (async () => {
-      web3Loading.value = true
-      web3ErrorKey.value = ''
-      try {
-        const response = await binanceWeb3Api.getBinanceWeb3HeatRankBoards({
-          chain_id: web3ApiChainId(requestChainId),
-          size: WEB3_HEAT_RANK_SIZE,
-        })
-        if (disposed || heatRankFetchState?.task !== task || requestKey !== heatRankRequestKey()) return
-        applyHeatRankPayload(response)
-        web3UpdatedAt.value = new Date().toISOString()
-        web3HeatRankWarmSnapshot.write(response, requestChainId, WEB3_HEAT_RANK_SIZE)
-      } catch (requestError) {
-        if (disposed || heatRankFetchState?.task !== task || requestKey !== heatRankRequestKey()) return
-        web3ErrorKey.value = web3HeatRank.value.length
-          ? 'web3Rank.heatRankRefreshFailedWithCache'
-          : 'web3Rank.heatRankLoadFailed'
-        console.error('Failed to load Binance Web3 heat rank', requestError)
-      } finally {
-        if (heatRankFetchState?.key === requestKey && heatRankFetchState.task === task) {
-          web3Loading.value = false
-        }
-      }
-    })()
-    heatRankFetchState = { key: requestKey, task }
-    try {
-      await task
-    } finally {
-      if (heatRankFetchState?.key === requestKey && heatRankFetchState.task === task) {
-        heatRankFetchState = null
-      }
-    }
-  }
+  const fetchWeb3HeatRank = useRankRequest({
+    chainId, loading: web3Loading, errorKey: web3ErrorKey,
+    fetch: chain => binanceWeb3Api.getBinanceWeb3HeatRankBoards({
+      chain_id: web3ApiChainId(chain), size: WEB3_HEAT_RANK_SIZE,
+    }),
+    apply(response, chain) {
+      applyHeatRankPayload(response)
+      web3UpdatedAt.value = new Date().toISOString()
+      web3HeatRankWarmSnapshot.write(response, chain, WEB3_HEAT_RANK_SIZE)
+    },
+    failure(cause) {
+      console.error('Failed to load Binance Web3 heat rank', cause)
+      return web3HeatRank.value.length ? 'web3Rank.heatRankRefreshFailedWithCache' : 'web3Rank.heatRankLoadFailed'
+    },
+  })
 
   const loadWeb3TokenDetail = async () => {
     const requestId = ++detailRequestId

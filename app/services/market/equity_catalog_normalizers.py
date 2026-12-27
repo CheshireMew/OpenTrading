@@ -5,10 +5,12 @@ Equity ETFs stay separate from the stocks they track (e.g. NVDL != NVDA).
 """
 from __future__ import annotations
 
+import math
 import re
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
-from app.contracts.dto.equity_catalog import EquityCatalogItemResponse, EquityOfferingResponse
+from app.contracts.dto.equity_catalog import EquityCatalogItemResponse, EquityOfferingResponse, EquityTokenResponse
+from app.domain.market.web3_chains import WEB3_CHAIN_BY_ID, is_web3_address, normalize_web3_address
 from app.services.market.equity_logo_overrides import LOCAL_EQUITY_LOGOS
 
 
@@ -100,6 +102,12 @@ def canonical_ticker(value: str) -> str:
     return TICKER_ALIASES.get(ticker, ticker)
 
 
+def binance_equity_perpetual_ticker(base: str) -> str:
+    # Only Binance stock futures use these aliases to avoid crypto tickers.
+    # STXX, for instance, is also a distinct leveraged ETF on the cash market.
+    return canonical_ticker({"STXX": "STX", "BBX": "BB", "USDEX": "USDE"}.get(base, base))
+
+
 def clean_name(value: str) -> str:
     return re.sub(r"\s*(?:\((?:bStocks|Ondo|xStock|xStocks)\)|（bStocks）|\(bStocks）)\s*", "", str(value), flags=re.I).strip()
 
@@ -184,3 +192,36 @@ def trade_url(platform: str, trading_type: str, symbol: str) -> str:
     if platform == "bitget":
         return f"https://www.bitget.com/{'spot' if trading_type == 'spot' else 'futures/usdt'}/{symbol}"
     return f"https://www.binance.com/en/{'trade' if trading_type == 'spot' else 'futures'}/{symbol}"
+
+
+def token_products(listings: list[dict], items: list[EquityCatalogItemResponse]) -> list[EquityTokenResponse]:
+    """Keep each trading venue distinct, even when two tokens track the same issuer."""
+    eligible = {i.ticker for i in items if i.market == "US" and i.asset_type in {"stock", "etf"}}
+    products: dict[str, EquityTokenResponse] = {}
+    for row in listings:
+        offer = row["offering"]
+        ticker, symbol, source = row["ticker"], offer["symbol"], offer["source_id"]
+        if ticker not in eligible or offer["trading_type"] != "spot" or offer["status"].lower() != "trading":
+            continue
+        if source == "binance_bstocks" and offer["quote"] == "USDT" and re.fullmatch(r"[A-Z0-9]+BUSDT", symbol):
+            chart_id = f"binance:spot:{symbol}"
+            # Binance spot quotes use the displayed (already rebased) units.
+            shares = 1.0
+        elif source == "binance_alpha":
+            chain = WEB3_CHAIN_BY_ID.get(row.get("chain_id"))
+            address = row.get("address") or ""
+            if not chain or not is_web3_address(address, chain.platform):
+                continue
+            chart_id = f"web3:{chain.platform}:{normalize_web3_address(address, chain.platform)}"
+            try:
+                shares = float(row.get("multiplier"))
+                if not math.isfinite(shares) or shares <= 0:
+                    shares = None
+            except (TypeError, ValueError):
+                shares = None
+        else:
+            continue
+        products[chart_id] = EquityTokenResponse(
+            ticker=ticker, symbol=symbol, source_id=source, chart_id=chart_id, shares_per_token=shares,
+        )
+    return sorted(products.values(), key=lambda token: (token.ticker, token.chart_id))

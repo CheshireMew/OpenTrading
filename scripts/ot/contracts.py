@@ -1,6 +1,7 @@
 """The parser, discovery and dispatch use the same command definitions."""
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
@@ -161,6 +162,35 @@ def register():
         )
     for key in ["coverage", "sync"]:
         actions["data." + key] = actions["market." + key]
+    add("data.catalog", "检索本机行情、研究序列、指标、快照和 AlphaPilot 数据集",
+        "items, issues", "query", target="local", query=(Text | None, None))
+    add("data.read", "按目录中的 feed 只读查询本机数据", "feed, rows, count, truncated, issues",
+        "feed", target="local", feed=Text, symbol=(Text | None, None), tf=(Text | None, None),
+        start=(Time | None, Field(None, alias="from")), to=(Time | None, None),
+        limit=(Length, 1000), snapshot=(Text | None, None), contract=(Text | None, None))
+    dates = dict(start=(date | None, Field(None, alias="from")), to=(date | None, None))
+    public = dict(target="public", result="dataset, symbol, source, retrievedAt, metadata, rows, count")
+    add(
+        "market.dvol", "Deribit BTC/ETH 波动率指数，按 UTC 开盘时间查询 [from,to)", **public,
+        positional="symbol", symbol=Text, tf=(Literal["1m", "1h", "1d"], "1d"),
+        start=(Time | None, Field(None, alias="from")), to=(Time | None, None),
+    )
+    add(
+        "market.options", "Deribit 当前期权链（BTC/ETH）或指定完整期权合约的报价", **public,
+        positional="symbol", symbol=Text,
+    )
+    add(
+        "market.cot", "CFTC 金融期货分类持仓，传 BTC、ETH 或合约市场代码，按持仓日期 [from,to)", **public,
+        positional="symbol", symbol=Text, **dates,
+    )
+    add(
+        "market.finra", "FINRA 美股卖空成交量、空头持仓或场外周报，按统计日期 [from,to)", **public,
+        positional="symbol", symbol=Text, dataset=(Literal["volume", "interest", "ats", "otc"], "volume"), **dates,
+    )
+    add(
+        "market.factors", "美国 Fama-French 三因子、五因子或动量，按统计期起始日 [from,to)", **public,
+        positional="model", model=Literal["ff3", "ff5", "mom"], tf=(Literal["1d", "1M"], "1d"), **dates,
+    )
     add(
         "market.macro",
         "复用 FRED 宏观序列",
@@ -410,6 +440,8 @@ def output_schema(key):
     # The browser's inner drawing and indicator types depend on the selected
     # Vela study. Expose the stable outer fields without inventing inner values.
     fields = {
+        "data.catalog": dict(items=list[dict], issues=list[str]),
+        "data.read": dict(feed=str, rows=list[dict], count=int, truncated=bool, issues=list[str]),
         "market.search": dict(items=list[charts.ChartSymbol]),
         "market.quote": dict(items=list[charts.ChartQuote]),
         "market.bars": dict(
@@ -452,6 +484,8 @@ def output_schema(key):
             fields.update(views=list[dict], tools=dict, layouts=list[dict], availableIndicators=list[str], status=Any)
         else:
             fields.update(changes=dict, verified=bool)
+    elif action.target == "public":
+        fields = dict(dataset=str, symbol=str, source=str, retrievedAt=int, metadata=dict, rows=list[dict], count=int)
     elif action.target == "cache":
         fields = dict(
             symbol=str,
@@ -461,6 +495,11 @@ def output_schema(key):
             rows=int,
             missing=list[list[int]],
             missingRows=int,
+            sources=dict[str, int],
+            matches=dict[str, int],
+            conflicts=dict[str, int],
+            conflictExamples=list[dict],
+            issues=list[str],
             estimateBytes=int,
             freeBytes=int,
             invalid=list[int],

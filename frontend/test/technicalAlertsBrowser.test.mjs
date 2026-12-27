@@ -12,7 +12,7 @@ test('the real form freezes chart settings and keyed lines, restores them after 
     await page.evaluate(`const {researchApi}=await import('/src/modules/research/api.ts');const {createBrowserResearchApi}=await import('/src/modules/research/browserResearch.ts');Object.assign(researchApi,createBrowserResearchApi(researchApi));`)
     assert.deepEqual(await mountWorkspace(page),[])
     const result=await page.evaluate(`
-      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {chartApi}=await import('/test/helpers/chartApi.ts');
       const {computeBrowserTechnical}=await import('/src/modules/chartWorkspace/browserTechnical.ts');
       const {recordBrowserTechnical}=await import('/src/modules/research/browserTechnicalAlerts.ts');
       const {researchApi}=await import('/src/modules/research/api.ts');
@@ -67,7 +67,7 @@ test('technical alert form freezes watchlist histories, uses the actual worker a
     `)
     assert.deepEqual(await mountWorkspace(page),[])
     const result=await page.evaluate(`
-      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {chartApi}=await import('/test/helpers/chartApi.ts');
       const {computeBrowserTechnical}=await import('/src/modules/chartWorkspace/browserTechnical.ts');
       const {recordBrowserTechnical}=await import('/src/modules/research/browserTechnicalAlerts.ts');
       const {researchApi}=await import('/src/modules/research/api.ts');
@@ -120,7 +120,7 @@ test('browser monitoring triggers saved conditions off-chart and expires rules w
   const page=await session.page(await session.context())
   try{
     const result=await page.evaluate(`
-      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {chartApi}=await import('/test/helpers/chartApi.ts');
       const {computeBrowserTechnical}=await import('/src/modules/chartWorkspace/browserTechnical.ts');
       const {armTechnicalSpec}=await import('/src/modules/chartWorkspace/technicalAlertRules.ts');
       const {evaluateBrowserTechnicalAlerts}=await import('/src/modules/research/browserTechnicalAlerts.ts');
@@ -153,7 +153,7 @@ test('mixed technical alerts share market reads and only poll due rules',browser
   session??=await browserSession({publicSite:false});const page=await session.page(await session.context())
   try{
     const result=await page.evaluate(`
-      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {chartApi}=await import('/test/helpers/chartApi.ts');
       const {evaluateBrowserTechnicalAlerts}=await import('/src/modules/research/browserTechnicalAlerts.ts');
       const {researchTransaction,researchPut}=await import('/src/modules/personal/browserResearchStore.ts');
       await researchTransaction('readwrite',async tx=>{
@@ -181,7 +181,7 @@ test('second technical alerts process consecutive closes before the ordinary pol
   session??=await browserSession({publicSite:false});const page=await session.page(await session.context())
   try{
     const result=await page.evaluate(`
-      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {chartApi}=await import('/test/helpers/chartApi.ts');
       const {computeBrowserTechnical}=await import('/src/modules/chartWorkspace/browserTechnical.ts');
       const {armTechnicalSpec}=await import('/src/modules/chartWorkspace/technicalAlertRules.ts');
       const {evaluateBrowserTechnicalAlerts}=await import('/src/modules/research/browserTechnicalAlerts.ts');

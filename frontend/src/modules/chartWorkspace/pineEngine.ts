@@ -5,7 +5,7 @@ import { checkPine, pineError, PINE_ENGINE_VERSION } from './pineCompatibility.m
 import {chartApi,type ChartSymbol,type ChartBar} from './api'
 import {capturePineLibraries,pineLibraryCatalog,rememberPineLibraries,rememberedPineLibraries,type PineLibrarySources} from './pineLibraryCatalog'
 import { cw,messageText } from './locale'
-import { fromVela, velaSymbol } from './provider'
+import { fromVela, velaSymbol } from './marketIdentity'
 import { pineReplaySymbol, resolveReplaySymbol, loadReplaySeries } from './replaySeries'
 import {isPriceChart} from './priceChartTypes'
 import type {PriceChartOptions} from './priceCharts.mjs'

@@ -75,6 +75,7 @@ const routeTemplates = {
   chart_tick_bars: "/chart-workspace/tick-bars",
   chart_trades: "/chart-workspace/trades",
   check_binance_account: "/binance-account/check",
+  check_fred_config: "/fred-api-config/check",
   compare_pairs: "/tools/compare_pairs",
   create_market_screener: "/research/screeners",
   create_research_alert: "/research/alerts",
@@ -95,7 +96,10 @@ const routeTemplates = {
   get_binance_account_config: "/binance-account",
   get_binance_market_contract_detail: "/binance/market/contract_detail",
   get_binance_market_klines: "/binance/market/klines",
+  get_binance_market_linkage: "/binance/market/linkage",
   get_binance_market_page: "/binance/market/page",
+  get_binance_market_pairs: "/binance/market/pairs",
+  get_binance_market_scores: "/binance/market/scores",
   get_binance_market_snapshot: "/binance/market/snapshot",
   get_binance_trade_history: "/binance-trades",
   get_binance_web3_address_pnl_rank: "/binance/web3/address_pnl_rank",
@@ -110,6 +114,9 @@ const routeTemplates = {
   get_current_price_batch: "/price/current/batch",
   get_data_health: "/data-health",
   get_equity_catalog: "/equities/catalog",
+  get_equity_financials: "/equities/financials",
+  get_equity_screen: "/equities/screener",
+  get_fred_config: "/fred-api-config",
   get_index_history: "/indexes/history",
   get_index_pricing_history: "/indexes/pricing/history",
   get_kline_tail: "/klines/tail",
@@ -151,7 +158,9 @@ const routeTemplates = {
   signal_lab_price_history: "/signal-lab/prices/history",
   start_strategy_comparison: "/strategy-comparison/start",
   stop_strategy_comparison: "/strategy-comparison/stop",
+  sync_alphapilot: "/data-health/alphapilot/sync",
   update_binance_account_config: "/binance-account",
+  update_fred_config: "/fred-api-config",
   update_llm_config: "/llm-config",
   update_market_screener: "/research/screeners/{screener_id}",
   update_research_alert: "/research/alerts/{alert_id}",
@@ -250,6 +259,7 @@ const endpointQueryContracts = {
   chart_tick_bars: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   chart_trades: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   check_binance_account: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  check_fred_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   compare_pairs: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   create_market_screener: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   create_research_alert: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -270,7 +280,10 @@ const endpointQueryContracts = {
   get_binance_account_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_contract_detail: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_klines: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_binance_market_linkage: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_page: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_binance_market_pairs: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_binance_market_scores: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_market_snapshot: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_trade_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_binance_web3_address_pnl_rank: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -285,6 +298,9 @@ const endpointQueryContracts = {
   get_current_price_batch: {"repeatedKeys": ["symbols"], "aliases": {}} as EndpointQueryContract,
   get_data_health: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_equity_catalog: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_equity_financials: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_equity_screen: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  get_fred_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_index_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_index_pricing_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   get_kline_tail: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -326,7 +342,9 @@ const endpointQueryContracts = {
   signal_lab_price_history: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   start_strategy_comparison: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   stop_strategy_comparison: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  sync_alphapilot: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_binance_account_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
+  update_fred_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_llm_config: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_market_screener: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
   update_research_alert: {"repeatedKeys": [], "aliases": {}} as EndpointQueryContract,
@@ -393,6 +411,7 @@ export type ApiRouteResponseMap = {
   chart_tick_bars: ChartWorkspaceTypes.ChartTickBars
   chart_trades: ChartWorkspaceTypes.ChartTrades
   check_binance_account: ConfigTypes.BinanceAccountConfigResponse
+  check_fred_config: ConfigTypes.FredConfigResponse
   compare_pairs: ToolsTypes.PairCompareToolResponse
   create_market_screener: ResearchTypes.SavedMarketScreenerResponse
   create_research_alert: ResearchTypes.ResearchAlertResponse
@@ -413,7 +432,10 @@ export type ApiRouteResponseMap = {
   get_binance_account_config: ConfigTypes.BinanceAccountConfigResponse
   get_binance_market_contract_detail: MarketTypes.BinanceContractResearchDetailResponse
   get_binance_market_klines: MarketTypes.MarketHistoryResponse
+  get_binance_market_linkage: MarketTypes.BinanceLinkageResponse
   get_binance_market_page: MarketTypes.BinanceMarketPageResponse
+  get_binance_market_pairs: MarketTypes.BinanceMarketPairsResponse
+  get_binance_market_scores: MarketTypes.BinanceMarketScoresResponse
   get_binance_market_snapshot: MarketTypes.BinanceMarketSourceSnapshotResponse
   get_binance_trade_history: ConfigTypes.BinanceTradeHistoryResponse
   get_binance_web3_address_pnl_rank: MarketTypes.BinanceWeb3AddressPnlResponse
@@ -428,6 +450,9 @@ export type ApiRouteResponseMap = {
   get_current_price_batch: MarketTypes.CurrentPriceBatchResponse
   get_data_health: ConfigTypes.DataHealthResponse
   get_equity_catalog: MarketTypes.EquityCatalogResponse
+  get_equity_financials: MarketTypes.EquityFinancialBatchResponse
+  get_equity_screen: MarketTypes.EquityScreenResponse
+  get_fred_config: ConfigTypes.FredConfigResponse
   get_index_history: MarketTypes.MarketIndexHistoryResponse
   get_index_pricing_history: MarketTypes.MarketIndexHistoryResponse
   get_kline_tail: MarketTypes.KlineTailResponse
@@ -469,7 +494,9 @@ export type ApiRouteResponseMap = {
   signal_lab_price_history: MarketTypes.SignalLabPriceResponse
   start_strategy_comparison: ToolsTypes.ComparisonStatus
   stop_strategy_comparison: ToolsTypes.ComparisonStatus
+  sync_alphapilot: ConfigTypes.AlphaPilotSyncResponse
   update_binance_account_config: ConfigTypes.BinanceAccountConfigResponse
+  update_fred_config: ConfigTypes.FredConfigResponse
   update_llm_config: ConfigTypes.LlmProviderConfigResponse
   update_market_screener: ResearchTypes.SavedMarketScreenerResponse
   update_research_alert: ResearchTypes.ResearchAlertResponse
@@ -536,6 +563,7 @@ export type ApiRouteBodyMap = {
   chart_tick_bars: never
   chart_trades: never
   check_binance_account: never
+  check_fred_config: never
   compare_pairs: ToolsTypes.ComparePairsCommand
   create_market_screener: ResearchTypes.SavedMarketScreenerCreateCommand
   create_research_alert: ResearchTypes.ResearchAlertCreateCommand
@@ -556,7 +584,10 @@ export type ApiRouteBodyMap = {
   get_binance_account_config: never
   get_binance_market_contract_detail: never
   get_binance_market_klines: never
+  get_binance_market_linkage: MarketTypes.BinanceLinkageRequest
   get_binance_market_page: never
+  get_binance_market_pairs: never
+  get_binance_market_scores: never
   get_binance_market_snapshot: never
   get_binance_trade_history: never
   get_binance_web3_address_pnl_rank: never
@@ -571,6 +602,9 @@ export type ApiRouteBodyMap = {
   get_current_price_batch: never
   get_data_health: never
   get_equity_catalog: never
+  get_equity_financials: never
+  get_equity_screen: never
+  get_fred_config: never
   get_index_history: never
   get_index_pricing_history: never
   get_kline_tail: never
@@ -612,7 +646,9 @@ export type ApiRouteBodyMap = {
   signal_lab_price_history: never
   start_strategy_comparison: ToolsTypes.ComparisonStartCommand
   stop_strategy_comparison: ToolsTypes.ComparisonStopCommand
+  sync_alphapilot: never
   update_binance_account_config: ConfigTypes.BinanceAccountUpdateRequest
+  update_fred_config: ConfigTypes.FredConfigUpdateRequest
   update_llm_config: ConfigTypes.LlmProviderConfigUpdateRequest
   update_market_screener: ResearchTypes.SavedMarketScreenerUpdateCommand
   update_research_alert: ResearchTypes.ResearchAlertUpdateCommand
@@ -679,6 +715,7 @@ export type ApiRoutePathMap = {
   chart_tick_bars: never
   chart_trades: never
   check_binance_account: never
+  check_fred_config: never
   compare_pairs: never
   create_market_screener: never
   create_research_alert: never
@@ -699,7 +736,10 @@ export type ApiRoutePathMap = {
   get_binance_account_config: never
   get_binance_market_contract_detail: never
   get_binance_market_klines: never
+  get_binance_market_linkage: never
   get_binance_market_page: never
+  get_binance_market_pairs: never
+  get_binance_market_scores: never
   get_binance_market_snapshot: never
   get_binance_trade_history: never
   get_binance_web3_address_pnl_rank: never
@@ -714,6 +754,9 @@ export type ApiRoutePathMap = {
   get_current_price_batch: never
   get_data_health: never
   get_equity_catalog: never
+  get_equity_financials: never
+  get_equity_screen: never
+  get_fred_config: never
   get_index_history: never
   get_index_pricing_history: never
   get_kline_tail: never
@@ -755,7 +798,9 @@ export type ApiRoutePathMap = {
   signal_lab_price_history: never
   start_strategy_comparison: never
   stop_strategy_comparison: never
+  sync_alphapilot: never
   update_binance_account_config: never
+  update_fred_config: never
   update_llm_config: never
   update_market_screener: { screener_id: string | number }
   update_research_alert: { alert_id: string | number }
@@ -776,7 +821,7 @@ export type ApiRouteQueryMap = {
   chart_alert_delivery_retry: never
   chart_alert_email_confirm: never
   chart_alert_email_request: never
-  chart_archive_document: never
+  chart_archive_document: ChartWorkspaceTypes.ChartArchiveDocumentQueryParams
   chart_bars: ChartWorkspaceTypes.ChartBarsQueryParams
   chart_cancel_pine_run: never
   chart_capabilities: never
@@ -822,6 +867,7 @@ export type ApiRouteQueryMap = {
   chart_tick_bars: ChartWorkspaceTypes.ChartTickBarsQueryParams
   chart_trades: ChartWorkspaceTypes.ChartTradesQueryParams
   check_binance_account: never
+  check_fred_config: never
   compare_pairs: never
   create_market_screener: never
   create_research_alert: never
@@ -842,7 +888,10 @@ export type ApiRouteQueryMap = {
   get_binance_account_config: never
   get_binance_market_contract_detail: MarketTypes.GetBinanceMarketContractDetailQueryParams
   get_binance_market_klines: MarketTypes.GetBinanceMarketKlinesQueryParams
+  get_binance_market_linkage: never
   get_binance_market_page: MarketTypes.GetBinanceMarketPageQueryParams
+  get_binance_market_pairs: never
+  get_binance_market_scores: MarketTypes.GetBinanceMarketScoresQueryParams
   get_binance_market_snapshot: never
   get_binance_trade_history: ConfigTypes.GetBinanceTradeHistoryQueryParams
   get_binance_web3_address_pnl_rank: MarketTypes.GetBinanceWeb3AddressPnlRankQueryParams
@@ -857,6 +906,9 @@ export type ApiRouteQueryMap = {
   get_current_price_batch: MarketTypes.GetCurrentPriceBatchQueryParams
   get_data_health: never
   get_equity_catalog: MarketTypes.GetEquityCatalogQueryParams
+  get_equity_financials: MarketTypes.GetEquityFinancialsQueryParams
+  get_equity_screen: MarketTypes.GetEquityScreenQueryParams
+  get_fred_config: never
   get_index_history: MarketTypes.GetIndexHistoryQueryParams
   get_index_pricing_history: MarketTypes.GetIndexPricingHistoryQueryParams
   get_kline_tail: MarketTypes.GetKlineTailQueryParams
@@ -898,7 +950,9 @@ export type ApiRouteQueryMap = {
   signal_lab_price_history: MarketTypes.SignalLabPriceHistoryQueryParams
   start_strategy_comparison: never
   stop_strategy_comparison: never
+  sync_alphapilot: never
   update_binance_account_config: never
+  update_fred_config: never
   update_llm_config: never
   update_market_screener: never
   update_research_alert: never

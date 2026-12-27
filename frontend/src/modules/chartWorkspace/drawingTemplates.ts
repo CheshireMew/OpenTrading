@@ -31,15 +31,18 @@ function write(items: DrawingTemplate[]) {
 }
 export const drawingTemplates = (type: string) => templates().filter(item => item.type === type)
 
+export class DuplicateDrawingTemplate extends Error {}
+
 export function saveDrawingTemplate(name: string, drawing: SerializedDrawing) {
   name = name.trim()
   if (!name) throw new Error('A template name is required')
-  const items = templates(), existing = items.find(item => item.type === drawing.type && item.name === name)
+  const items = templates()
+  if (items.some(item => item.type === drawing.type && item.name === name)) throw new DuplicateDrawingTemplate()
   const text = drawing.text ? { ...drawing.text } : undefined
   if (text) delete (text as Partial<DrawingText>).value
-  const item: DrawingTemplate = { id: existing?.id ?? crypto.randomUUID(), type: drawing.type, name,
+  const item: DrawingTemplate = { id: crypto.randomUUID(), type: drawing.type, name,
     style: structuredClone(drawing.style), text, props: structuredClone(templateProps(drawing)) }
-  write([...items.filter(value => value.id !== item.id), item])
+  write([...items, item])
   return item
 }
 export function removeDrawingTemplate(id: string) { write(templates().filter(item => item.id !== id)) }

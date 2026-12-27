@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 import type { OHLCV } from '@luxalgo/vela'
 import type { BinanceAccountTrade } from '@/modules/system/contracts'
@@ -15,21 +16,21 @@ export interface AccountTradeLayerSource {
 registerRendererLayer({
   id: ACCOUNT_TRADE_LAYER, placement: 'above-data',
   create: () => {
-    let canvas: HTMLCanvasElement, context: CanvasRenderingContext2D | null
+    const layer = createCanvasLayer()
     return {
-      mount(element) { canvas = element; context = element.getContext('2d'); canvas.dataset.accountTrades = 'true' },
+      mount(element) { layer.mount(element); element.dataset.accountTrades = 'true' },
       render({ data, coords, bounds, scale }) {
-        if (!context) return
-        const ctx = context, source = data as AccountTradeLayerSource | undefined
-        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height)
+        const ctx = layer.clear()
+        if (!ctx) return
+        const source = data as AccountTradeLayerSource | undefined
+        const canvas = ctx.canvas
         canvas.dataset.markerCount = '0'
         if (!source) return
         source.hitAt = () => undefined
         if (!source.trades.length || !coords.barCount) return
         const bars = source.bars()
         const points: { trade: BinanceAccountTrade; text: string; x: number; priceX: number; priceY: number; side: 1 | -1; color: string; candleTop: number; candleBottom: number; width: number }[] = []
-        ctx.save(); ctx.scale(coords.dpr, coords.dpr)
-        ctx.beginPath(); ctx.rect(0, bounds.top, coords.width, bounds.height); ctx.clip()
+        saveLayerContext(ctx, coords, bounds)
         ctx.font = '500 10px Arial,"Microsoft YaHei",sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle'
         for (const { trade, chartTime, barIndex, action } of projectAccountTrades(source.trades, bars, coords.visibleTimeRange())) {
           const x = coords.timeToX(chartTime), y = coords.priceToY(trade.price, scale, bounds)

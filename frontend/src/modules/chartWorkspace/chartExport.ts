@@ -1,7 +1,7 @@
 import type { ChartCell, VelaWorkspace } from '@luxalgo/vela/workspace'
 import type { ChartBar } from './api'
 import { WorkspaceRenderer } from './chartPresentation'
-import { fromVela, timeframes } from './provider'
+import { fromVela, timeframes } from './marketIdentity'
 import { cw } from './locale'
 import {isPriceChart,type PriceTimeline} from './priceChartTypes'
 import type {PriceChartBar} from './priceCharts.mjs'

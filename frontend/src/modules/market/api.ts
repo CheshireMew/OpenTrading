@@ -1,8 +1,12 @@
-import { apiGet } from '@/api/request'
+import { apiGet, apiPost } from '@/api/request'
 import type {
   BitcoinHalvingResponse,
   BinanceContractResearchDetailResponse,
   BinanceMarketPageResponse,
+  BinanceMarketPairsResponse,
+  BinanceMarketScoresResponse,
+  BinanceLinkageRequest,
+  BinanceLinkageResponse,
   BinanceWeb3HeatRankBoardsResponse,
   BinanceWeb3AddressPnlResponse,
   BinanceWeb3TokenAuditResponse,
@@ -19,6 +23,7 @@ import type {
   MarketSymbolSearchResponse,
   GetBinanceMarketContractDetailQueryParams,
   GetBinanceMarketPageQueryParams,
+  GetBinanceMarketScoresQueryParams,
   GetBinanceMarketKlinesQueryParams,
   GetBinanceWeb3AddressPnlRankQueryParams,
   GetBinanceWeb3HeatRankBoardsQueryParams,
@@ -114,6 +119,18 @@ export const binanceMarketApi = {
 
   getBinanceMarketContractDetail(params: GetBinanceMarketContractDetailQueryParams): Promise<BinanceContractResearchDetailResponse> {
     return apiGet('get_binance_market_contract_detail', { query: params, timeout: MARKET_API_TIMEOUT_MS.externalMarket })
+  },
+
+  getBinanceMarketPairs(): Promise<BinanceMarketPairsResponse> {
+    return apiGet('get_binance_market_pairs', { timeout: MARKET_API_TIMEOUT_MS.externalMarket })
+  },
+
+  getBinanceMarketScores(params: GetBinanceMarketScoresQueryParams): Promise<BinanceMarketScoresResponse> {
+    return apiGet('get_binance_market_scores', { query: params, timeout: MARKET_API_TIMEOUT_MS.externalMarket })
+  },
+
+  getBinanceMarketLinkage(params: BinanceLinkageRequest): Promise<BinanceLinkageResponse> {
+    return apiPost('get_binance_market_linkage', params, { timeout: MARKET_API_TIMEOUT_MS.standard })
   },
 
   getBinanceMarketPage(params: GetBinanceMarketPageQueryParams = {}): Promise<BinanceMarketPageResponse> {

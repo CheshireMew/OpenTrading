@@ -1,23 +1,21 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { rememberPreferences } from '@/composables/rememberPreferences'
 
 import { binanceMarketApi } from './api'
 import type {
   BinanceContractResearchDetailResponse,
 } from './contracts'
-import { displaySymbol, type ChartDialogState } from './binanceMarketShared'
+import { displaySymbol, type BinanceChartSnapshot, type ChartDialogState } from './binanceMarketShared'
 
-export function useBinanceSymbolChart() {
+export function useBinanceSymbolChart(saved: BinanceChartSnapshot | null = null) {
   const { t } = useI18n()
   const chartDialog = ref<ChartDialogState>({
-    open: false,
-    rawSymbol: '',
-    market: '',
+    open: !!saved,
+    rawSymbol: saved?.symbol ?? '',
+    market: saved?.market ?? '',
+    selectionKey: saved?.selectionKey,
   })
-  const chartTimeframe = ref('15m')
-  const chartTimeframes = ['5m', '15m', '1h', '4h', '1d']
-  rememberPreferences('binance-market-chart', { chartTimeframe }, { chartTimeframe: value => chartTimeframes.includes(value) })
+  const detailsOpen = ref(saved?.detailsOpen ?? false)
   const contractDetail = ref<BinanceContractResearchDetailResponse | null>(null)
   const contractDetailLoading = ref(false)
   const contractDetailError = ref('')
@@ -30,9 +28,10 @@ export function useBinanceSymbolChart() {
     if (chartDialog.value.market === 'usdm') return t('binanceMarket.market.usdm')
     return t('binanceMarket.marketFallback')
   })
-  const contractDetailEnabled = computed(() => chartDialog.value.open && chartDialog.value.market === 'usdm' && Boolean(chartDialog.value.rawSymbol))
+  const contractDetailEnabled = computed(() => detailsOpen.value && chartDialog.value.open && chartDialog.value.market === 'usdm' && Boolean(chartDialog.value.rawSymbol))
   const openChart = (
     item: { symbol?: string | null; market?: string | null; market_label?: string | null },
+    selectionKey?: string,
   ) => {
     const rawSymbol = String(item.symbol || '').trim().toUpperCase()
     if (!rawSymbol) return
@@ -40,10 +39,12 @@ export function useBinanceSymbolChart() {
       open: true,
       rawSymbol,
       market: item.market || 'spot',
+      selectionKey,
     }
   }
 
   const closeChart = () => {
+    detailsOpen.value = false
     chartDialog.value = {
       ...chartDialog.value,
       open: false,
@@ -83,8 +84,7 @@ export function useBinanceSymbolChart() {
     chartSymbol,
     chartTitle,
     chartMarketLabel,
-    chartTimeframe,
-    chartTimeframes,
+    detailsOpen,
     contractDetail,
     contractDetailLoading,
     contractDetailError,

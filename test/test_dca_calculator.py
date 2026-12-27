@@ -100,11 +100,13 @@ class TestValueAveraging(unittest.TestCase):
 
         h1 = result['history'][1]
         self.assertEqual(h1['invested'], 0.0)
-        self.assertEqual(h1['roi'], 0.0)
+        self.assertEqual(h1['roi'], 200.0)
 
         h2 = result['history'][2]
         self.assertTrue(h2['invested'] < 0)
-        self.assertEqual(h2['roi'], 0.0)
+        self.assertEqual(h2['roi'], 666.67)
+        self.assertEqual(result['roi'], h2['roi'])
+        self.assertEqual(result['total_withdrawn'], 466.67)
         self.assertEqual(result['data_quality'], 'exchange')
 
     def test_btc_early_history_is_labeled_synthetic(self):
@@ -176,3 +178,75 @@ class TestValueAveraging(unittest.TestCase):
         self.assertEqual(result['pricing_symbol'], '02800')
         self.assertEqual(result['pricing_currency'], 'USD')
         self.assertEqual(result['data_quality'], 'index_proxy')
+
+
+@pytest.mark.parametrize("zone,day,hour,utc_hour", [
+    ("America/New_York", "2026-03-08", 2, 7),
+    ("America/New_York", "2026-11-01", 1, 5),
+    ("Europe/London", "2026-03-29", 1, 1),
+    ("Europe/London", "2026-10-25", 1, 0),
+])
+def test_dst_one_decision_per_local_day(zone, day, hour, utc_hour):
+    start = datetime.fromisoformat(day)
+    base = int(start.replace(tzinfo=timezone.utc).timestamp() * 1000)
+    rows = [[base + offset * 3600000, 1, 2, 1, 2, 3] for offset in range(-24, 49)]
+    frame = prepare_dca_dataset(rows, timezone=zone, start_dt_local=start, target_hour=hour, strategy="standard")
+    same_day = frame[frame.local_dt.dt.date == start.date()]
+    assert same_day.timestamp.tolist() == [base + utc_hour * 3600000]
+    assert not frame.local_dt.dt.date.duplicated().any()
+
+
+@pytest.mark.parametrize("hour,prior", [(0, "2023-12-30"), (23, "2023-12-31")])
+def test_first_investment_uses_prior_utc_day_but_displays_local_date(hour, prior):
+    from utils.time import to_utc
+    stamp = to_utc(datetime(2024, 1, 1, hour), "Asia/Shanghai")
+    rows = [[int(stamp.timestamp() * 1000), 100, 100, 100, 100, 1]]
+    market, sentiment = MagicMock(), MagicMock()
+    market.load_ohlcv_range.return_value = OhlcvRangeResult(rows, [])
+    def load(left, right):
+        assert left == datetime.fromisoformat(prior)
+        assert right.date() == left.date()
+        return {prior: 20}
+    sentiment.get_sentiment_history.side_effect = load
+    service = DCAService(market, sentiment, MagicMock())
+    options = dict(symbol="BTC/USDT", start_date_str="2024-01-01", end_date_str="2024-01-01",
+                   daily_investment=100, target_time_str=f"{hour:02d}:00", timezone="Asia/Shanghai",
+                   strategy="fear_greed", strategy_params={"multiplier": 1, "fee_rate": 0})
+    point = service.calculate_dca(**options)["history"][0]
+    assert point["date"] == "2024-01-01" and point["invested"] == 160
+    assert datetime.fromisoformat(point["execution_time"]) == stamp
+    sentiment.get_sentiment_history.side_effect = lambda *_: {}
+    assert service.calculate_dca(**options)["history"][0]["invested"] == 100
+
+
+@pytest.mark.parametrize("options", [
+    {"timezone": "unknown/zone"}, {"timezone": ""}, {"strategy_params": {"fee_rate": 1}},
+    {"strategy_params": {"fee_rate": -0.01}}, {"strategy_params": {"fee_rate": "0.1"}},
+    {"strategy_params": {"multiplier": 2}}, {"strategy": "value_averaging", "strategy_params": {"multiplier": 2}},
+    {"strategy": "fear_greed", "strategy_params": {"multiplier": False}},
+    {"strategy": "rsi_dynamic", "strategy_params": {"multiplier": float("nan")}},
+    {"strategy": "ema_deviation", "strategy_params": {"multiplier": -2}},
+    {"strategy": "ahr999", "strategy_params": {"multiplier": 101}},
+    {"strategy_params": {"unexpected": 42}},
+])
+def test_dca_rejects_invalid_input_before_calculation(options):
+    from app.contracts.tools import SimulateDcaCommand
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        SimulateDcaCommand(**options)
+
+
+@pytest.mark.parametrize("symbol", ["binance:usdm:BTCUSDT", "BTC/USDT:PERPETUAL", "ETH/BTC", "BTC/USDC"])
+@pytest.mark.asyncio
+async def test_dca_rejects_non_usdt_spot_before_cache_and_pricing(symbol):
+    from app.services.tools.app_service import ToolsAppService
+    from app.application.errors import InvalidRequestError
+    from app.contracts.tools import SimulateDcaCommand
+    market = MagicMock()
+    dca = DCAService(market, MagicMock(), MagicMock())
+    service = ToolsAppService(dca, object(), object())
+    with pytest.raises(InvalidRequestError, match="USDT"):
+        await service.simulate_dca(SimulateDcaCommand(symbol=symbol))
+    result = dca.calculate_dca(symbol=symbol, start_date_str="2024-01-01", end_date_str="2024-01-02", daily_investment=1)
+    assert "USDT" in result["error"]
+    market.load_ohlcv_range.assert_not_called()

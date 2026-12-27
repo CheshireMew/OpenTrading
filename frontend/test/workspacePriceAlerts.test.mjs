@@ -28,7 +28,7 @@ function setup(api = {}, options = {}) {
     './chartPresentation': { WorkspaceRenderer: { forHost: () => renderer } }, './api': { chartApi: { quotes: async () => { quoteCalls++; return options.quotes ?? [{ price: 95, updated_at: Date.now() }] } } },
     './replayPriceAlerts': replayMatcher,
     './technicalAlertRules': { armTechnicalSpec: async () => { throw Error('Unexpected technical computation in a price-alert test') } },
-    './provider': { fromVela: () => 'binance:spot:BTCUSDT' }, './locale': { cw: key => key, formatNumber: String, workspaceMarketLabel: id => id },
+    './marketIdentity': { fromVela: () => 'binance:spot:BTCUSDT' }, './locale': { cw: key => key, formatNumber: String, workspaceMarketLabel: id => id },
   }
   const load = chartLoader(modules)
   const exports = load('workspaceAlerts')
@@ -191,11 +191,16 @@ test('context-menu creation uses the selected price directly', async () => {
     await flush(); test.renderer.priceAlerts.hitAt = () => undefined
     const context = new Event('contextmenu'); Object.assign(context, { clientX: 100, clientY: 77.77 })
     test.host.dispatchEvent(context)
-    const action = test.actions.find(item => item.id === 'opentrading-price-alert-0')
-    assert.equal(action.when(), true); action.run()
+    const action = test.actions.find(item => item.target === 'context:body' && item.id.startsWith('opentrading-price-alert-'))
+    const here = { host: test.host, symbol: 'BTC' }, elsewhere = { ...here, host: new EventTarget() }
+    assert.equal(action.when(elsewhere), false); action.run(elsewhere)
+    assert.equal(test.writes.length, 0)
+    assert.equal(action.when(here), true); action.run(here)
     assert.equal(c.open.value, false); await flush()
     assert.equal(test.writes.length, 1); assert.equal(test.writes[0].create.threshold, 122.23)
     assert.equal(c.open.value, false)
+    c.pause(); c.resume()
+    assert.equal(action.when(here), false)
   } finally { c.dispose() }
 })
 

@@ -41,6 +41,14 @@ class ResearchAlertRuntime:
             lambda: max(float(settings.RESEARCH_ALERT_INTERVAL_SECONDS), 10.0),
         )
 
+    def monitor_health(self):
+        states = {"research": self._periodic.health()}
+        if self._chart_prices is not None:
+            states["prices"] = self._chart_prices.health()
+        if self._chart_technical is not None:
+            states["technical"] = self._chart_technical.health()
+        return states
+
     async def start(self, chart_market=None, chart_technical=None) -> None:
         if getattr(self, "_cleanup", None) is not None:
             await self._cleanup.close()

@@ -53,9 +53,9 @@ class PublicMarkets:
     async def alpha_markets(self):
         return [
             dict(
-                symbol=token["alphaId"] + "USDT",
+                symbol=token["alphaId"] + quote,
                 baseAsset=token["alphaId"],
-                quoteAsset="USDT",
+                quoteAsset=quote,
                 status="TRADING",
                 filters=[
                     {"filterType": "PRICE_FILTER", "tickSize": "0.01"},
@@ -64,6 +64,7 @@ class PublicMarkets:
             )
             for token in self.tokens
             if token.get("alphaId")
+            for quote in ("USDT", "USDC", "U")
         ]
 
     async def alpha_history(self, symbol, timeframe, limit, start, end):
@@ -106,7 +107,7 @@ async def chain_market(installed_database_runtime, monkeypatch):
     store = KlineStore(database_runtime=installed_database_runtime)
     market = ChartWorkspaceMarket(None, None, onchain=source, kline_store=store)
     for venue in ("binance:spot", "binance:usdm", "okx:spot"):
-        market._catalog_checked[venue] = (time.time(), True)
+        market.directory._catalog_checked[venue] = (time.time(), True)
     monkeypatch.setattr("app.services.chart_workspace_market.settings.PUBLIC_SITE", False)
     try:
         yield market, source, client, store
@@ -128,15 +129,21 @@ async def test_catalog_automatically_discovers_alpha_and_each_supported_chain(ch
     } <= catalog.keys()
     assert not any("OFFLINE" in item.name for item in catalog.values())
     assert catalog["binance:alpha:ALPHA_1USDT"].name == "NVDAon/USDT"
+    for quote in ("USDC", "U"):
+        key = f"binance:alpha:ALPHA_1{quote}"
+        assert catalog[key].name == f"NVDAon/{quote}" and catalog[key].currency == quote
+        assert (await market.search_symbols(f"NVDAon/{quote}"))[0].id == key
+        assert (await market.bars(key, "1m", limit=2, start=0, end=119999)).bars
+        assert client.history_calls[-1][1] == f"ALPHA_1{quote}"
     assert catalog[f"web3:bsc:{ADDRESS}"].name == "NVDAon/USD"
     assert catalog[f"web3:solana:{SOLANA}"].symbol == SOLANA
     client.tokens.append(dict(symbol="NEW", alphaId="ALPHA_4", chainId="8453", contractAddress=OUTSIDE))
-    market._catalog_checked["web3"] = (0, True)
-    market._catalog_checked["binance:alpha"] = (0, True)
+    market.directory._catalog_checked["web3"] = (0, True)
+    market.directory._catalog_checked["binance:alpha"] = (0, True)
     refreshed = {item.id for item in await market.symbols(wait_for_refresh=True)}
     assert {f"web3:base:{OUTSIDE}", "binance:alpha:ALPHA_4USDT"} <= refreshed
     client.fail = True
-    market._catalog_checked["web3"] = (0, True)
+    market.directory._catalog_checked["web3"] = (0, True)
     assert f"web3:base:{OUTSIDE}" in {item.id for item in await market.symbols(wait_for_refresh=True)}
 
 
@@ -149,7 +156,7 @@ async def test_source_prices_and_persisted_history_never_mix(chain_market):
     assert [item.bars[0].close for item in data] == [101, 201, 201]
     assert [item.source for item in data] == ["binance-alpha", "binance-web3", "binance-web3"]
     assert [item.symbol.currency for item in data] == ["USDT", "USD", "USD"]
-    stored = [market._storage_symbol(item.symbol) for item in data]
+    stored = [market.storage_symbol(item.symbol) for item in data]
     assert len(set(stored)) == 3
     assert [store.get_before(key, "1m", 120000, 2)[0][4] for key in stored] == [101, 201, 201]
     replay = await market.replay_bars(keys[1], "1m", 2, 0, 120000)
@@ -158,6 +165,41 @@ async def test_source_prices_and_persisted_history_never_mix(chain_market):
     assert [quote.price for quote in quotes] == [101, 201, 201]
     assert all(quote.error is None for quote in quotes)
     assert source.stream_url(data[1].symbol, "30m") is None
+
+
+@pytest.mark.asyncio
+async def test_stock_token_chart_keeps_only_the_valid_tail_and_rejects_bad_latest_prices(chain_market):
+    market, _, client, store = chain_market
+    client.tokens[0]["stockState"] = True
+    await market.symbols(wait_for_refresh=True)
+    step = 900_000
+    key = f"web3:bsc:{ADDRESS}"
+    client.rows = [
+        [step, 100, 103, 99, 101, 10],
+        [step * 2, 100, 103, 101, 102, 10],  # open below low
+        [step * 3, 102, 105, 99, 103, 10],
+        [step * 5, 103, 108, 102, 107, 20],
+    ]
+    chart = await market.bars(key, "15m", 200, end=step * 6 - 1)
+    assert chart.symbol.metadata["truncated_history"] == "15m"
+    assert [bar.time for bar in chart.bars] == [3 * step, 5 * step]
+    assert [bar.close for bar in chart.bars] == [203, 207]
+    saved = store.get_before(market.storage_symbol(chart.symbol), "15m", step * 6, 10)
+    assert [row[0] for row in saved] == [3 * step, 5 * step]
+    with pytest.raises(ValueError):
+        await market.bars(key, "15m", 200, end=step * 3 - 1)
+    with pytest.raises(ValueError):
+        await market.bars(key, "15m", 200, start=step, end=step * 6 - 1)
+    with pytest.raises(ValueError):
+        await market.bars(f"web3:ethereum:{ADDRESS}", "15m", 200, end=step * 6 - 1)
+    # The live endpoint can ignore "from" and include stale malformed bars.
+    read_history = client.web3_history
+    async def return_old_records(address, platform, timeframe, limit, start, end):
+        return await read_history(address, platform, timeframe, limit, None, end)
+
+    client.web3_history = return_old_records
+    tail = await market.bars(key, "15m", 200, start=step * 5, end=step * 6 - 1)
+    assert [bar.time for bar in tail.bars] == [step * 5]
 
 
 @pytest.mark.asyncio
@@ -184,7 +226,7 @@ async def test_sparse_chain_history_uses_actual_records_without_assuming_cached_
     monkeypatch.setattr(module, "time", SimpleNamespace(time=time.time, monotonic=lambda: clock() + 3))
     live = await market.bars(key, "1m", 2)
     assert live.bars[-1].closed is False
-    assert opening not in [row[0] for row in store.get_before(market._storage_symbol(live.symbol), "1m", now + 1, 10)]
+    assert opening not in [row[0] for row in store.get_before(market.storage_symbol(live.symbol), "1m", now + 1, 10)]
 
 
 @pytest.mark.asyncio
@@ -203,7 +245,7 @@ async def test_address_search_resolves_outside_alpha_and_saved_identity_survives
     found = await market.search_symbols(OUTSIDE)
     assert [item.id for item in found] == [f"web3:bsc:{OUTSIDE}"]
     assert (await market.resolve(found[0].id)).id == found[0].id
-    market._catalog_checked["web3"] = (0, True)
+    market.directory._catalog_checked["web3"] = (0, True)
     assert found[0].id in {item.id for item in await market.symbols(wait_for_refresh=True)}
     assert (await market.search_symbols("bsc:" + OUTSIDE))[0].id == found[0].id
     client.fail = True
@@ -267,7 +309,7 @@ async def test_native_alpha_and_contract_streams_use_their_own_wire_formats(chai
 
     monkeypatch.setattr(market.http, "websocket", websocket)
     market.subscribe(key, "1m", outgoing)
-    task = market.channels[(key, "1m")][0]
+    task = market.streams.channels[(key, "1m")][0]
     try:
         while True:
             event = await asyncio.wait_for(outgoing.get(), 2)

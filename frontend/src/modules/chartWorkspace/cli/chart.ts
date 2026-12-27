@@ -4,7 +4,7 @@ import type { InputValue } from '@luxalgo/vela'
 import { chartApi } from '../api'
 import { WorkspaceRenderer } from '../chartPresentation'
 import { chartSeries } from '../chartExport'
-import { fromVela, timeframes, velaTimeframe } from '../provider'
+import { fromVela, timeframes, velaTimeframe } from '../marketIdentity'
 import { periodDuration, supportsTimeframe } from '../intervals.mjs'
 import { capturePineLibraries, pineLibraryCatalog, rememberPineLibraries } from '../pineLibraryCatalog'
 import { readiness } from '../indicatorTemplates'
@@ -237,13 +237,14 @@ export function createChartCommands(ctx:Controllers) {
     ensure(cell,'Unknown cell','not_found')
     if(op==='chart.read') {
       const indicators=await cell.chart.availableNativeIndicators()
-      return {...status(),status:ctx.chart.feedStatus.value,error:ctx.chart.feedError.value,
+      return {...status(),ready:{...ctx.ready},status:ctx.chart.feedStatus.value,error:ctx.chart.feedError.value,
         replay:ctx.chart.replay.active.value,snapshot:ctx.chart.snapshotRun.value,tools:drawTools,
         layouts:ctx.layouts.layouts.value.map(({id,version,name})=>({id,version,name})),
         availableIndicators:indicators.filter(i=>i.supported).map(i=>i.type),
         views:ws.cells().map(c=>({id:c.id,range:c.chart.getVisibleRange(),latest:tail(WorkspaceRenderer.forHost(c.host)?.drawingBars)??null}))}
     }
     if(op==='chart.data')return readData(ctx,cell,a)
+    ensure(ctx.ready.layouts, 'Load saved layouts before editing the chart', 'not_ready')
     ensure(!ctx.chart.replay.active.value && !ctx.chart.snapshotRun.value,'Exit replay or frozen view before editing','conflict')
     const layouts=await chartApi.documents('layouts')
     ensure((layouts.find(l=>l.id===ctx.layouts.layoutId.value)?.version??0)===stamp(ctx),'Layout has changed in another tab','conflict')

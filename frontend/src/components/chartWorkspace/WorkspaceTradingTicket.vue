@@ -62,7 +62,7 @@
           <span :class="exit.kind==='tp'?'cw-ticket-positive':'cw-ticket-negative'">{{ cw(exit.kind==='tp'?'replayTP':'replaySL') }}</span>
           <button type="button" :title="cw('paperEditOrder')" @click="edit(exit.target,exit.price)">{{ formatNumber(exit.price,8) }}</button>
           <span>{{ exit.quantity===undefined?cw('paperEntireRemainder'):formatQuantity(exit.quantity)+' '+base }}</span>
-          <button type="button" class="cw-ticket-icon" :disabled="t.loading.value" :aria-label="cw('replayCancel')" @click="account.cancel(exit.target,stamp())"><IconX /></button>
+          <button type="button" class="cw-ticket-icon" :disabled="t.loading.value" :aria-label="cw('replayCancel')" @click="orders.remove(exit.target)"><IconX /></button>
         </li>
       </ul>
       <details class="cw-ticket-partial">
@@ -79,9 +79,9 @@
         <span>{{ cw(entry.kind==='stop'?'paperStopOrder':'paperLimitOrder') }} · {{ cw(entry.side===1?'replayBuy':'replaySell') }}</span>
         <button type="button" :title="cw('paperEditOrder')" @click="edit(`order:${entry.id}`,entry.price)">{{ formatNumber(entry.price,8) }}</button>
         <span>{{ formatQuantity(entry.quantity) }} {{ base }}</span>
-        <button type="button" class="cw-ticket-icon" :disabled="t.loading.value" :aria-label="cw('replayCancel')" @click="account.cancel(`order:${entry.id}`,stamp())"><IconX /></button>
+        <button type="button" class="cw-ticket-icon" :disabled="t.loading.value" :aria-label="cw('replayCancel')" @click="orders.remove(`order:${entry.id}`)"><IconX /></button>
       </li></ul>
-      <div v-if="account.pendingOrders.length" class="cw-ticket-actions"><button type="button" :disabled="t.loading.value" @click="account.cancelAll(stamp())">{{ cw('paperCancelAll') }}</button></div>
+      <div v-if="account.pendingOrders.length" class="cw-ticket-actions"><button type="button" :disabled="t.loading.value" @click="orders.cancelAll()">{{ cw('paperCancelAll') }}</button></div>
       <p v-else class="cw-ticket-muted">{{ cw('paperNoWorkingOrders') }}</p>
     </section>
     <p v-if="t.costError.value" class="cw-ticket-error" role="alert">{{ t.costError.value }}</p>
@@ -127,7 +127,6 @@ const plannedNotional=computed(()=>{
   return values.length?Math.abs(high-low)<.005?formatNumber(low,2):`${formatNumber(low,2)}–${formatNumber(high,2)}`:'—'
 })
 const entryTP=ref(''),entrySL=ref(''),planTP=ref(''),planSL=ref(''),partialPrice=ref(''),partialQuantity=ref(0),closeQuantity=ref(0)
-const stamp=()=>props.time??Date.now()
 const reducing=(side:Side)=>!!position.value&&position.value.side!==side
 const actionLabel=(side:Side)=>cw(position.value?(reducing(side)?'paperReduce':'paperAdd'):(side===1?'replayBuy':'replaySell'))
 const disabled=(side:Side)=>!t.value.symbol.value||t.value.loading.value||(!position.value&&account.value.side!==undefined&&account.value.side!==side)
@@ -157,14 +156,14 @@ async function submit(side:Side){
 }
 async function reduce(){error.value='';if(await props.orders.reduce(closeQuantity.value))panel.value=undefined}
 async function closePosition(){if(position.value&&await props.orders.reduce(position.value.quantity))panel.value=undefined}
-function saveProtection(){
+async function saveProtection(){
   error.value=''
-  if(!account.value.setProtection({takeProfit:level(planTP.value),stopLoss:level(planSL.value)},stamp()))error.value=cw(account.value.lastError||'paperInvalidProtection')
+  if(!await props.orders.protect({takeProfit:level(planTP.value),stopLoss:level(planSL.value)}))error.value=t.value.error.value||cw(account.value.lastError||'paperInvalidProtection')
   else panel.value=undefined
 }
-function addPartial(){
+async function addPartial(){
   error.value=''
-  if(!account.value.addExit(t.value.roundedPrice(Number(partialPrice.value)),stamp(),partialQuantity.value))error.value=cw('paperInvalidPartialExit')
+  if(!await props.orders.addExit(t.value.roundedPrice(Number(partialPrice.value)),partialQuantity.value))error.value=t.value.error.value||cw('paperInvalidPartialExit')
   else partialPrice.value=''
 }
 function edit(target:OrderTarget,price:number){props.orders.openEditor(target,price);panel.value=undefined}

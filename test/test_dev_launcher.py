@@ -18,6 +18,32 @@ from scripts.dev_launcher import Child, Launcher, read_endpoint
 from scripts.launcher_windows import LauncherLock, ProcessJob, StopEvent, hidden_console_options, request_stop
 
 
+def test_api_access_log_keeps_routine_requests_off_console(tmp_path, capsys):
+    from scripts.dev_launcher import SessionLog
+
+    log = SessionLog(tmp_path / "launcher")
+    prefix = 'INFO:     127.0.0.1:11717 - '
+    try:
+        log.write("API", prefix + '"GET /api/v1/research/events?kind=alert_triggered HTTP/1.1" 200 OK')
+        log.write("API", prefix + '"GET /api/v1/binance/market/scores?priority=spot%3ABTCUSDT HTTP/1.1" \x1b[32m200 OK\x1b[0m')
+        log.write("API", prefix + '"GET /icon HTTP/1.1" 304 Not Modified')
+        health = prefix + '"GET /health HTTP/1.1" 503 Service Unavailable'
+        log.write("API", health, starting=True)
+        assert not capsys.readouterr().out
+        log.write("API", health)
+        log.write("API", prefix + '"GET /missing HTTP/1.1" 404 Not Found')
+        log.write("API", "WARNING: upstream returned 200 OK with invalid data")
+        log.write("API", "INFO:     Application startup complete.")
+    finally:
+        log.close()
+    shown = capsys.readouterr().out
+    assert "503 Service Unavailable" in shown and "404 Not Found" in shown
+    assert "WARNING:" in shown and "Application startup complete." in shown
+    saved = log.path.read_text(encoding="utf-8")
+    assert saved.count("200 OK") == 3 and saved.count(health) == 2
+    assert "priority=spot%3ABTCUSDT" in saved and "304 Not Modified" in saved
+
+
 def test_session_logs_are_bounded_across_restarts_and_keep_error_tail(tmp_path, capsys):
     from scripts.dev_launcher import SessionLog
 

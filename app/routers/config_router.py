@@ -19,8 +19,11 @@ from app.dependencies import (
 )
 from app.exceptions import AppError
 from app.infra.executor import run_external_io
+from app.services import fred_config_service
 from app.services.market.symbol_catalog import get_supported_market_symbols
 from app.contracts.dto.config import (
+    FredConfigResponse,
+    FredConfigUpdateRequest,
     LlmProviderConfigResponse,
     LlmProviderConfigUpdateRequest,
     SystemConfigResponse,
@@ -29,7 +32,7 @@ from app.contracts.dto.config import (
     BinanceAccountUpdateRequest,
     BinanceTradeHistoryResponse,
 )
-from app.contracts.data_health import DataHealthResponse, DataRepairCommand, DataRepairResponse
+from app.contracts.data_health import AlphaPilotSyncResponse, DataHealthResponse, DataRepairCommand, DataRepairResponse
 from app.product import APP_VERSION
 from config import settings
 
@@ -39,14 +42,14 @@ router = FrontendContractRouter(frontend_contract_target="config")
 def _require_private_account(request: Request, response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
     if settings.PUBLIC_SITE:
-        raise AppError("公开网站不提供私人交易账户接口", status_code=404)
+        raise AppError("公开网站不提供本机账户和密钥接口", status_code=404)
     host = request.client.host if request.client else ""
     try:
         local = host in ("localhost", "testclient") or ipaddress.ip_address(host).is_loopback
     except ValueError:
         local = False
     if not local:
-        raise AppError("交易账户接口仅允许本机访问", status_code=403)
+        raise AppError("账户和密钥接口仅允许本机访问", status_code=403)
     origin = request.headers.get("origin")
     if origin:
         hostname = urlparse(origin).hostname or ""
@@ -55,7 +58,25 @@ def _require_private_account(request: Request, response: Response) -> None:
         except ValueError:
             local_origin = False
         if not local_origin:
-            raise AppError("不允许第三方网页访问本机交易账户", status_code=403)
+            raise AppError("不允许第三方网页访问本机账户和密钥", status_code=403)
+
+
+@router.get("/fred-api-config", response_model=FredConfigResponse)
+async def get_fred_config(request: Request, response: Response):
+    _require_private_account(request, response)
+    return await run_external_io(fred_config_service.read_config)
+
+
+@router.put("/fred-api-config", response_model=FredConfigResponse)
+async def update_fred_config(request: Request, response: Response, payload: FredConfigUpdateRequest):
+    _require_private_account(request, response)
+    return await run_external_io(lambda: fred_config_service.save_config(payload.apiKey.get_secret_value()))
+
+
+@router.get("/fred-api-config/check", response_model=FredConfigResponse)
+async def check_fred_config(request: Request, response: Response):
+    _require_private_account(request, response)
+    return await run_external_io(fred_config_service.check_config)
 
 
 @router.get("/binance-account", response_model=BinanceAccountConfigResponse)
@@ -83,16 +104,22 @@ async def check_binance_account(request: Request, response: Response, service=De
 
 @router.get("/binance-trades", response_model=BinanceTradeHistoryResponse)
 async def get_binance_trade_history(request: Request, response: Response,
-                                   symbol: str = Query(pattern=r"^[A-Za-z0-9/]{3,32}$"),
+                                   symbol: str = Query(pattern=r"^[\p{L}\p{N}/]{3,32}$"),
                                    days: int | None = Query(default=None, ge=1, le=90), refresh: bool = False,
                                    service=Depends(get_binance_account_service)):
     _require_private_account(request, response)
-    return await run_external_io(lambda: service.history(symbol, days, refresh))
+    return await service.history_async(symbol, days, refresh)
 
 
 @router.get("/data-health", response_model=DataHealthResponse)
 async def get_data_health(service=Depends(get_data_health_service)):
     return await service.get_health()
+
+
+@router.post("/data-health/alphapilot/sync", response_model=AlphaPilotSyncResponse)
+async def sync_alphapilot(request: Request, response: Response):
+    _require_private_account(request, response)
+    return {"status": request.app.state.alphapilot_sync.start()}
 
 
 @router.post("/data-health/repair", response_model=DataRepairResponse)

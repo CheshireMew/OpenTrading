@@ -69,18 +69,8 @@ class SentimentProvider(BaseIndicatorProvider):
         return results
 
     async def fetch_data(self) -> List[Dict[str, Any]]:
-        results = []
-        tasks = [
-            self._fetch_fear_greed_index(),
-            self._fetch_google_trends()
-        ]
-        
-        res = await asyncio.gather(*tasks, return_exceptions=True)
-        for r in res:
-            if isinstance(r, list):
-                results.extend(r)
-                
-        return results
+        return await self.collect(self._fetch_fear_greed_index(), self._fetch_google_trends())
+
 
 if __name__ == "__main__":
     async def main():

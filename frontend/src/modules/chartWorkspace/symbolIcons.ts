@@ -20,7 +20,7 @@ export function symbolIconUrl(symbol?: ChartSymbol, fallback = ''): string | und
   const base = symbolAssetCode(symbol, fallback)
   // One automatic, same-origin image endpoint for every asset. The server
   // discovers current official URLs and caches images; no per-coin file list.
-  if ((!symbol || symbol.market === 'spot' || symbol.market === 'usdm') && /^[A-Z0-9._-]{1,40}$/.test(base)) return `${BASE}/symbol-icons/${encodeURIComponent(base)}`
+  if ((!symbol || symbol.market === 'spot' || symbol.market === 'usdm' || symbol.market === 'coinm') && /^[A-Z0-9._-]{1,40}$/.test(base)) return `${BASE}/symbol-icons/${encodeURIComponent(base)}`
   const supplied = symbol?.metadata?.icon_url ?? symbol?.metadata?.logo_url
   if (typeof supplied === 'string' && /^(?:https?:\/\/|\/)/.test(supplied)) return supplied
   return undefined
@@ -31,6 +31,6 @@ export function catalogSymbolIcon(catalog: readonly ChartSymbol[], ticker: strin
   const symbol = catalog.find(symbol => symbol.id === id) ?? catalog.find(symbol => symbol.symbol === id)
   // The SDK also asks about market groups such as US/HK. An unresolved group
   // is not a cryptocurrency asset and has no coin-icon request to make.
-  if (!symbol && !/^[^:]+:(?:spot|usdm):[^:]+$/.test(id)) return undefined
+  if (!symbol && !/^[^:]+:(?:spot|usdm|coinm):[^:]+$/.test(id)) return undefined
   return symbolIconUrl(symbol, id)
 }

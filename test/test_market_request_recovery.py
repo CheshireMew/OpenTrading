@@ -169,11 +169,11 @@ async def test_replay_callers_release_the_last_shared_history_read():
         await asyncio.wait_for(started.wait(), 1)
         first.cancel()
         await asyncio.gather(first, return_exceptions=True)
-        assert len(market.replay_requests) == 1 and not finished.is_set()
+        assert len(market.replay.reads.tasks) == 1 and not finished.is_set()
         second.cancel()
         await asyncio.gather(second, return_exceptions=True)
         await asyncio.wait_for(finished.wait(), 1)
-        assert not market.replay_requests and not market.replay_waiters
+        assert not market.replay.reads.tasks and not market.replay.reads.waiters
     finally:
         first.cancel()
         second.cancel()
@@ -517,7 +517,7 @@ async def test_real_http_disconnects_beyond_the_production_limit_leave_api_capac
         finally:
             left.put_nowait(True)
 
-    market._load_bars = slow
+    market.history._load_bars = slow
     monkeypatch.setattr(settings, "PUBLIC_SITE", True)
     # Let a loaded CI event loop enter the endpoint before testing disconnects.
     # The short expiry is exercised separately after those callers have left.
@@ -551,7 +551,7 @@ async def test_real_http_disconnects_beyond_the_production_limit_leave_api_capac
                 await asyncio.wait_for(left.get(), 2)
                 if index % 12 == 0:
                     assert (await client.get("/health")).status_code == 200
-            assert not market.bar_requests and not market.bar_waiters
+            assert not market.history.reads.tasks and not market.history.reads.waiters
             current = app.middleware_stack
             while not isinstance(current, MarketReadMiddleware):
                 current = current.app
@@ -563,7 +563,7 @@ async def test_real_http_disconnects_beyond_the_production_limit_leave_api_capac
                 )
                 assert all(response.status_code == 504 for response in responses)
                 assert (await client.get("/health")).status_code == 200
-            assert not market.bar_requests and not market.bar_waiters
+            assert not market.history.reads.tasks and not market.history.reads.waiters
             assert (await client.get("/health")).json() == {"status": "ok"}
             await asyncio.sleep(0.02)
             assert len(server.server_state.tasks) == 0

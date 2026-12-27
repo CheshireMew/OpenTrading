@@ -207,3 +207,116 @@ async def test_technical_close_drains_a_request_still_loading_history(monkeypatc
         computing.cancel()
         release.set()
         await asyncio.gather(computing, return_exceptions=True)
+
+
+@pytest.fixture
+def background_controller(tmp_path, monkeypatch):
+    from app.background_runtime import BackgroundRuntimeController, _ProcessFileLock
+    from config import settings
+
+    path = tmp_path / "worker.lock"
+    monkeypatch.setattr(settings, "BACKGROUND_RUNTIME_LOCK_PATH", path)
+    scheduler = SimpleNamespace(start=AsyncMock(), shutdown=AsyncMock())
+    background = SimpleNamespace(market_scheduler=scheduler)
+    runtime = SimpleNamespace(
+        infra=SimpleNamespace(runtime_status=Mock(), market_data=Mock()),
+        background=background, require_background=lambda: background,
+    )
+    return BackgroundRuntimeController(runtime, role="background"), _ProcessFileLock(path)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_claim_waits_for_thread_and_releases_lock(background_controller, monkeypatch):
+    from threading import Event
+
+    controller, contender = background_controller
+    entered, resume = Event(), Event()
+    acquire = controller._lock.acquire
+
+    def delayed():
+        entered.set()
+        assert resume.wait(5)
+        return acquire()
+
+    monkeypatch.setattr(controller._lock, "acquire", delayed)
+    task = asyncio.create_task(controller.start())
+    assert await asyncio.to_thread(entered.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0)
+    task.cancel()
+    resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not controller.state.owner and contender.acquire()
+    try:
+        await controller.start()
+        assert not controller.state.owner
+        await controller.shutdown()
+    finally:
+        contender.release()
+    await controller.start()
+    await controller.wait_until_started()
+    await controller.start()
+    assert controller.state.owner and not contender.acquire()
+    await controller.shutdown()
+    assert contender.acquire()
+    contender.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["mark_starting", "start", "shutdown"])
+async def test_background_releases_real_lock_after_failures(background_controller, fault):
+    from app.background_runtime import BackgroundRuntimeStatus
+
+    controller, contender = background_controller
+    infra = controller.runtime_services.infra
+    scheduler = controller.runtime_services.background.market_scheduler
+    if fault == "mark_starting":
+        infra.runtime_status.mark_starting.side_effect = RuntimeError("status")
+        with pytest.raises(RuntimeError, match="status"):
+            await controller.start()
+    elif fault == "start":
+        scheduler.start.side_effect = RuntimeError("start")
+        await controller.start()
+        await controller.wait_until_started()
+        infra.runtime_status.mark_failed.assert_called_once()
+        scheduler.shutdown.assert_awaited_once()
+    else:
+        await controller.start()
+        await controller.wait_until_started()
+        infra.market_data.shutdown.side_effect = RuntimeError("market")
+        scheduler.shutdown.side_effect = RuntimeError("scheduler")
+        infra.runtime_status.mark_stopped.side_effect = RuntimeError("status")
+        with pytest.raises(ExceptionGroup) as errors:
+            await controller.shutdown()
+        assert len(errors.value.exceptions) == 3
+        scheduler.shutdown.assert_awaited_once()
+        infra.runtime_status.mark_stopped.assert_called_once()
+    if fault != "shutdown":
+        assert controller.state.status == BackgroundRuntimeStatus.FAILED
+    assert not controller.state.owner and contender.acquire()
+    contender.release()
+
+
+@pytest.mark.asyncio
+async def test_background_shutdown_cancellation_drains_before_unlock(background_controller):
+    controller, contender = background_controller
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def stop():
+        entered.set()
+        await resume.wait()
+
+    controller.runtime_services.background.market_scheduler.shutdown.side_effect = stop
+    await controller.start()
+    await controller.wait_until_started()
+    task = asyncio.create_task(controller.shutdown())
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not contender.acquire()
+    resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert contender.acquire()
+    contender.release()

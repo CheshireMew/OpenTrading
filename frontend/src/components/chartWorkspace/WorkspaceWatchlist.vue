@@ -28,7 +28,7 @@
       <slot name="header-actions" />
       <button v-if="closable || (compact && !embedded)" class="watch-icon watch-close" type="button" :aria-label="cw('close')" :title="cw('close')" @click="emit('close')"><IconX /></button>
     </header>
-    <AppFeedback :message="pendingWatch.includes(watchlistId)?cw('pendingWatch'):''" kind="warning" :action-label="cw('retrySave')" @action="controller.persistWatch(watchSymbols)" />
+    <AppFeedback persistent :message="pendingWatch.includes(watchlistId) && !controller.saving.value.has(watchlistId) ? cw('pendingWatch') : ''" kind="warning" :action-label="cw('retrySave')" @action="controller.persistWatch(watchSymbols)" />
     <AppFeedback :message="importError" />
     <input ref="importFile" type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json" hidden @change="importList" />
     <div class="watch-rows">
@@ -108,8 +108,9 @@ function listAction(action: () => unknown) { optionsMenu.value?.close(); void ac
 const displaySymbol = (id: string) => {
   const symbol = symbolsById.value.get(id)
   if (symbol?.metadata?.display_symbol) return symbolName(symbol)
-  const ticker = symbol?.market === 'alpha' || symbol?.market === 'web3' ? symbol.name.split('/')[0] : symbol?.symbol
-  return (ticker ?? id.split(':').pop() ?? id) + (symbol?.market === 'usdm' ? '.P' : '')
+  if (symbol?.market === 'alpha') return symbol.name
+  const ticker = symbol?.market === 'web3' ? symbol.name.split('/')[0] : symbol?.symbol
+  return (ticker ?? id.split(':').pop() ?? id) + (symbol?.market === 'usdm' && !symbol.metadata?.is_delivery ? '.P' : '')
 }
 const symbolTitle = (id: string) => [displaySymbol(id), symbolTicker(symbolsById.value.get(id)), workspaceMarketLabel(id), messageText(quotes.value[id]?.basis)].filter(Boolean).join(' · ')
 const priceText = (value: unknown) => formatNumber(value, 8)

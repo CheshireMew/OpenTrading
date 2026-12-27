@@ -328,3 +328,27 @@ def test_newer_unconfirmed_archive_cannot_expose_an_older_confirmed_value(instal
     with runtime.session_scope() as session:
         raw = store.archive.read(session, "ETH/USDT", "5m", START, START, finalized_only=False)
     assert raw[0][6] is False
+
+
+def test_correction_matching_lower_series_overrides_archived_original(installed_database_runtime):
+    runtime = installed_database_runtime
+    store = KlineStore(database_runtime=runtime)
+    symbol = "ETH/USDT"
+    lower = candles()
+    corrected = aggregate_complete(lower, "5m", "15m")
+    original = [list(row) for row in corrected]
+    original[0][5] += 1
+    store.save(symbol, "15m", original)
+    assert move(runtime, 6) == len(original)
+    store.save(symbol, "5m", lower)
+    assert store.get_before(symbol, "15m", START + 2_000_000, 2) == original
+    store.save(symbol, "15m", corrected)
+    assert count_hot(runtime, "15m") == 1
+    end = START + 2_000_000
+    assert store.read_with_sources(symbol, "15m", START, end).rows == corrected
+    assert store.get_before(symbol, "15m", end, 2) == corrected
+    move(runtime, 10)
+    reopened = KlineStore(database_runtime=runtime)
+    assert reopened.get_range(symbol, "15m", START, end) == corrected
+    reopened.save(symbol, "15m", corrected)
+    assert count_hot(runtime, "15m") == 0

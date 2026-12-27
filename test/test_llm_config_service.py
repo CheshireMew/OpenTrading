@@ -58,11 +58,29 @@ def test_llm_config_blank_api_key_update_preserves_existing_key(tmp_path):
     service = LlmConfigService(tmp_path / "llm.json")
     service.save_config({"provider": "openai", "apiKey": "sk-existing"})
 
+    service.save_config({"provider": "openai", "apiKey": None})
+    assert service.read_effective_config()["apiKey"] == "sk-existing"
+
     service.save_config({"provider": "siliconflow", "apiKey": None})
     effective = service.read_effective_config()
 
     assert effective["provider"] == "siliconflow"
-    assert effective["apiKey"] == "sk-existing"
+    assert effective["apiKey"] == ""
+
+
+def test_key_is_bound_to_custom_destination_and_never_borrowed_from_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "environment-key")
+    service = LlmConfigService(tmp_path / "llm.json")
+    assert service.read_effective_config()["apiKey"] == "environment-key"
+    config = dict(provider="custom", baseUrl="https://one.example/v1", modelId="a")
+    assert not service.save_config(config)["apiKeySet"]
+    service.save_config({**config, "apiKey": "custom-secret"})
+    assert service.save_config({**config, "baseUrl": config["baseUrl"] + "/", "modelId": "b"})["apiKeySet"]
+    assert not service.save_config({**config, "baseUrl": "https://two.example"})["apiKeySet"]
+    assert not service.read_effective_config()["apiKey"]
+    service.config_path.write_text('{"provider":"custom"}', encoding="utf-8")
+    assert not service.read_effective_config()["apiKey"]
+    assert not service.read_effective_config()["baseUrl"]
 
 
 def test_llm_config_explicit_blank_key_overrides_environment_fallback(tmp_path, monkeypatch):

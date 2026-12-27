@@ -124,6 +124,47 @@ def test_latest_release_and_missed_release_agree_across_health_detail_and_score(
             assert score["missing_reason"] == ("stale" if source in missed else None)
 
 
+def test_refresh_prefers_api_falls_back_per_series_and_reports_sources(installed_database_runtime, tmp_path, monkeypatch, caplog):
+    from urllib.error import HTTPError
+    from app.infra.market_data import http
+    from app.services.market import liquidity
+    from config.settings import AppSettings
+
+    key = "b" * 32
+    config = MarketDataConfig.from_settings(AppSettings(
+        _env_file=None, FRED_API_KEY=key, MARKET_DATA_DIR=tmp_path, MARKET_DATA_MIN_FREE_BYTES=1,
+    ))
+    database = MarketHistoryDatabase(tmp_path, engine=installed_database_runtime.engine)
+    selected = {"SOFR", "DFII10", "IORB"}
+    monkeypatch.setattr(liquidity, "SOURCE_DEFINITIONS",
+                        tuple(item for item in liquidity.SOURCE_DEFINITIONS if item.indicator_id in selected))
+    monkeypatch.setattr("app.infra.market_data.fred_client.shutil.which", lambda _: None)
+    calls = []
+
+    def api(self, url, params, headers):
+        assert params["api_key"] == key
+        if params["series_id"] != "DFII10":
+            raise HTTPError(url, 403, key, {}, None)
+        return {"observations": [{"date": "2026-12-10", "value": "2.25"}]}
+
+    def csv(self, url, params, headers):
+        assert "api_key" not in params
+        calls.append(params["id"])
+        if params["id"] == "IORB":
+            raise TimeoutError(key)
+        return b"observation_date,SOFR\n2026-12-10,3.5\n"
+
+    monkeypatch.setattr(http.UrllibJsonTransport, "get_json", api)
+    monkeypatch.setattr(http.UrllibJsonTransport, "get_bytes", csv)
+    result = sync_liquidity_data(database, config)
+    assert sorted(calls) == ["IORB", "SOFR"]
+    assert result["sources"] == {"fred-api": 1, "fred-public": 1}
+    assert result["fred_api_failures"] == {"SOFR": "HTTP 403", "IORB": "HTTP 403"}
+    assert result["status"] == "warning" and result["errors"][0]["indicator_id"] == "IORB"
+    assert caplog.text.count("美元流动性刷新") == 1
+    assert key not in caplog.text and key not in str(result)
+
+
 def test_fred_public_feed_uses_working_stdlib_transport_and_keeps_injection(monkeypatch):
     from app.infra.market_data import fred_client
     from app.services.market.liquidity import PublicLiquidityClient

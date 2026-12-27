@@ -17,10 +17,37 @@ function load(name, modules) {
     id === './quoteFreshness' ? chartLoader()('quoteFreshness') :
     id === './watchlistModel' ? load('watchlistModel', {}) :
     id === './pineLibrarySyntax.mjs' ? librarySyntax : id === './pineLibraryCatalog' ? load('pineLibraryCatalog',{'./pineLibraries.mjs':libraryLinker}) :
-    id === './indicatorPreferences' ? { preferredPineSettings: () => undefined, bindIndicatorPreferences() {}, rememberChartIndicatorPreferences() {} } :
+    id === './indicatorPreferences' ? modules[id] ?? { preferredPineSettings: () => undefined, bindIndicatorPreferences() {}, rememberChartIndicatorPreferences() {} } :
     id in modules ? modules[id] : (() => { throw Error('Missing test boundary: ' + id) })(), exports)
   return exports
 }
+
+test('Hyperliquid watchlist round trips keep builder and spot IDs and never substitute a stock',()=>{
+  const {importWatchlist, watchlistText}=load('watchlistModel',{})
+  const catalog=[
+    {id:'yahoo:stock:TSLA',symbol:'TSLA',market:'stock',exchange:'NASDAQ'},
+    {id:'hyperliquid:usdm:io:TSLA',symbol:'io:TSLA',market:'usdm',exchange:'hyperliquid'},
+    {id:'hyperliquid:spot:@107',symbol:'HYPEUSDC',market:'spot',exchange:'hyperliquid'},
+  ]
+  const imported=importWatchlist('HYPERLIQUID:io:TSLA.P,HYPERLIQUID:HYPEUSDC',catalog,'Markets')
+  const expected=catalog.slice(1).map(s=>s.id)
+  assert.deepEqual(imported.data.symbols,expected)
+  assert.deepEqual(importWatchlist(watchlistText(imported.data,catalog),catalog,'Markets').data.symbols,expected)
+  assert.throws(()=>importWatchlist('hyperliquid:usdm:xyz:TSLA',catalog,'Markets'),/watchImportUnknown/)
+})
+
+test('native watchlist IDs cannot switch markets or exchanges while a catalog is incomplete', () => {
+  const { importWatchlist } = load('watchlistModel', {})
+  const spot = { id: 'binance:spot:ETHUSDC', symbol: 'ETHUSDC', market: 'spot', exchange: 'binance' }
+  const contract = { ...spot, id: 'binance:usdm:ETHUSDC', market: 'usdm' }
+  for (const missing of [contract.id, 'opentrading:' + contract.id, 'okx:spot:ETH-USDC']) {
+    const json = JSON.stringify({ format: 'opentrading-watchlist', version: 1, name: 'Pairs', data: { symbols: [spot.id, missing] } })
+    assert.throws(() => importWatchlist(json, [spot], 'Pairs'),
+      error => error.message === 'watchImportUnknown' && error.symbols[0] === missing)
+  }
+  assert.deepEqual(importWatchlist('BINANCE:USDM:ETHUSDC,heimdall:binance:spot:ETHUSDC', [spot, contract], 'Pairs').data.symbols,
+    [contract.id, spot.id])
+})
 
 test('TradingView stock aliases retain their exchange and never select a same-name crypto asset',()=>{
   const {importWatchlist}=load('watchlistModel',{})
@@ -163,6 +190,7 @@ function indicatorWorkspace() {
   const current = vue.shallowRef(workspace)
   const handlers = new Map()
   const { createWorkspaceIndicators, watchWorkspaceIndicators } = load('workspaceIndicators', {
+    './indicatorPreferences': load('indicatorPreferences', { '@/utils/storage': { getLocalStorage: () => null } }),
     '@luxalgo/vela/plugin': { registerStatePersistence: handler => handlers.set(handler.key, handler) },
   })
   const controller = createWorkspaceIndicators({ workspace: current, onError: error => errors.push(error) })
@@ -461,6 +489,35 @@ test('a newer quote failure retains the last price and its observation timestamp
   } finally {lists.dispose()}
 })
 
+test('Binance watchlist saves and restores exact venue IDs across quotes, contracts and delivery dates', async () => {
+  const {importWatchlist,watchlistText}=load('watchlistModel',{})
+  const catalog = ['spot:ETHUSDC','usdm:ETHUSDC','spot:ETHBTC','spot:BTCU','coinm:BTCUSD_PERP',
+    'coinm:BTCUSD_270326','usdm:BTCUSDT_270625','alpha:ALPHA_1USDC'].map(value => {
+      const [market,symbol] = value.split(':')
+      return {id:'binance:'+value,market,symbol,exchange:'binance',metadata:{is_delivery:/_\d{6}$/.test(symbol)}}
+    })
+  const keys = catalog.map(s=>s.id)
+  let saved
+  const lists = watchlists({
+    save: async (kind,id,body) => {
+      assert.equal(kind,'watchlists')
+      saved = {id, ...JSON.parse(JSON.stringify(body)), version:2}
+      return saved
+    },
+    quotes: async () => [],
+  })
+  try {
+    await lists.initialize([{id:'default', name:'Markets', version:1, data:{symbols:[]}}])
+    await lists.persistWatch(keys)
+    await lists.initialize([saved])
+    assert.deepEqual(lists.watchSymbols.value,keys)
+    const text = watchlistText(saved.data,catalog)
+    assert.ok(text.includes('BINANCE:ETHUSDC,BINANCE:ETHUSDC.P'))
+    assert.ok(!text.includes('270625.P'))
+    assert.deepEqual(importWatchlist(text,catalog,'Markets').data.symbols,keys)
+  } finally { lists.dispose() }
+})
+
 test('watchlist rename and content edits use the same versioned save queue', async () => {
   const pending = deferred(), calls = []
   const lists = watchlists({
@@ -504,6 +561,7 @@ test('the other workspace keeps the selected watchlist and waits for edits to sa
     chart.watchlistId.value = 'rates'
     assert.equal(observation.watchlistId.value, 'rates')
     const edit = chart.persistWatch(['BTC'])
+    assert.equal(observation.saving.value.has('rates'), true)
     chart.dispose()
     const reloading = observation.loadWatchlists()
     await tick()
@@ -515,6 +573,7 @@ test('the other workspace keeps the selected watchlist and waits for edits to sa
     assert.deepEqual(observation.watchSymbols.value, ['BTC'])
     assert.equal(observation.watchlist.value.version, 2)
     assert.deepEqual(observation.pendingWatch.value, [])
+    assert.equal(observation.saving.value.size, 0)
   } finally {
     chart.dispose()
     observation.dispose()
@@ -566,6 +625,24 @@ test('layout save acknowledges only its captured snapshot while retaining edits 
   assert.deepEqual(drafts.at(-1).value, { version: 2, base: { value: 1 }, data: { value: 2 }, pending: true })
   state.dispose()
 })
+test('opening a non-default layout recovers its pending drawing before a viewport edit', async () => {
+  const docs=[{id:'B',version:1,data:{}},{id:'A',version:2,data:{lines:[],zoom:2}}]
+  const draft={pending:true,version:1,base:{lines:[],zoom:1},data:{lines:[{id:'line'}],zoom:1}}
+  let view={}, saved
+  const {createWorkspaceLayouts}=load('workspaceLayouts',{
+    './api':{chartApi:{documents:async()=>docs,save:async(_,id,body)=>{saved=body;return {id,version:3,data:body.data}}}},
+    './layoutMerge':load('layoutMerge',{}),'./legacyState':{migrateWorkspaceState:v=>v},
+    './drafts':{readDraft:async key=>key==='layout:A'?draft:undefined,writeDraft:async()=>{}}
+  })
+  const layouts=createWorkspaceLayouts({snapshot:()=>view,apply:value=>{view=value},onError:e=>{throw e}})
+  try{
+    await layouts.initialize(docs);await layouts.switchLayout('A')
+    assert.deepEqual(view,{lines:[{id:'line'}],zoom:2})
+    view.zoom=3;await layouts.saveNow()
+    assert.deepEqual(saved.data,{lines:[{id:'line'}],zoom:3})
+  }finally{layouts.dispose()}
+})
+
 test('late layout selection cannot overwrite a more recent selection', async () => {
   const old = deferred(), latest = deferred()
   let calls = 0
@@ -613,6 +690,53 @@ function automaticLayout(api, localDraft) {
     requestName: async () => 'copy', onError: error => errors.push(error) })
   return { controller, errors, drafts, view: () => view, change: change => { change(view); controller.dirty() } }
 }
+
+test('initial layout restore keeps early edits, merges untouched fields and saves only actual changes', async () => {
+  const base = { state: { charts: [{ id: 'main', symbol: 'BTC', timeframe: '60', indicators: [] }] }, bottomTab: '', rightWidth: 320 }
+  const saved = clone(base)
+  saved.rightWidth = 410
+  saved.state.charts[0].indicators.push({id:'saved'})
+  const server = layoutServer(saved)
+  const state = automaticLayout(server.api)
+  Object.assign(state.view(), clone(base))
+  state.controller.beginRestore()
+  state.change(view => { view.bottomTab = 'editor'; view.state.charts[0].timeframe = '15' })
+  state.controller.beginRestore()
+  const applying = state.controller.initialize([server.latest()])
+  state.view().state.charts[0].indicators.push({id:'early'})
+  await applying
+  assert.equal(state.view().rightWidth,410)
+  assert.equal(state.view().bottomTab,'editor')
+  assert.equal(state.view().state.charts[0].timeframe,'15')
+  assert.deepEqual(state.view().state.charts[0].indicators,[{id:'early'},{id:'saved'}])
+  assert.equal(server.calls.length,1)
+  assert.deepEqual(server.latest().data,state.view())
+  const reopened=automaticLayout(server.api)
+  reopened.controller.beginRestore()
+  await reopened.controller.initialize([server.latest()])
+  assert.deepEqual(reopened.view(),state.view())
+  assert.equal(server.calls.length,1)
+  state.controller.dispose(); reopened.controller.dispose()
+})
+
+test('first bars do not reset saved zoom, while an early pan survives layout restore',async()=>{
+  const layout=from=>({state:{charts:[{id:'main',symbol:'BTC',timeframe:'60',
+    ext:{'opentrading.viewport':from==null?null:{range:{from,to:from+10}}}}]}})
+  for(const pan of [false,true]){
+    const server=layoutServer(layout(15)),state=automaticLayout(server.api)
+    Object.assign(state.view(),layout(null))
+    state.controller.beginRestore()
+    Object.assign(state.view(),layout(5))
+    if(pan){
+      state.controller.beginViewportEdit()
+      Object.assign(state.view(),layout(9))
+    }
+    await state.controller.initialize([server.latest()])
+    assert.deepEqual(state.view().state,layout(pan?9:15).state)
+    assert.equal(server.calls.length,pan?1:0)
+    state.controller.dispose()
+  }
+})
 
 test('two windows merge separate layout edits automatically and current changes win on the same field', async () => {
   const server = layoutServer({ rightWidth: 300, rightOpen: true, bottomHeight: 340 })

@@ -10,7 +10,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from config.market_data import MarketDataConfig
-from app.infra.persistence.market.history.artifacts import storage_item
+from app.infra.persistence.market.history.artifacts import storage_items
 from app.infra.persistence.market.history.capacity import ManagedStorage, OPERATION_MANIFEST
 
 
@@ -88,11 +88,11 @@ class ArtifactPublisher:
         export_path = destination.with_suffix(f".{export}") if export else None
         paths = [path for path in (destination, export_path) if path is not None]
         def inventory():
-            return [storage_item(path, artifact_class) for path in paths if path.is_file()]
+            return storage_items(paths, artifact_class)
         if any(not path.exists() for path in paths):
             operation_path = self.storage.operation_directory(producer, operation_id)
             def failed():
-                return inventory() + [storage_item(path, "temporary") for path in operation_path.glob("*.tmp") if path.is_file()]
+                return inventory() + storage_items(operation_path.glob("*.tmp"), "temporary")
             with self.operation(producer, operation_id, estimated_peak_bytes,
                                 inventory=inventory, failure_inventory=failed) as operation:
                 self.parquet(frame, destination, metadata, operation)

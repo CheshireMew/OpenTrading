@@ -3,9 +3,9 @@ import { BASE } from '@/api/workspaceRequest'
 import {isTickTimeframe} from './intervals.mjs'
 
 export type MarketBarMessage = { type: 'bar'; symbol: string; timeframe: string; bar: OHLCV; live?: boolean; observed_at?: number }
-export type MarketStatusMessage = { type: 'status'; symbol: string; timeframe: string; status: string; error?: string; retryable?: boolean }
+export type MarketStatusMessage = { type: 'status'; symbol: string; timeframe: string; status: string; error?: string; code?: string; retryable?: boolean }
 type Listener = { bar: (message: MarketBarMessage) => void; status: (message: MarketStatusMessage) => void; reset: () => void }
-type Channel = { symbol: string; timeframe: string; generation: number; sequence: number; listeners: Set<Listener>; status?: MarketStatusMessage; retry?: ReturnType<typeof setTimeout> }
+type Channel = { symbol: string; timeframe: string; generation: number; sequence: number; sentAtRelease?: number; listeners: Set<Listener>; status?: MarketStatusMessage; retry?: ReturnType<typeof setTimeout> }
 
 // One browser connection for all chart hosts. A provider owns its listeners,
 // never the shared socket; hiding or destroying one chart cannot stop another.
@@ -14,13 +14,14 @@ export function createMarketStream() {
   let socket: WebSocket | undefined, retry: ReturnType<typeof setTimeout> | undefined
   let idleClose: ReturnType<typeof setTimeout> | undefined
   let connectingTimeout: ReturnType<typeof setTimeout> | undefined
-  let generation = 0, reconnects = 0, connected = false
+  let generation = 0, reconnects = 0, connected = false, releases = 0
   const notify = (channel: Channel, action: (listener: Listener) => void) => {
     for (const listener of [...channel.listeners]) {
       try { action(listener) } catch (error) { console.error('Chart stream listener failed', error) }
     }
   }
   const send = (type: string, channel: Channel) => {
+    if (type === 'subscribe') channel.sentAtRelease = releases
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type, symbol: channel.symbol, timeframe: channel.timeframe, generation: channel.generation }))
   }
   function connect() {
@@ -40,7 +41,7 @@ export function createMarketStream() {
       clearTimeout(connectingTimeout); connectingTimeout = undefined
       const reconnect = connected; connected = true
       for (const channel of channels.values()) {
-        channel.generation = ++generation; channel.sequence = 0
+        channel.generation = ++generation; channel.sequence = 0; channel.status = undefined
         if (reconnect) notify(channel, listener => listener.reset())
         send('subscribe', channel)
       }
@@ -65,7 +66,13 @@ export function createMarketStream() {
         notify(channel, listener => listener.bar(message as MarketBarMessage))
       } else if (message.type === 'status') {
         channel.status = message as MarketStatusMessage
-        if (message.retryable) {
+        if (message.code === 'subscription_limit') {
+          // A release can cross the rejection on the wire. Otherwise wait for a free slot.
+          if (channel.sentAtRelease !== releases) {
+            refresh(channel.symbol, channel.timeframe)
+            return
+          }
+        } else if (message.retryable) {
           channel.retry = setTimeout(() => {
             if (socket === current && channel.listeners.size && envelope.generation === channel.generation) {
               refresh(channel.symbol, channel.timeframe)
@@ -107,7 +114,16 @@ export function createMarketStream() {
       if (released) return
       released = true
       channel!.listeners.delete(listener)
-      if (!channel!.listeners.size) { clearTimeout(channel!.retry); send('unsubscribe', channel!); channels.delete(key) }
+      if (!channel!.listeners.size) {
+        clearTimeout(channel!.retry)
+        channels.delete(key)
+        if (channel!.status?.code !== 'subscription_limit') {
+          send('unsubscribe', channel!)
+          releases++
+          const next = [...channels.values()].find(item => item.status?.code === 'subscription_limit')
+          if (next) refresh(next.symbol, next.timeframe)
+        }
+      }
       if (!channels.size) {
         clearTimeout(retry); retry = undefined
         // A warm market switch briefly releases its old channel before attaching

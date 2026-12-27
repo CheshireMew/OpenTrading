@@ -8,6 +8,7 @@ const createWatchlistState = () => ({
   watchlists: ref<WorkspaceDocument[]>([]),
   selectedId: ref<string | null>(null),
   pendingWatch: ref<string[]>([]),
+  saving: ref(new Map<string, number>()),
   quotes: ref<Record<string, ChartQuote>>({}),
   saveQueue: Promise.resolve(),
 })
@@ -74,6 +75,8 @@ export function createWorkspaceWatchlists(deps: {
       list.data[field] = Object.fromEntries(Object.entries(list.data[field] as Record<string,string>).filter(([id]) => items.includes(id)))
     pendingWatch.value = [...new Set([...pendingWatch.value, list.id])]
     const data = { ...list.data }
+    const saving = state.saving.value
+    saving.set(list.id, (saving.get(list.id) ?? 0) + 1)
     const operation = state.saveQueue.then(async () => {
       await writeDraft('watch:' + list.id, { version: list.version, data, pending: true })
       try {
@@ -86,7 +89,11 @@ export function createWorkspaceWatchlists(deps: {
       } catch (error) { if (!disposed) deps.onError(error) }
     })
     state.saveQueue = operation.catch(deps.onError)
-    await operation
+    try { await state.saveQueue } finally {
+      const remaining = (saving.get(list.id) ?? 1) - 1
+      if (remaining) saving.set(list.id, remaining)
+      else saving.delete(list.id)
+    }
   }
   const removeWatch = (id: string) => void persistWatch(watchSymbols.value.filter(key => key !== id))
   function moveWatch(index: number, groupId?: string) {
@@ -223,7 +230,7 @@ export function createWorkspaceWatchlists(deps: {
   function pause() { paused = true; quoteEpoch++; clearTimeout(timer); quoteRequest?.abort() }
   function resume() { if (!disposed && paused) { paused = false; void refreshQuotes() } }
   function dispose() { disposed = true; quoteEpoch++; clearTimeout(timer); quoteRequest?.abort(); stopWatch() }
-  return { watchlists, watchlistId, watchlist, watchSymbols, pendingWatch, quotes, dragIndex, managing, deleteWatchlist,
+  return { watchlists, watchlistId, selectedId, watchlist, watchSymbols, pendingWatch, saving: state.saving, quotes, dragIndex, managing, deleteWatchlist,
     settings, setSort, setColumns, addGroup, renameGroup, removeGroup, assignGroup, cycleFlag, createList, copyWatchlist,
     persistWatch, removeWatch, moveWatch, newWatchlist, renameWatchlist, refreshQuotes, receiveQuote, initialize, loadWatchlists, restoreSelection, pause, resume, dispose }
 }

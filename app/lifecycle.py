@@ -6,7 +6,9 @@ from datetime import datetime, timezone
 
 from app.background_runtime import BackgroundRuntimeController, BackgroundRuntimeStatus
 from app.infra.async_cleanup import AsyncCleanup
+from app.infra.market_data.alphapilot import AlphaPilotSync
 from app.product import APP_VERSION
+from app.services.runtime_health import component_status
 from app.runtime import AppRuntimeServices, RuntimeRole, runtime_role_has_target
 from app.runtime import build_app_runtime_services
 from config import settings
@@ -67,12 +69,15 @@ async def lifespan(app):
     app.state.background_runtime = None
     app.state.runtime_services = await asyncio.to_thread(build_app_runtime_services, role)
     app.state.background_services_task = None
+    app.state.alphapilot_sync = AlphaPilotSync()
     try:
         await _init_db_async(app)
         if getattr(app.state, "remote_data", None) is not None:
             app.state.runtime_services.require_api().market.binance_intel.remote = app.state.remote_data
             await app.state.remote_data.start()
         await app.state.runtime_services.start()
+        if runtime_role_has_target(role, "api"):
+            app.state.alphapilot_sync.start()
         app.state.background_services_task = (
             asyncio.create_task(_start_background_services(app, app.state.runtime_services))
             if runtime_role_has_target(role, "background")
@@ -82,6 +87,7 @@ async def lifespan(app):
     finally:
         remote_data = getattr(app.state, "remote_data", None)
         actions = [
+            ("alphapilot-sync", app.state.alphapilot_sync.close),
             ("background-startup", lambda: _cancel_task(getattr(app.state, "background_services_task", None))),
             ("background-services", lambda: _shutdown_background_services(app)),
             ("runtime-services", lambda: _shutdown_runtime_services(app)),
@@ -135,6 +141,11 @@ def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[
         return response("unhealthy", 503, "Background runtime failed")
 
     runtime_services = getattr(app.state, "runtime_services", None)
+    monitors = getattr(runtime_services, "monitor_health", lambda: {})()
+    if monitors:
+        components["monitors"] = monitors
+        if any(row["status"] in {"failed", "overdue", "stopped"} for row in monitors.values()):
+            return response("unhealthy", 503, "A monitoring task failed, stopped or is overdue")
     api_runtime = getattr(runtime_services, "api", None) if runtime_services is not None else None
     market_runtime = getattr(api_runtime, "market", None) if api_runtime is not None else None
     binance_snapshot = getattr(market_runtime, "binance_snapshot", None) if market_runtime is not None else None
@@ -160,32 +171,32 @@ def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[
             components["background_runtime"] = "missing"
             return response("unhealthy", 503, "Background worker has not reported readiness")
 
-        age_seconds = max(
-            0.0,
-            (
-                datetime.now(timezone.utc).replace(tzinfo=None)
-                - worker.heartbeat_at
-            ).total_seconds(),
-        )
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+
+        def assess(row):
+            return component_status(row.component, row.status, row.heartbeat_at,
+                                    row.last_success_at, row.next_run_at, now)
+
+        age_seconds = max(0.0, (now - worker.heartbeat_at).total_seconds())
+        worker_status = assess(worker)
+        indicator_status = assess(indicators) if indicators is not None else "missing"
         components["background_runtime"] = {
-            "status": worker.status,
+            "status": worker_status,
             "heartbeatAgeSeconds": round(age_seconds, 3),
         }
         if indicators is not None:
             components["market_indicators"] = {
-                "status": indicators.status,
+                "status": indicator_status,
                 "lastSuccessAt": indicators.last_success_at.isoformat() if indicators.last_success_at else None,
                 "lastFailureAt": indicators.last_failure_at.isoformat() if indicators.last_failure_at else None,
                 "nextRunAt": indicators.next_run_at.isoformat() if indicators.next_run_at else None,
                 "errorCode": indicators.error_code,
             }
-        if worker.status != "ready" or age_seconds > settings.BACKGROUND_HEARTBEAT_STALE_SECONDS:
+        if worker_status != "ready":
             return response("unhealthy", 503, "Background worker is not ready or its heartbeat is stale")
-        if not settings.uses_remote_data and (
-            indicators is None
-            or indicators.last_success_at is None
-            or indicators.status not in {"ready", "running"}
-        ):
+        if not settings.uses_remote_data and indicator_status == "stale":
+            return response("unhealthy", 503, "Market indicator collection is overdue")
+        if not settings.uses_remote_data and indicator_status not in {"ready", "running"}:
             return response("unhealthy", 503, "Initial market indicator collection has not succeeded")
 
     if settings.uses_remote_data:
@@ -204,4 +215,6 @@ def build_health_payload(app, *, include_background: bool = True) -> tuple[dict[
             components["liquidity"] = {"status": "degraded", "error": "health_read_failed"}
         if components["liquidity"]["status"] != "ready":
             return response("degraded", 200, "Dollar liquidity data needs attention")
+    if any(row["status"] == "degraded" for row in monitors.values()):
+        return response("degraded", 200, "A monitoring task needs attention")
     return response("healthy", 200)

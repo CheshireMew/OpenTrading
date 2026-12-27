@@ -367,13 +367,32 @@ for (const name of files) {
   for (const bar of ['b', 'bar']) {
     const before = `        const hY = snapY(coords.priceToY(${bar}.high, pane.scale, pane.bounds), coords.dpr);
         const lY = snapY(coords.priceToY(${bar}.low, pane.scale, pane.bounds), coords.dpr);`
-    const after = `        const highY = snapY(coords.priceToY(${bar}.high, pane.scale, pane.bounds), coords.dpr);
+    const normalized = `        const highY = snapY(coords.priceToY(${bar}.high, pane.scale, pane.bounds), coords.dpr);
         const lowY = snapY(coords.priceToY(${bar}.low, pane.scale, pane.bounds), coords.dpr);
         const hY = Math.min(highY, lowY);
         const lY = Math.max(highY, lowY);`
+    const after = normalized.replace('Math.max(highY, lowY)', `${bar}.high === ${bar}.low ? hY + 1 / coords.dpr : Math.max(highY, lowY)`)
     if (source.includes(after)) continue
-    if (!source.includes(before)) throw new Error(`Unexpected Vela candle wick bounds: ${name}`)
-    source = source.replace(before, after)
+    const current = source.includes(normalized) ? normalized : before
+    if (!source.includes(current)) throw new Error(`Unexpected Vela candle wick bounds: ${name}`)
+    source = source.replace(current, after)
+  }
+  // A flat bar still represents a real time slot. Full candles already
+  // have a one-device-pixel minimum body. Keep compressed bars visible too.
+  for (const [before, after, count] of [
+    ['if (!bar || bar.high <= bar.low) continue;', 'if (!bar || bar.high < bar.low) continue;', 2],
+    ['if (!b || b.high <= b.low) continue;', 'if (!b || b.high < b.low) continue;', 3],
+    ['b.rect(s.x - 0.5, hY, 1, yOf(s.lo) - hY, c);',
+      'b.rect(s.x - 0.5, hY, 1, s.hi === s.lo ? 1 / coords.dpr : yOf(s.lo) - hY, c);', 1],
+    ['ctx.lineTo(x, yOf(s.lo));', 'ctx.lineTo(x, yOf(s.lo) + (s.hi === s.lo ? 1 / coords.dpr : 0));', 1],
+    ['b.rect(x - 0.5, hY, 1, lY - hY, c);\n      if (drawTicks)',
+      'b.rect(x - 0.5, hY, 1, bar.high === bar.low ? 1 / coords.dpr : lY - hY, c);\n      if (drawTicks)', 1],
+    ['ctx.lineTo(x, lY);\n      if (drawTicks)',
+      'ctx.lineTo(x, b.high === b.low ? hY + 1 / coords.dpr : lY);\n      if (drawTicks)', 1],
+  ]) {
+    if (source.split(after).length === count + 1) continue
+    if (source.split(before).length !== count + 1) throw new Error(`Unexpected Vela flat bar: ${name} ${before}`)
+    source = source.replaceAll(before, after)
   }
   // Every Vela constructor registers its built-ins. Keep the app's extended
   // MA/EMA descriptors when another chart is created in the same session.

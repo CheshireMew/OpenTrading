@@ -1,7 +1,7 @@
 import type {BarRange,DataProvider,OHLCV,Vela} from '@luxalgo/vela'
 import type {ChartCell,VelaWorkspace} from '@luxalgo/vela/workspace'
 import type {ChartBar,ChartSymbol} from './api'
-import {fromVela,timeframes,velaSymbol} from './provider'
+import { fromVela, timeframes, velaSymbol } from './marketIdentity'
 import {aggregateMinute,periodStart} from './replayModel'
 import {candleOffset, replaySourceTimeframe} from './intervals.mjs'
 

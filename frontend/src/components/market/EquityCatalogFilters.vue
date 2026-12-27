@@ -43,6 +43,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { equityAssetTypes, equityPlatforms as platforms, equityPlatformLabel as platformName } from '@/modules/market/equityCatalog'
 
 const props = defineProps<{ id: string; variant: 'bar' | 'sidebar'; spotCount: number | null; perpetualCount: number | null }>()
 const platform = defineModel<string>('platform', { required: true })
@@ -50,11 +51,9 @@ const assetType = defineModel<string>('assetType', { required: true })
 const tradingType = defineModel<string>('tradingType', { required: true })
 const sharedOnly = defineModel<boolean>('sharedOnly', { required: true })
 const { t } = useI18n()
-const platforms = ['binance', 'okx', 'bitget']
-const platformName = (value: string) => value === 'binance' ? t('equities.binance') : value === 'okx' ? 'OKX' : 'Bitget'
 const assetOptions = computed(() => [
   { id: 'all', label: t('equities.allAssets') },
-  ...['stock', 'etf', 'index', 'unknown'].map(id => ({ id, label: t(`equities.${id}`) })),
+  ...equityAssetTypes.map(id => ({ id, label: t(`equities.${id}`) })),
 ])
 const tradingOptions = computed(() => [
   { id: 'all', label: t('equities.allTradingShort'), count: null },

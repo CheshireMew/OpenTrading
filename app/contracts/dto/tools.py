@@ -8,12 +8,15 @@ from app.contracts.tools import ComparePairsCommand, DcaStrategyKey, SimulateDca
 
 
 class DCAHistoryPointResponse(BaseModel):
+    execution_time: str | None = None
     date: str
     price: float
     invested: float
     value: float
     coins: float
-    roi: float
+    roi: float | None
+    gross_invested: float | None = None
+    total_withdrawn: float | None = None
     avg_cost: float
 
 
@@ -33,7 +36,9 @@ class DCAResponse(BaseModel):
     total_invested: float
     final_value: float
     total_coins: float
-    roi: float
+    roi: float | None
+    gross_invested: float | None = None
+    total_withdrawn: float | None = None
     average_cost: float
     profit_loss: float
     current_price: float

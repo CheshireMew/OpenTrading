@@ -71,7 +71,7 @@ async def test_background_alert_reservations_survive_full_chart_capacity(tmp_pat
     market = ChartWorkspaceMarket(None, None)
     async def pump(*args):
         await asyncio.Future()
-    market._pump = pump
+    market.streams._pump = pump
     repo = WebPushRepository(tmp_path)
     body, _, _ = fixture_body()
     repo.save("device-a", "a"*64, body)
@@ -84,7 +84,7 @@ async def test_background_alert_reservations_survive_full_chart_capacity(tmp_pat
         await runtime.refresh()
         await asyncio.sleep(0)
         symbol = body.rules[0].symbol
-        assert (symbol, "1m") in market.channels
+        assert (symbol, "1m") in market.streams.channels
         for i in range(127):
             market.subscribe_alert("monitor"+str(i), "1m", asyncio.Queue())
         with pytest.raises(ValueError):
@@ -214,15 +214,15 @@ def test_web_push_payload_is_really_encrypted_and_vapid_signed_without_sending_t
 
 def test_push_http_routes_scope_each_device_and_disable_all_its_server_rules(tmp_path):
     body, _, _ = fixture_body()
-    runtime = WebPushRuntime(tmp_path, None, subject="mailto:push@example.invalid")
 
     class Market:
         async def resolve(self, symbol):
             return symbol
 
+    runtime = WebPushRuntime(tmp_path, Market(), subject="mailto:push@example.invalid")
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[services] = lambda: SimpleNamespace(push=runtime, market=Market())
+    app.dependency_overrides[services] = lambda: SimpleNamespace(push=runtime)
     device = "01234567-1234-1234-1234-012345678901"
     path = "/chart-workspace/push/devices/" + device
     with TestClient(app) as client:
@@ -565,7 +565,7 @@ def test_technical_push_http_accepts_saved_script_snapshots_checks_all_targets_a
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
     app.add_middleware(PublicRequestMiddleware)
-    app.dependency_overrides[services] = lambda: SimpleNamespace(push=runtime, market=market)
+    app.dependency_overrides[services] = lambda: SimpleNamespace(push=runtime)
     path = "/api/v1/chart-workspace/push/devices/01234567-1234-1234-1234-012345678901"
     headers = {"Authorization": "Bearer " + "a" * 64}
     with TestClient(app) as client:

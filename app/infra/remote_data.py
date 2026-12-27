@@ -70,7 +70,7 @@ class RemoteDataSource:
         try:
             await asyncio.wait_for(self.update(), timeout=20)
         except TimeoutError:
-            LOGGER.warning("remote_data_startup_pending source=%s; using saved snapshots", self.origin)
+            LOGGER.warning("remote_data_startup_pending; using saved snapshots")
         self.periodic = asyncio.create_task(self._run(), name="remote-data-periodic-update")
 
     async def _run(self):
@@ -78,8 +78,8 @@ class RemoteDataSource:
             await self.sleep(self.refresh_seconds)
             try:
                 await self.update()
-            except Exception:
-                LOGGER.exception("remote_data_periodic_update_failed")
+            except Exception as exc:
+                LOGGER.warning("remote_data_periodic_update_failed error=%s", type(exc).__name__)
 
     async def update(self):
         requests = []
@@ -158,13 +158,13 @@ class RemoteDataSource:
         ):
             task = self.inflight.get(key)
             if task is None:
-                task = asyncio.create_task(self._fetch(key, method, url, body), name="remote-data-update")
+                task = asyncio.create_task(self._fetch(key, method, url, body, route_name), name="remote-data-update")
                 self.inflight[key] = task
                 task.add_done_callback(lambda done: self.inflight.pop(key, None))
             return await asyncio.shield(task)
         return snapshot
 
-    async def _fetch(self, key, method, url, body):
+    async def _fetch(self, key, method, url, body, route_name):
         if self.client is None:
             self.client = httpx.AsyncClient(
                 timeout=httpx.Timeout(90, connect=8),
@@ -202,7 +202,7 @@ class RemoteDataSource:
             await asyncio.to_thread(self.cache.save, key, content, headers, now)
             return RemoteSnapshot(content, headers, now, now, None)
         except (httpx.HTTPError, ValueError) as exc:
-            LOGGER.warning("remote_data_update_failed url=%s error=%s", url, type(exc).__name__)
+            LOGGER.warning("remote_data_update_failed route=%s error=%s", route_name, type(exc).__name__)
             message = "服务器数据更新失败，保留上次结果；稍后自动重试。"
             await asyncio.to_thread(self.cache.failed, key, message, self.clock())
             return (await asyncio.to_thread(self.cache.get, key)

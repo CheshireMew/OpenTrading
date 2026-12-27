@@ -6,6 +6,10 @@ from typing import TYPE_CHECKING, Any
 from app.contracts.dto.binance.page import (
     BinanceBreakoutMonitorResponse,
     BinanceMarketPageResponse,
+    BinanceMarketPairsResponse,
+    BinanceMarketScoresResponse,
+    BinanceLinkageRequest,
+    BinanceLinkageResponse,
 )
 from app.contracts.dto.market_history import MarketHistoryResponse
 from app.infra.executor import run_compute
@@ -15,12 +19,15 @@ from utils.logger import logger
 from .binance_breakout_monitor import BinanceBreakoutMonitor
 from .binance_contract_oi_enricher import BinanceContractOpenInterestEnricher
 from .binance_market_board_builder import BinanceMarketBoardBuilder
+from .binance_market_pairs import load_market_pairs
+from .binance_market_scores import BinanceMarketScores
 from .binance_market_page_state import BinanceMarketPageState, PageKey
 from .binance_spot_market import BinanceSpotMarketService
 from .binance_usdm_market import BinanceUsdmMarketService
 
 if TYPE_CHECKING:
     from .binance_market_snapshot_service import BinanceMarketSnapshotService
+    from .equity_catalog_service import EquityCatalogService
 
 
 class BinanceMarketPageService:
@@ -30,13 +37,18 @@ class BinanceMarketPageService:
         spot: BinanceSpotMarketService,
         usdm: BinanceUsdmMarketService,
         snapshot_service: BinanceMarketSnapshotService,
+        equity_catalog: EquityCatalogService | None = None,
+        windows=None,
+        window_store=None,
     ) -> None:
         self.spot = spot
         self.usdm = usdm
         self.snapshot_service = snapshot_service
+        self.equity_catalog = equity_catalog
         self.breakout_monitor = BinanceBreakoutMonitor(self._get_market_klines)
         self.board_builder = BinanceMarketBoardBuilder()
         self.oi_enricher = BinanceContractOpenInterestEnricher(usdm)
+        self.scores = BinanceMarketScores(spot, usdm, windows=windows, store=window_store, oi=self.oi_enricher)
         self.state = BinanceMarketPageState()
         self._refresh_event: asyncio.Event | None = None
         self._refresh_task: asyncio.Task[None] | None = None
@@ -52,6 +64,7 @@ class BinanceMarketPageService:
 
     async def shutdown(self) -> None:
         self._running = False
+        await self.scores.shutdown()
         computations, self._computations = list(self._computations.values()), {}
         for computation in computations:
             computation.cancel()
@@ -63,6 +76,37 @@ class BinanceMarketPageService:
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+    async def get_pairs(self) -> BinanceMarketPairsResponse:
+        # Limit the monitor before turnover checks and scoring. Both venues
+        # remain available for the separate spot and futures filters.
+        result = await load_market_pairs(self.spot, self.usdm, usdt_monitor=True, equity_catalog=self.equity_catalog)
+        self.scores.update_pairs(result)
+        return result
+
+    def get_scores(
+        self, since: int, *, min_change_pct: float, view_id: str, asset_class: str, priority: tuple[str, ...],
+    ) -> BinanceMarketScoresResponse:
+        return self.scores.changes(
+            since, min_change_pct=min_change_pct, view_id=view_id, asset_class=asset_class, priority=priority,
+        )
+
+    async def get_linkage(self, request: BinanceLinkageRequest, *, listed_only: bool) -> BinanceLinkageResponse:
+        scores = self.scores
+        keys = request.keys
+        unknown = []
+        if listed_only and keys:
+            # Only the currently listed monitor universe can trigger upstream history work.
+            allowed = scores.monitor_keys()
+            if not allowed:
+                await self.get_pairs()
+                allowed = scores.monitor_keys()
+            unknown = list(dict.fromkeys(key for key in keys if key not in allowed))
+            keys = list(dict.fromkeys(key for key in keys if key in allowed))
+        result = await scores.linkage.snapshot(keys, request.since, shapes=request.shapes)
+        if unknown:
+            return result.model_copy(update={"insufficient": [*result.insufficient, *unknown]})
+        return result
 
     async def get_page(
         self,

@@ -1,9 +1,9 @@
 import { type Ref } from 'vue'
 import { type VelaWorkspace } from '@luxalgo/vela/workspace'
-import { fromVela, velaSymbol } from './provider'
+import { fromVela, velaSymbol } from './marketIdentity'
 import { stableTemplateStudies } from './indicatorTemplates'
 import { type createWorkspaceReplay } from './workspaceReplay'
-import { DIRECT_CHART_MOTION, separateVolumePane } from './workspaceChartCells'
+import { DIRECT_CHART_MOTION, separateVolumePane } from './chartSetup'
 
 export function createWorkspaceState(deps: {
   workspace: Ref<VelaWorkspace | undefined>

@@ -3,13 +3,26 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from app.services.market.symbol_catalog import resolve_market_asset
+from app.contracts.tools import validate_dca_options
+from app.infra.executor import check_external_cancellation
+from app.services.market.symbol_catalog import get_market_symbol_source, resolve_market_asset
 from app.services.market.market_data_service import MarketDataService
 from app.services.market.index_data_service import IndexDataService
 from app.services.sentiment_service import SentimentService
 from config import settings
 from utils.logger import logger
 from utils.time import now_in_timezone, to_utc
+
+
+def resolve_dca_asset(symbol: str) -> dict[str, str]:
+    asset = resolve_market_asset(symbol)
+    if not asset or asset["asset_class"] == "cash":
+        raise ValueError("无效标的")
+    if asset["asset_class"] == "crypto":
+        source = get_market_symbol_source(symbol)
+        if source is None or source.exchange_id == "binanceusdm" or not source.symbol.endswith("/USDT"):
+            raise ValueError("加密资产定投仅支持 USDT 计价的现货交易对")
+    return asset
 
 
 class DCAService:
@@ -37,6 +50,11 @@ class DCAService:
         strategy: str = "standard",
         strategy_params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        try:
+            validate_dca_options(timezone, strategy_params or {}, strategy)
+            resolved_asset = resolve_dca_asset(symbol)
+        except ValueError as exc:
+            return {"error": str(exc)}
         try:
             from app.services.tools.dca_calculator import prepare_dca_dataset, simulate_dca_schedule
 
@@ -71,10 +89,6 @@ class DCAService:
             fetch_end_utc = to_utc(end_dt_local, timezone)
             if current_end:
                 fetch_end_utc = fetch_end_utc.replace(minute=0, second=0, microsecond=0)
-            resolved_asset = resolve_market_asset(symbol)
-            if not resolved_asset or resolved_asset["asset_class"] == "cash":
-                return {"error": "无效标的"}
-
             normalized_symbol = resolved_asset["symbol"]
             is_index = resolved_asset["asset_class"] == "index"
             if is_index and strategy in {"ahr999", "fear_greed"}:
@@ -102,6 +116,7 @@ class DCAService:
             if not klines:
                 return {"error": "该时间段无数据"}
 
+            check_external_cancellation()
             target_klines = prepare_dca_dataset(
                 klines,
                 timezone=timezone,
@@ -113,9 +128,16 @@ class DCAService:
                 target_klines = target_klines[target_klines["local_dt"] <= end_dt_local.replace(tzinfo=now_local.tzinfo)]
 
             sentiment_map: dict[str, int] = {}
-            if strategy == "fear_greed":
-                sentiment_map = self.sentiment_service.get_sentiment_history(start_dt_local, end_dt_local)
+            if strategy == "fear_greed" and not target_klines.empty:
+                # Each decision may only see the previous UTC day's publication.
+                decisions = target_klines["datetime"]
+                def observation_day(stamp):
+                    return (stamp.normalize() - timedelta(days=1)).tz_localize(None).to_pydatetime()
+                sentiment_map = self.sentiment_service.get_sentiment_history(
+                    observation_day(decisions.min()), observation_day(decisions.max()) + timedelta(days=1, microseconds=-1)
+                )
 
+            check_external_cancellation()
             history, total_invested, total_coins = simulate_dca_schedule(
                 target_klines,
                 daily_investment=daily_investment,
@@ -149,7 +171,8 @@ class DCAService:
 
             final_value = total_coins * current_price
             profit_loss = final_value - total_invested
-            roi_percent = (profit_loss / total_invested) * 100 if total_invested > 0 else 0
+            gross = history[-1]["gross_invested"]
+            roi_percent = profit_loss / gross * 100 if gross > 0 else None
             return {
                 "symbol": normalized_symbol,
                 "asset_class": "index" if is_index else "crypto",
@@ -170,9 +193,11 @@ class DCAService:
                 "target_time": target_time_str,
                 "total_days": len(history),
                 "total_invested": round(total_invested, 2),
+                "gross_invested": round(gross, 2),
+                "total_withdrawn": round(history[-1]["total_withdrawn"], 2),
                 "final_value": round(final_value, 2),
                 "total_coins": round(total_coins, 6),
-                "roi": round(roi_percent, 2),
+                "roi": round(roi_percent, 2) if roi_percent is not None else None,
                 "average_cost": round(history[-1]["avg_cost"], 2),
                 "profit_loss": round(profit_loss, 2),
                 "current_price": current_price,

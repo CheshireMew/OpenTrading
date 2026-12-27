@@ -9,7 +9,7 @@
         <div class="dca-market-strip">
           <h2 class="app-section-title">{{ $t('dca.market') }}</h2>
           <dl class="dca-context-values">
-            <div><dt>{{ $t('dca.currentPrice') }}</dt><dd>{{ marketData.currentPrice != null ? formatMoney(marketData.currentPrice, marketData.pricingCurrency) : '—' }}</dd><span v-if="marketData.pricingSymbol" class="app-muted text-xs">{{ marketData.pricingSymbol }}</span></div>
+            <div><dt>{{ $t(isIndexSelected ? 'dca.lastClose' : priceStale && marketData.currentPrice != null ? 'dca.lastQuote' : 'dca.currentPrice') }}</dt><dd>{{ marketData.currentPrice != null ? formatMoney(marketData.currentPrice, marketData.pricingCurrency) : '—' }}</dd><span v-if="marketData.pricingSymbol" class="app-muted text-xs">{{ marketData.pricingSymbol }}</span></div>
             <div><dt>{{ $t('dca.rsi14') }}</dt><dd>{{ marketData.rsi ?? '—' }}</dd></div>
             <div><dt>{{ $t('dca.fgIndex') }}</dt><dd :class="marketData.sentiment != null ? sentimentClass : 'app-muted'">{{ marketData.sentiment ?? $t('ui.unavailable') }}</dd><span v-if="marketData.sentimentLabel" class="app-muted text-xs">{{ backendText(marketData.sentimentLabel) }}</span></div>
           </dl>
@@ -23,11 +23,11 @@
           <form class="app-panel dca-config-panel" :inert="!ready" @submit.prevent="runSimulation">
             <h2 class="app-section-title">{{ $t('dca.config') }}</h2>
             <div class="dca-primary-fields">
-              <div class="dca-symbol-field"><label class="label">{{ $t('dca.pair') }}</label><SymbolSearchBox v-model="config.symbol" :aria-label="$t('dca.pair')" /></div>
+              <div class="dca-symbol-field"><label class="label">{{ $t('dca.pair') }}</label><SymbolSearchBox v-model="config.symbol" crypto-quote="USDT" :aria-label="$t('dca.pair')" /></div>
               <label><span class="label">{{ config.strategy === 'value_averaging' ? $t('dca.dailyTarget', { currency: displayCurrency }) : $t('dca.dailyBase', { currency: displayCurrency }) }}</span><input id="dca-amount" required :disabled="!ready || !rateAvailable" :aria-invalid="ready && rateAvailable && (!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0)" aria-describedby="dca-amount-hint" v-model.number="displayAmount" type="number" min="0" step="any" class="app-control w-full" /><p v-if="ready && !rateAvailable" id="dca-amount-hint" role="alert" class="text-sm app-muted">{{ $t('dca.rateMissing', { currency: displayCurrency }) }} <button type="button" class="underline" :disabled="loadingRates" @click="loadCurrencyRates()">{{ $t('common.retry') }}</button></p><p v-else-if="ready && (!Number.isFinite(Number(displayAmount)) || Number(displayAmount) <= 0)" id="dca-amount-hint" class="mt-1 text-xs text-rose-700 dark:text-rose-300">{{ $t('dca.amountPositive') }}</p></label>
               <div><AppDateField v-model="config.start_date" :label="$t('dca.startDate')" :min="dcaStartMin" :max="dcaStartMax" input-class="app-control w-full" label-class="label" /></div>
               <label class="dca-strategy-field"><span class="label">{{ $t('dca.strategy') }}</span><select id="dca-strategy" v-model="config.strategy" class="app-control w-full"><option value="standard">{{ $t('dca.strategies.standard') }}</option><option value="ema_deviation">{{ $t('dca.strategies.ema20') }}</option><option value="rsi_dynamic">{{ $t('dca.strategies.rsi') }}</option><option v-if="!isIndexSelected" value="ahr999">{{ $t('dca.strategies.ahr999') }}</option><option v-if="!isIndexSelected" value="fear_greed">{{ $t('dca.strategies.fg') }}</option><option value="value_averaging">{{ $t('dca.strategies.va') }}</option></select></label>
-              <label v-if="config.strategy && config.strategy !== 'standard' && config.strategy !== 'value_averaging'"><span class="label">{{ $t('dca.strength') }}</span><input id="dca-strength" v-model.number="config.strategy_params.multiplier" type="number" min="0" step="0.1" class="app-control w-full" /></label>
+              <label v-if="config.strategy && config.strategy !== 'standard' && config.strategy !== 'value_averaging'"><span class="label">{{ $t('dca.strength') }}</span><input id="dca-strength" v-model.number="config.strategy_params.multiplier" type="number" min="0.1" max="100" step="0.1" class="app-control w-full" /></label>
             </div>
             <div class="dca-execution-settings"><label><span class="label">{{ $t('dca.investTime') }}</span><select id="dca-investment-time" v-model="config.investment_time" class="app-control w-full"><option v-for="time in ['00:00','02:00','04:00','06:00','08:00','10:00','12:00','14:00','16:00','18:00','20:00','22:00','23:00']" :key="time" :value="time">{{ time }}</option></select></label><label><span class="label">{{ $t('dca.timezone') }}</span><AppTimezoneSelect id="dca-timezone" :aria-label="$t('dca.timezone')" /></label></div>
             <AppFeedback persistent :message="errorMessage" />
@@ -43,9 +43,14 @@
               <div><strong>{{ resultContext.symbol }}</strong><span>{{ resultStrategy }}</span><span>{{ $t('dca.resultDailyAmount', { amount: formatMoney(resultContext.amount, 'USDT') }) }}</span><span>{{ resultPeriod }}</span></div>
             </div>
             <dl class="dca-output-values app-metric-strip">
-              <div><dt>{{ $t('dca.roi') }}</dt><dd :class="isPositiveRoi ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'">{{ (result.roi || 0).toFixed(2) }}%</dd></div>
+              <div><dt :title="$t('dca.roiBasis')">{{ $t('dca.roi') }}</dt><dd :class="result.roi == null ? '' : isPositiveRoi ? 'text-emerald-700 dark:text-emerald-300' : 'text-rose-700 dark:text-rose-300'">{{ result.roi == null ? '—' : result.roi.toFixed(2) + '%' }}</dd></div>
               <div><dt>{{ $t('dca.currentValue') }}</dt><dd>{{ formatMoney(result.final_value, result.pricing_currency || 'USDT') }}</dd></div>
               <div><dt>{{ $t('dca.totalInvested') }}</dt><dd>{{ formatMoney(result.total_invested, result.pricing_currency || 'USDT') }}</dd></div>
+              <template v-if="resultContext.strategy === 'value_averaging'">
+                <div><dt>{{ $t('dca.grossInvested') }}</dt><dd>{{ result.gross_invested == null ? '—' : formatMoney(result.gross_invested, result.pricing_currency || 'USDT') }}</dd></div>
+                <div><dt>{{ $t('dca.withdrawn') }}</dt><dd>{{ result.total_withdrawn == null ? '—' : formatMoney(result.total_withdrawn, result.pricing_currency || 'USDT') }}</dd></div>
+                <div><dt>{{ $t('dca.pnl') }}</dt><dd>{{ formatMoney(result.profit_loss, result.pricing_currency || 'USDT') }}</dd></div>
+              </template>
               <div><dt>{{ $t('dca.avgCost') }}</dt><dd>{{ formatMoney(result.average_cost, result.pricing_currency || 'USDT') }}</dd></div>
               <div><dt>{{ $t('dca.holdings') }}</dt><dd>{{ (result.total_coins || 0).toFixed(6) }}</dd></div>
               <div><dt>{{ $t('dca.dcaDays') }}</dt><dd>{{ result.total_days || 0 }}</dd></div>
@@ -97,7 +102,7 @@ const {
   investmentChartCanvas,
   runSimulation,
   isPositiveRoi,
-  isIndexSelected,
+  isIndexSelected, priceStale,
   dcaStartMin,
   dcaStartMax,
   canRunSimulation,
@@ -188,7 +193,7 @@ const toggleResults = () => {
   .dca-primary-fields { grid-template-columns:minmax(0,1fr); }
   .dca-configuration { position:sticky; top:12px; }
 }
-@container app-content (min-width:86rem) { .dca-output-values { grid-template-columns:repeat(6,minmax(0,1fr)); } }
+@container app-content (min-width:86rem) { .dca-output-values:not(:has(> :nth-child(7))) { grid-template-columns:repeat(6,minmax(0,1fr)); } }
 @container app-content (max-width:60rem) {
   .dca-market-strip > h2 { margin-right:auto; }
   .dca-market-actions { order:0; }

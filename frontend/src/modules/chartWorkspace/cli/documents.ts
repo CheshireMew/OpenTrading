@@ -44,6 +44,7 @@ async function newData(ctx:Controllers,op:string,a:Args,prior:WorkspaceDocument|
 }
 export async function documentCommand(ctx:Controllers,op:string,a:Args) {
   const script=op.startsWith('pine.'), kind=script?'scripts':'watchlists'
+  ensure(ctx.ready[kind], 'Retry loading '+kind+' in the chart tab', 'not_ready')
   const items=await chartApi.documents(kind)
   const view=({id,name,version,data,readonly}:WorkspaceDocument)=>({id,name,version,readonly,...(script?{kind:data.kind}:{data})})
   if(op==='pine.list'||op==='watchlist.list')return {items:items.map(view),selected:script?ctx.documents.scriptId.value:ctx.lists.watchlistId.value}

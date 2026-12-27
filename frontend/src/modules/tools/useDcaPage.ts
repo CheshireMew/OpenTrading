@@ -1,4 +1,4 @@
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch, type WatchStopHandle } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onMounted, reactive, ref, watch, type WatchStopHandle } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import { createPersistentPageSnapshot, PAGE_SNAPSHOT_KEYS } from '@/composables/pageSnapshot'
@@ -43,7 +43,7 @@ export function useDcaPage() {
   const resultContext = ref<SimulateDcaCommand | null>(null)
   let requestVersion = 0
   let requestController: AbortController | undefined
-  const { marketData, fetchMarketIndicators } = useDcaMarketContext({
+  const { marketData, fetchMarketIndicators, priceStale } = useDcaMarketContext({
     symbol: () => config.symbol,
     t,
     initialValue: createEmptyMarketData(),
@@ -77,7 +77,8 @@ export function useDcaPage() {
       investment_time: config.investment_time,
       timezone: config.timezone,
       strategy: config.strategy || undefined,
-      strategy_params: { ...config.strategy_params },
+      strategy_params: config.strategy === 'standard' || config.strategy === 'value_averaging'
+        ? {} : { ...config.strategy_params },
     }
     clearError()
     try {
@@ -180,6 +181,7 @@ export function useDcaPage() {
     } finally { initializing.value = false }
   }
   onMounted(() => { void initialize() })
+  onActivated(() => { if (!marketReady.value && initializationError.value) void initialize() })
 
   onBeforeUnmount(() => {
     disposed = true
@@ -202,7 +204,7 @@ export function useDcaPage() {
     && Boolean(config.timezone)
     && Boolean(config.strategy)
     && (!config.start_date || (config.start_date >= dcaStartMin.value && config.start_date <= dcaStartMax))
-    && (config.strategy === 'standard' || config.strategy === 'value_averaging' || config.strategy_params.multiplier > 0)
+    && (config.strategy === 'standard' || config.strategy === 'value_averaging' || (config.strategy_params.multiplier > 0 && config.strategy_params.multiplier <= 100))
   ))
   const sentimentClass = computed(() => ((marketData.sentiment || 0) >= 50
     ? 'text-[var(--ui-positiveInk)]'
@@ -221,6 +223,7 @@ export function useDcaPage() {
     result,
     resultContext,
     marketData,
+    priceStale,
     fetchMarketIndicators,
     roiChartCanvas,
     priceChartCanvas,

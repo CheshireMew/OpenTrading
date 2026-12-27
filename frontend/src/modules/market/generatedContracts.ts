@@ -27,6 +27,17 @@ export interface EquityCatalogResponse {
   complete: boolean
   items: Array<EquityCatalogItemResponse>
   sources: Array<EquityCatalogSourceResponse>
+  tokens?: Array<EquityTokenResponse>
+}
+
+export interface EquityScreenResponse {
+  timeframe: string
+  close_time: number
+  items: Array<EquityScreenRowResponse>
+}
+
+export interface EquityFinancialBatchResponse {
+  items: Array<EquityFinancialResponse>
 }
 
 export interface RealtimeResponse {
@@ -145,6 +156,41 @@ export interface BinanceMarketSourceSnapshotResponse {
   usdm_mark: BinanceMarkPriceResponse
   load_errors?: Array<string>
   updated_at?: number
+}
+
+export interface BinanceMarketPairsResponse {
+  items: Array<BinanceMarketPairResponse>
+  updated_at: number
+  load_errors?: Array<string>
+  contract_by_spot?: { [key: string]: string }
+}
+
+export interface BinanceMarketScoresResponse {
+  revision: number
+  reset: boolean
+  pending: number
+  items: Array<BinanceBreakoutMonitorItemResponse>
+  unavailable: Array<string>
+  illiquid?: Array<string>
+  unverified?: Array<string>
+  oi_changes?: { [key: string]: number }
+  oi_pending?: number
+  turnover_comparisons?: { [key: string]: BinanceTurnoverComparisonResponse }
+}
+
+export interface BinanceLinkageResponse {
+  revision: number
+  as_of: number
+  pending: number
+  insufficient: Array<string>
+  failed: Array<string>
+  items: Array<BinanceLinkageItemResponse> | null
+}
+
+export interface BinanceLinkageRequest {
+  keys: Array<string>
+  since?: number
+  shapes?: boolean
 }
 
 export interface BinanceMarketPageResponse {
@@ -337,6 +383,7 @@ export interface BinanceBasisResponse {
 export interface BinanceBreakoutMonitorItemResponse {
   market: string
   market_label: string
+  score_source_market?: "spot" | "usdm" | null
   symbol: string
   last_price?: number | null
   mark_price?: number | null
@@ -344,16 +391,21 @@ export interface BinanceBreakoutMonitorItemResponse {
   quote_volume?: number | null
   funding_rate_pct?: number | null
   change_15m_pct?: number | null
+  change_5m_pct?: number | null
   change_1h_pct?: number | null
   change_4h_pct?: number | null
   pullback_from_high_pct?: number | null
   range_position_pct?: number | null
   ema20_gap_15m_pct?: number | null
+  ema20_gap_5m_pct?: number | null
   ema20_gap_1h_pct?: number | null
   rsi_15m?: number | null
+  rsi_5m?: number | null
   rsi_1h?: number | null
   macd_hist_15m?: number | null
+  macd_hist_5m?: number | null
   green_ratio_15m_pct?: number | null
+  green_ratio_5m_pct?: number | null
   natural_score?: number
   momentum_score?: number
   structure_ok?: boolean
@@ -424,6 +476,19 @@ export interface BinanceForceOrderResponse {
   items?: Array<BinanceForceOrderItemResponse>
 }
 
+export interface BinanceLinkageItemResponse {
+  key: string
+  price: number
+  correlation: number
+  recent: number | null
+  beta: number
+  up: BinanceShockResponse
+  down: BinanceShockResponse
+  peers: Array<BinancePeerResponse>
+  shapes?: Array<BinanceShapePeerResponse>
+  links: { [key: string]: number }
+}
+
 export interface BinanceMarkPriceItemResponse {
   symbol?: string | null
   pair?: string | null
@@ -454,6 +519,24 @@ export interface BinanceMarketPageRefreshStatusResponse {
   last_refresh_error?: string | null
 }
 
+export interface BinanceMarketPairResponse {
+  market: "spot" | "usdm"
+  asset_class?: "crypto" | "tradfi"
+  symbol: string
+  quote_asset: string
+  last_price?: number | null
+  price_change_pct?: number | null
+  quote_volume?: number | null
+  volume_usdt?: number | null
+  low_volume?: boolean
+  tick_size?: number | null
+  coarse_tick?: boolean
+  turnover_comparison?: BinanceTurnoverComparisonResponse | null
+  frequent_gaps?: boolean
+  mark_price?: number | null
+  funding_rate_pct?: number | null
+}
+
 export interface BinanceOpenInterestStatItemResponse {
   symbol?: string | null
   pair?: string | null
@@ -467,6 +550,14 @@ export interface BinanceOpenInterestStatsResponse {
   exchange: string
   market: string
   items?: Array<BinanceOpenInterestStatItemResponse>
+}
+
+export interface BinancePeerResponse {
+  key: string
+  correlation: number
+  recent: number | null
+  hourly: number | null
+  residual: number | null
 }
 
 export interface BinanceRatioItemResponse {
@@ -484,6 +575,21 @@ export interface BinanceRatioSeriesResponse {
   exchange: string
   market: string
   items?: Array<BinanceRatioItemResponse>
+}
+
+export interface BinanceShapePeerResponse {
+  key: string
+  correlation: number
+  detrended: number
+  offset_minutes: number
+}
+
+export interface BinanceShockResponse {
+  events: number
+  followed: number
+  average_pct: number | null
+  opposing_trends: number
+  interrupted: number
 }
 
 export interface BinanceTakerVolumeItemResponse {
@@ -524,6 +630,14 @@ export interface BinanceTickerStatsResponse {
   exchange: string
   market: string
   items?: Array<BinanceTickerStatsItemResponse>
+}
+
+export interface BinanceTurnoverComparisonResponse {
+  days: number
+  median_quote_volume: number
+  ratio: number
+  threshold_usdt: number
+  below_normal: boolean
 }
 
 export interface BinanceWeb3AddressPnlItemResponse {
@@ -639,6 +753,20 @@ export interface EquityCatalogSourceResponse {
   url: string
 }
 
+export interface EquityFinancialResponse {
+  ticker: string
+  status: "ok" | "unsupported" | "stale" | "unavailable"
+  period_end?: string | null
+  filed?: string | null
+  source?: string | null
+  earnings_per_share?: number | null
+  book_per_share?: number | null
+  roe?: number | null
+  gross_margin?: number | null
+  liabilities_pct?: number | null
+  current_ratio?: number | null
+}
+
 export interface EquityOfferingResponse {
   source_id: string
   platform: "binance" | "okx" | "bitget"
@@ -648,6 +776,36 @@ export interface EquityOfferingResponse {
   quote: string
   status: string
   url: string
+}
+
+export interface EquityScreenRowResponse {
+  chart_id: string
+  status: "ok" | "stale" | "empty" | "unavailable"
+  history_id?: string | null
+  close_time?: number | null
+  last_trade_time?: number | null
+  count?: number
+  gaps?: number
+  truncated?: boolean
+  price?: number | null
+  change?: number | null
+  rvol?: number | null
+  atr?: number | null
+  atr_pct?: number | null
+  sma20?: number | null
+  sma60?: number | null
+  sma120?: number | null
+  bars?: Array<Array<number>> | null
+  mintick?: number | null
+  mincontract?: number | null
+}
+
+export interface EquityTokenResponse {
+  ticker: string
+  symbol: string
+  source_id: "binance_bstocks" | "binance_alpha"
+  chart_id: string
+  shares_per_token: number | null
 }
 
 export interface IndicatorHistoryPoint {
@@ -851,6 +1009,14 @@ export interface GetBinanceMarketPageQueryParams {
   quote_asset?: string
 }
 
+export interface GetBinanceMarketScoresQueryParams {
+  since?: number
+  min_change_pct?: number
+  asset_class?: "crypto" | "tradfi" | "all"
+  view_id?: string
+  priority?: string
+}
+
 export interface GetBinanceWeb3AddressPnlRankQueryParams {
   chain_id: string
   period?: string
@@ -896,6 +1062,17 @@ export interface GetCurrentPriceQueryParams {
 
 export interface GetEquityCatalogQueryParams {
   refresh?: boolean
+}
+
+export interface GetEquityFinancialsQueryParams {
+  tickers: string
+}
+
+export interface GetEquityScreenQueryParams {
+  symbols: string
+  timeframe?: "5m" | "15m" | "1h" | "4h" | "1d"
+  close_time?: number | null
+  bars?: boolean
 }
 
 export interface GetIndexHistoryQueryParams {

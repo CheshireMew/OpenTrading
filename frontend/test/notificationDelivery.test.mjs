@@ -106,3 +106,43 @@ test('saved notifications deliver while an unrelated market evaluation is waitin
     assert.deepEqual(result, { pending: 1, delivered: 1, unique: 1 })
   } finally { await page.close() }
 })
+
+test('idle browser alerts reconcile each minute without rapid polls or repeated receipt writes', options, async () => {
+  session ??= await browserSession()
+  const page = await session.page(await session.context())
+  try {
+    const result = await page.evaluate(`
+      const intervals=new Map(),set=window.setInterval.bind(window),clear=window.clearInterval.bind(window);
+      let seq=0;
+      window.setInterval=(fn,ms,...args)=>{
+        if(![1000,3000,30000,60000].includes(ms))return set(fn,ms,...args);
+        intervals.set(--seq,{ms,run:()=>fn(...args)});return seq;
+      };
+      window.clearInterval=id=>{if(!intervals.delete(id))clear(id)};
+      ${mount}
+      const get=IDBIndex.prototype.getAll,put=IDBObjectStore.prototype.put;
+      let rules=0,writes=0;
+      IDBIndex.prototype.getAll=function(...args){if(this.name==='enabled')rules++;return get.apply(this,args)};
+      IDBObjectStore.prototype.put=function(...args){writes++;return put.apply(this,args)};
+      const schedule=[...intervals.values()].map(record=>record.ms);
+      const samples=[],initial=reads;
+      for(let second=1;second<=120;second++){
+        for(const {ms,run} of intervals.values())if((second*1000)%ms===0)run();
+        if(second%60===0){
+          await navigator.locks.request('opentrading:alert-delivery',()=>{});
+          samples.push([reads-initial,rules,writes]);
+        }
+      }
+      const {backgroundMonitoringEnabled}=await import('/src/modules/research/webPush.ts');
+      const monitorCount=()=>[...intervals.values()].filter(record=>record.ms===30000).length;
+      backgroundMonitoringEnabled.value=true;
+      const enabled=monitorCount();
+      backgroundMonitoringEnabled.value=false;
+      const disabled=monitorCount();
+      backgroundMonitoringEnabled.value=true;
+      app.unmount();
+      return {schedule,samples,enabled,disabled,remaining:intervals.size};
+    `)
+    assert.deepEqual(result,{schedule:[60000],samples:[[1,1,0],[2,2,0]],enabled:1,disabled:0,remaining:0})
+  } finally { await page.close() }
+})

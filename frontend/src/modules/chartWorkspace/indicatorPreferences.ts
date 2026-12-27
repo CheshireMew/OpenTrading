@@ -8,7 +8,7 @@ type Values = Record<string, InputValue>
 type Settings = { inputs: Values; props: Values }
 type Preference = { version: 1; instances: Settings[] }
 type Edit = { family: string; initial: Settings }
-type Owner = { chart: Vela; primary: () => Vela; dirty: () => void; onError: (error: unknown) => void; skip: () => boolean; edits: Map<string, Edit>; applying: boolean; queued: boolean }
+type Owner = { chart: Vela; primary: () => Vela; dirty: () => void; onError: (error: unknown) => void; skip: () => boolean; seedFromLayout: boolean; edits: Map<string, Edit>; applying: boolean; queued: boolean }
 const owners = new WeakMap<Vela, Owner>()
 const scripts = new WeakMap<Vela, Map<string, string>>()
 const sourceFamilies = new WeakMap<IndicatorHandle, { source: string; key: string }>()
@@ -53,6 +53,22 @@ export function preferredPineSettings(scriptId: string, index = 0): Settings | u
   const preference = read('pine:' + scriptId)
   return preference ? copy(preference.instances[index] ?? preference.instances[0]!) : undefined
 }
+export function nativeShortcutSettings(chart: Vela, type: string) {
+  const owner = owners.get(chart)
+  const count = owner && !owner.skip() ? read('native:' + type)?.instances.length ?? 0 : 0
+  // addNativeIndicator applies shared settings. Restore only local visibility
+  // when available, otherwise let the workspace migrate its legacy inputs.
+  function restore(handle: IndicatorHandle, local: Values) {
+    if (!count && (!owner || owner.seedFromLayout)) return handle.setInputs(local)
+    const applying = owner?.applying ?? false
+    if (owner) owner.applying = true
+    try {
+      if (!count) handle.setInputs(local)
+      else if (local.__opentrading_visibility !== undefined) handle.setInput('__opentrading_visibility', local.__opentrading_visibility)
+    } finally { if (owner) owner.applying = applying }
+  }
+  return { count, restore }
+}
 function members(chart: Vela, key: string) { return chart.indicators().filter(handle => family(chart, handle) === key) }
 function write(key: string, instances: Settings[]) {
   const storage = getLocalStorage()
@@ -64,7 +80,9 @@ function write(key: string, instances: Settings[]) {
   window.dispatchEvent(new Event('opentrading:personal-data-changed'))
 }
 function seed(owner: Owner) {
-  if (owner.skip()) return
+  // Only a workspace layout may supply legacy defaults. Opening an old symbol
+  // preview first must not promote its factory settings to personal settings.
+  if (!owner.seedFromLayout || owner.skip()) return
   for (const key of new Set(owner.chart.indicators().map(handle => family(owner.chart, handle)))) {
     if (!key || read(key) || [...owner.edits.values()].some(edit => edit.family === key)) continue
     // When migrating old layouts, prefer the chart the user was actually using,
@@ -142,6 +160,7 @@ export function rememberChartIndicatorPreferences(chart: Vela) {
 }
 export function installIndicatorPreferences(workspace: VelaWorkspace, deps: {
   dirty: () => void; onError: (error: unknown) => void; skip: (chart: Vela) => boolean
+  seedFromLayout?: boolean
 }) {
   const attached = new Map<Vela, { owner: Owner; off: () => void }>()
   let restoring = 0
@@ -151,7 +170,9 @@ export function installIndicatorPreferences(workspace: VelaWorkspace, deps: {
       entry.off(); owners.delete(chart); attached.delete(chart)
     }
     for (const { chart } of cells) if (!attached.has(chart)) {
-      const owner: Owner = { chart, primary: () => workspace.active.chart, dirty: deps.dirty, onError: deps.onError, skip: () => restoring > 0 || deps.skip(chart), edits: new Map(), applying: false, queued: false }
+      const owner: Owner = { chart, primary: () => workspace.active.chart, dirty: deps.dirty, onError: deps.onError,
+        skip: () => restoring > 0 || deps.skip(chart), seedFromLayout: deps.seedFromLayout ?? true,
+        edits: new Map(), applying: false, queued: false }
       owners.set(chart, owner)
       const addNative = chart.addNativeIndicator
       const add: typeof addNative = (type, options) => {

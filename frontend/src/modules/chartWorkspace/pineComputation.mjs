@@ -19,7 +19,7 @@ import {normalizeChartSeries,chartSeriesForStyle,chartSeriesBars,syntheticChartT
 import { installPineRuntimeCompat, setPineSymbolCatalog, setPineReplayTime, setPinePrimaryBars, PINE_ADAPTER_VERSION } from './pineRuntimeCompat.mjs'
 installPineRuntimeCompat()
 
-export async function runPineComputation(input, { write = () => {}, hash, runtimeVersion = 'browser', reportOnly = true }) {
+export async function runPineComputation(input, { write = () => {}, hash, runtimeVersion = 'browser', reportOnly = true, captureOrders = !reportOnly }) {
   setPineReplayTime(input.clock)
   setPineLibrarySources(input.libraries??input.request.libraries??{})
   checkPine(input.source)
@@ -34,7 +34,7 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
   if (input.prepareOnly) return { metadata: meta }
   if (declaration !== 'strategy'&&!input.profileOnly&&!input.alertOnly&&!input.valuesOnly) throw new Error('策略测试器仅运行 strategy()；指标请添加到图表')
   if (declaration==='strategy'&&(input.symbol.close_only||input.bars.some(bar=>bar.closeOnly))) throw new Error('只有收盘价的数据不能用于成交模拟')
-  if(input.alertOnly&&declaration==='strategy')reportOnly=false
+  if(input.alertOnly&&declaration==='strategy')captureOrders=true
   const currency = indicator.prop.currency
   const accountCurrency = currency && currency !== 'NONE' ? currency : input.symbol.currency
   const allSeries = input.series ?? {}
@@ -235,11 +235,20 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
   pine.setMaxLoops(500000)
   const orders = new Set(), equity = [], observed = new WeakSet(),cancelled=new WeakSet()
   let equityPeak=null
+  // Keep only active orders in the per-bar scan. The complete ledger can
+  // be much larger than the set of orders still waiting for a fill.
+  let pending = new Set()
   const remember = context => {
-    if(reportOnly||!context.strategy)return
-    for(const order of context.strategy.pending_orders)orders.add(order)
-    for(const order of context.strategy._opentradingRiskOrders??[])orders.add(order)
-    for(const order of orders)if(order.status==='filled'&&!Object.hasOwn(order,'_opentradingFillBarIndex'))Object.defineProperty(order,'_opentradingFillBarIndex',{value:context.idx})
+    if (!captureOrders || !context.strategy) return
+    const current = new Set(context.strategy.pending_orders)
+    for (const order of context.strategy._opentradingRiskOrders ?? []) current.add(order)
+    for (const order of current) { orders.add(order); pending.add(order) }
+    for (const order of pending) {
+      if (order.status === 'filled' && !Object.hasOwn(order, '_opentradingFillBarIndex')) {
+        Object.defineProperty(order, '_opentradingFillBarIndex', {value:context.idx})
+      }
+    }
+    pending = current
   }
   const prepared = indicator.prepare(), original = prepared.fn
   prepared.fn = async context => {
@@ -247,7 +256,7 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
       context.__opentradingAlertAfter=input.alertAfter??Number.MAX_SAFE_INTEGER
       context._alertMode=context.marketData[context.idx]?.closeTime>context.__opentradingAlertAfter?'all':'realtime'
     }
-    if(!reportOnly&&!observed.has(context)){
+    if(captureOrders&&!observed.has(context)){
       observed.add(context)
       // Capture at the public strategy calls as well as bar boundaries: an order
       // can be placed and cancelled within one execution of the same candle.
@@ -289,7 +298,18 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
       .map(([key,plot])=>[key,plot.data.map(({time,value})=>({time,value:Number.isFinite(value)?value:null}))]))
     return {plots,metadata:meta,warnings:context.warnings,engine:PINE_ENGINE_VERSION,adapter:PINE_ADAPTER_VERSION}
   }
-  if(input.alertOnly&&declaration!=='strategy')return {alerts:context.alerts,fills:[],warnings:context.warnings,metadata:meta,engine:PINE_ENGINE_VERSION,adapter:PINE_ADAPTER_VERSION}
+  // A screener observes the last closed bar only. Never inherit a previous
+  // plotted value if the final point is na or the script skipped that bar.
+  const screen = input.screenOnly ? {
+    lastPlots: Object.fromEntries(Object.entries(context.plots).filter(([key,plot])=>
+      !/^__(labels|lines|boxes|linefills|polylines|tables)__$/.test(key)&&Array.isArray(plot.data))
+      .map(([key,plot])=>{
+        const point=plot.data.at(-1)
+        return [key,point?.time===input.bars.at(-1).time&&Number.isFinite(point.value)?point.value:null]
+      })),
+    position: state?.position_size,
+  } : {}
+  if(input.alertOnly&&declaration!=='strategy')return {...screen,alerts:context.alerts,fills:[],warnings:context.warnings,metadata:meta,engine:PINE_ENGINE_VERSION,adapter:PINE_ADAPTER_VERSION}
   if (!state) throw new Error('脚本没有生成策略状态')
   const nominalCurrencies=[...new Set(Object.values(allSeries).filter(value=>value.kind==='currency-rates').flatMap(value=>value.nominal_currencies??[]))]
   if(nominalCurrencies.length)context.warnings.push({message:'USDT/USDC 采用美元名义汇率，未模拟脱锚价差。'})
@@ -310,14 +330,27 @@ export async function runPineComputation(input, { write = () => {}, hash, runtim
     row.buy_hold_equity=firstEntry&&bar&&row.time>=firstEntry.entry_time&&firstEntry.entry_price>0
       ?state.config.initial_capital*bar.close/firstEntry.entry_price*rateAt(bar)/entryRate:state.config.initial_capital
   }
+  const byFill = (rows, side) => {
+    const index = new Map()
+    for (const row of rows) {
+      const key = JSON.stringify([row[side + '_id'], row[side + '_time']])
+      const group = index.get(key)
+      if (group) group.push(row)
+      else index.set(key, [row])
+    }
+    return index
+  }
+  const entriesByFill = byFill(rawOrders.length ? ledger : [], 'entry')
+  const exitsByFill = byFill(rawOrders.length ? trades : [], 'exit')
   const fills=rawOrders.filter(o=>o.status==='filled').map(order=>{
-    const entries=ledger.filter(t=>t.entry_id===order.id&&t.entry_time===order.fill_time)
-    const exits=trades.filter(t=>t.exit_id===order.id&&t.exit_time===order.fill_time)
+    const key = JSON.stringify([order.id, order.fill_time])
+    const entries = entriesByFill.get(key) ?? []
+    const exits = exitsByFill.get(key) ?? []
     const quantity=[...entries,...exits].reduce((sum,t)=>sum+Math.abs(t.size),0)
     const direction=order.direction||(exits.length?-Math.sign(exits[0].size):0)
     return {...order,requested_qty:order.requested_qty??order.qty,qty:quantity||order.qty,direction}
   })
-  if(input.alertOnly)return {alerts:context.alerts,fills,warnings:context.warnings,metadata:meta,engine:PINE_ENGINE_VERSION,adapter:PINE_ADAPTER_VERSION}
+  if(input.alertOnly)return {...screen,alerts:context.alerts,fills,warnings:context.warnings,metadata:meta,engine:PINE_ENGINE_VERSION,adapter:PINE_ADAPTER_VERSION}
   const summary = Object.fromEntries(Object.entries(state).filter(([k,v]) => !k.startsWith('_') && (typeof v === 'number' || typeof v === 'string')))
   summary.config = state.config
   summary.win_rate = trades.length ? state.wintrades/trades.length*100 : 0

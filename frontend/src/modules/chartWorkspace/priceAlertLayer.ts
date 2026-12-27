@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 
 export const PRICE_ALERT_LAYER = 'opentrading-price-alerts'
@@ -16,13 +17,13 @@ registerRendererLayer({
   id: PRICE_ALERT_LAYER,
   placement: 'above-data',
   create: () => {
-    let canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D | null
+    const layer = createCanvasLayer()
     return {
-      mount(element) { canvas = element; ctx = element.getContext('2d') },
+      mount: layer.mount,
       render({ data, coords, bounds, scale, bars }) {
+        const ctx = layer.clear()
         if (!ctx) return
-        ctx.setTransform(1, 0, 0, 1, 0, 0)
-        ctx.clearRect(0, 0, canvas.width, canvas.height)
+        const canvas = ctx.canvas
         const source = data as PriceAlertLayerSource | undefined
         if (!source) return
         const host = source.host?.getBoundingClientRect(), rect = canvas.getBoundingClientRect()
@@ -45,8 +46,7 @@ registerRendererLayer({
           return lines.map(line => ({ id: line.id, distance: Math.abs(y - host.top - line.y) }))
             .filter(line => line.distance <= 7).sort((a, b) => a.distance - b.distance)[0]?.id
         }
-        ctx.save(); ctx.scale(coords.dpr, coords.dpr)
-        ctx.beginPath(); ctx.rect(0, bounds.top, coords.width, bounds.height); ctx.clip()
+        saveLayerContext(ctx, coords, bounds)
         for (const alert of lines) {
           const y = alert.y - offset
           ctx.strokeStyle = '#d99a24'; ctx.lineWidth = alert.id === source.selectedId ? 2 : 1; ctx.setLineDash([6, 4])

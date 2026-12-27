@@ -167,3 +167,38 @@ def test_market_run_preserves_previous_outcome_across_worker_restart(tmp_path):
     assert snapshot.status == "running"
     assert snapshot.last_success_at == first_success
     runtime.dispose()
+
+
+def test_indicator_schedule_and_worker_heartbeat_have_independent_deadlines(monkeypatch):
+    from datetime import timedelta, timezone
+    from app.services.data_health_service import DataHealthService
+    from config import settings
+    monkeypatch.setattr(settings, "REMOTE_DATA_SERVER_URL", "")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    worker = dict(component=BACKGROUND_COMPONENT, status="ready", heartbeatAt=now, nextRunAt=None,
+                  lastSuccessAt=now, lastFailureAt=None, errorCode=None, errorDetail=None)
+    indicator = dict(worker, component=MARKET_INDICATORS_COMPONENT, heartbeatAt=now-timedelta(hours=2),
+                     lastSuccessAt=now-timedelta(hours=2), nextRunAt=now+timedelta(hours=2))
+    rows = [worker, indicator]
+
+    def check(expected, code):
+        statuses = DataHealthService._runtime_sources({"runtime": rows}, now)
+        assert [row.status for row in statuses] == expected
+        repository = SimpleNamespace(get_many=lambda _: {r["component"]: SimpleNamespace(
+            component=r["component"], status=r["status"], heartbeat_at=r["heartbeatAt"],
+            last_success_at=r["lastSuccessAt"], next_run_at=r["nextRunAt"],
+            last_failure_at=None, error_code=None) for r in rows})
+        payload, actual = build_health_payload(_app_with_repository(repository))
+        assert [payload["components"][name]["status"] for name in ("background_runtime", "market_indicators")] == expected
+        assert actual == code
+
+    check(["ready", "ready"], 200)
+    worker.update(heartbeatAt=now-timedelta(seconds=settings.BACKGROUND_HEARTBEAT_STALE_SECONDS+1))
+    check(["stale", "ready"], 503)
+    worker.update(heartbeatAt=now)
+    indicator.update(status="running")
+    check(["ready", "running"], 200)
+    indicator.update(nextRunAt=now-timedelta(minutes=10))
+    check(["ready", "stale"], 503)
+    indicator.update(status="failed")
+    check(["ready", "failed"], 503)

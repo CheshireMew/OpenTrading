@@ -15,12 +15,10 @@ def _number(value: Any) -> float | None:
 
 def market_identity(symbol: str) -> tuple[str, str | None]:
     value = symbol.strip().upper()
-    if "/" in value or ":" in value:
+    if "/" in value or ":" in value or value.endswith(".P"):
         source = parse_market_symbol(value, default_exchange_id="binance")
         if source is not None and source.exchange_id in {"binance", "binanceusdm"}:
-            return source.symbol.split(":", 1)[0].replace("/", ""), (
-                "usdm" if source.exchange_id == "binanceusdm" else "spot"
-            )
+            return source.ticker, source.market
         return "", "spot"
     # Legacy compact keys always denote spot. A missing spot ticker is
     # never evidence that a user requested a derivative.

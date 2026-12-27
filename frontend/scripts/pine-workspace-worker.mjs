@@ -34,7 +34,7 @@ try {
     }
     input.bars=bars
   }
-  const result = await runPineComputation(input, { write, hash, runtimeVersion: process.version, reportOnly })
+  const result = await runPineComputation(input, { write, hash, runtimeVersion: process.version, reportOnly, captureOrders: true })
   if (input.prepareOnly) process.exit(0)
   const { summary, provenance } = result
   if (reportOnly) {
@@ -43,7 +43,7 @@ try {
         await new Promise(resolve => process.stdout.once('drain', resolve))
       }
     }
-    for (const kind of ['equity', 'trades', 'open_trades', 'warnings']) {
+    for (const kind of ['equity', 'trades', 'open_trades', 'orders', 'fills', 'warnings']) {
       for (let offset = 0; offset < result[kind].length; offset += 1024) {
         await emit({kind, items:result[kind].slice(offset, offset + 1024)})
       }

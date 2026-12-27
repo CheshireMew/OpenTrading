@@ -80,7 +80,7 @@
     </aside>
 
     <main ref="mainContentRef" id="main-content" class="app-main min-h-0 min-w-0 flex-1 overflow-auto" :inert="navigationModalOpen" tabindex="-1">
-      <AppFeedback :message="bootstrapError?t('app.bootstrapLoadFailed'):''" :action-label="t('app.retry')" :action-disabled="bootstrapLoading" @action="loadBootstrapResources" />
+      <AppFeedback persistent :message="bootstrapError?t('app.bootstrapLoadFailed'):''" :action-label="t('app.retry')" :action-disabled="bootstrapLoading" @action="loadBootstrapResources" />
       <ResearchNavigation v-if="route.path === '/research' || route.path.startsWith('/research/')" />
       <router-view v-slot="{ Component, route: viewRoute }">
         <keep-alive :max="APP_PAGE_CACHE_LIMIT">
@@ -125,6 +125,7 @@ import AppFeedback from '@/components/AppFeedback.vue'
 import AppToastHost from '@/components/AppToastHost.vue'
 import { applyPageMetadata, getSearchPage } from '@/app/seo.mjs'
 import { PUBLIC_SITE } from '@/app/publicSite'
+import { systemApi } from '@/modules/system/api'
 import { IconBrandGithubFilled, IconBrandXFilled } from '@tabler/icons-vue'
 import IconChevronLeft from '@tabler/icons-vue/icons/IconChevronLeft'
 import IconChevronRight from '@tabler/icons-vue/icons/IconChevronRight'
@@ -237,6 +238,7 @@ onMounted(() => {
   syncDesktopNavigation(desktopMediaQuery)
   desktopMediaQuery.addEventListener('change', syncDesktopNavigation)
   void loadBootstrapResources()
+  if (!PUBLIC_SITE) void systemApi.syncAlphaPilot().catch(() => {})
 })
 
 onBeforeUnmount(() => {
@@ -245,7 +247,9 @@ onBeforeUnmount(() => {
 </script>
 
 <style>
-.app-chart-mode .app-main{overflow:hidden!important}
+.app-chart-mode .app-main{display:flex;flex-direction:column;overflow:hidden!important}
+.app-chart-mode .app-main > .chart-workspace{flex:1;min-height:0}
+.app-chart-mode .app-main > .app-request-error{flex:none}
 
 .app-shell {
   --app-shell-bg: var(--ui-canvas);

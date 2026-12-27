@@ -2,25 +2,25 @@
   <section id="settings-binance" class="app-settings-section">
     <div><h2 class="app-section-title">{{ $t('settings.binanceAccount') }}</h2></div>
     <div>
-      <AppFeedback :message="error" :action-label="!config ? $t('common.retry') : undefined" @action="load" />
+      <AppFeedback :persistent="!config" :message="error" :action-label="!config ? $t('common.retry') : undefined" @action="load" />
       <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
         <p class="text-sm text-[var(--ui-muted)]">{{ $t('settings.binanceLocalHint') }}</p>
         <span class="text-sm" :class="config?.readOnly ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--ui-muted)]'" role="status">
-          {{ loading ? $t('settings.loading') : config?.readOnly ? $t('settings.binanceReadOnly') : config?.configured ? $t('settings.binanceUnchecked') : $t('settings.apiKeyUnset') }}
+          {{ loading ? $t('settings.loading') : !config ? '—' : config.readOnly ? $t('settings.binanceReadOnly') : config?.configured ? $t('settings.binanceUnchecked') : $t('settings.apiKeyUnset') }}
         </span>
       </div>
-      <form autocomplete="off" @submit.prevent="save">
+      <form :inert="!config || loading" autocomplete="off" @submit.prevent="save">
         <div class="grid gap-5 md:grid-cols-2">
           <label class="space-y-2"><span class="label">API Key</span>
-            <input v-model.trim="keyDraft" class="binance-account-input" type="password" autocomplete="off" name="binance-api-key" :disabled="busy || loading"
+            <input v-model.trim="keyDraft" class="binance-account-input" type="password" autocomplete="off" name="binance-api-key" :disabled="busy || loading || !config"
               :placeholder="config?.apiKeyPreview || $t('settings.apiKeyPlaceholder')" />
           </label>
           <label class="space-y-2"><span class="label">Secret Key</span>
-            <input v-model.trim="secretDraft" class="binance-account-input" type="password" autocomplete="new-password" name="binance-api-secret" :disabled="busy || loading"
+            <input v-model.trim="secretDraft" class="binance-account-input" type="password" autocomplete="new-password" name="binance-api-secret" :disabled="busy || loading || !config"
               :placeholder="config?.apiSecretSet ? $t('settings.binanceKeepSecret') : $t('settings.binanceSecretPlaceholder')" />
           </label>
         </div>
-        <fieldset class="mt-5 flex flex-wrap gap-5" :disabled="busy || loading">
+        <fieldset class="mt-5 flex flex-wrap gap-5" :disabled="busy || loading || !config">
           <legend class="sr-only">{{ $t('settings.binanceMarkets') }}</legend>
           <label v-for="market in marketOptions" :key="market.id" class="flex items-center gap-2 text-sm">
             <input v-model="markets" type="checkbox" :value="market.id" />{{ $t(market.label) }}
@@ -28,7 +28,7 @@
         </fieldset>
         <label class="mt-5 block max-w-xs space-y-2">
           <span class="label">{{ $t('settings.binanceHistoryRange') }}</span>
-          <select v-model.number="historyDays" class="binance-account-input" :disabled="busy || loading" name="binance-history-days">
+          <select v-model.number="historyDays" class="binance-account-input" :disabled="busy || loading || !config" name="binance-history-days">
             <option v-for="days in [7, 30, 90]" :key="days" :value="days">{{ $t('chartWorkspace.myTradesDays', { days }) }}</option>
           </select>
         </label>
@@ -61,7 +61,7 @@ const keyDraft = ref(''), secretDraft = ref(''), markets = ref<('spot' | 'usdm' 
 const historyDays = ref<7 | 30 | 90>(30)
 const loading = ref(true), busy = ref(false), action = ref(''), error = ref(''), message = ref('')
 const marketOptions = [{ id: 'spot', label: 'settings.binanceSpot' }, { id: 'usdm', label: 'settings.binanceUsdm' }, { id: 'coinm', label: 'settings.binanceCoinm' }] as const
-const canSave = computed(() => markets.value.length > 0 && (keyDraft.value && secretDraft.value || config.value?.configured && !keyDraft.value && !secretDraft.value))
+const canSave = computed(() => !!config.value && !loading.value && markets.value.length > 0 && (keyDraft.value && secretDraft.value || config.value?.configured && !keyDraft.value && !secretDraft.value))
 function eraseDrafts() { keyDraft.value = ''; secretDraft.value = '' }
 function apply(value: BinanceAccountConfigResponse) {
   config.value = value; markets.value = [...(value.markets ?? ['spot', 'usdm'])]; eraseDrafts()
@@ -75,6 +75,7 @@ async function load() {
   finally { loading.value = false }
 }
 async function perform(kind: string, operation: () => Promise<BinanceAccountConfigResponse>) {
+  if (!config.value || loading.value || busy.value) return
   busy.value = true; action.value = kind; error.value = ''; message.value = ''
   try { apply(await operation()); message.value = t(kind === 'clear' ? 'settings.keyCleared' : 'settings.saved') }
   catch (cause) {

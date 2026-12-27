@@ -232,7 +232,7 @@ async def test_stock_requests_route_through_price_feed_and_replay_proves_calenda
             pass
 
     market = ChartWorkspaceMarket(SimpleNamespace(usdm=object()), object())
-    market._refresh_catalogs = lambda: None
+    market.directory._refresh_catalogs = lambda: None
     await market.equities.close()
     market.equities = ChartEquityMarket(Client())
     try:

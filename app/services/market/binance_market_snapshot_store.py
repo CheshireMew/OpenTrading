@@ -6,6 +6,7 @@ from typing import Any
 
 from .binance_numbers import safe_float
 from app.domain.market.quotes import MarketQuote
+from .binance_market_observations import market_identity
 from config import settings
 
 
@@ -59,9 +60,9 @@ class BinanceMarketSnapshotStore:
                 <= settings.MARKET_QUOTE_MAX_AGE_SECONDS * 1000]
 
     async def current_quote(self, symbol: str) -> MarketQuote:
-        market = "usdm" if ":usdm:" in symbol or symbol.endswith(".P") else "spot"
-        plain = symbol.split(":")[-1].removesuffix(".P")
-        ticker_symbol = self._to_ticker_symbol(plain)
+        ticker_symbol, market = market_identity(symbol)
+        if not ticker_symbol:
+            return MarketQuote()
         async with self._lock:
             stale = MarketQuote(market=market)
             sources = [("spot_ticker", self._spot_ticker, "last_price")] if market == "spot" else [
@@ -138,9 +139,3 @@ class BinanceMarketSnapshotStore:
             "market": market,
             "items": sorted(list(rows), key=lambda item: item.get("symbol") or ""),
         }
-
-    def _to_ticker_symbol(self, symbol: str) -> str:
-        normalized = str(symbol or "").strip().upper()
-        if not normalized:
-            return ""
-        return normalized.replace("/", "")

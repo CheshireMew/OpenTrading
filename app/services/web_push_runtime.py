@@ -6,7 +6,7 @@ import asyncio
 import time
 import json
 import secrets
-from datetime import datetime, timedelta
+from datetime import datetime
 from app.infra.executor import run_database
 from app.infra.async_cleanup import AsyncCleanup
 from pathlib import Path
@@ -19,6 +19,7 @@ from app.services.chart_price_alert_runtime import ChartPriceAlertRuntime
 from app.services.chart_technical_alert_runtime import ChartTechnicalAlertRuntime
 from app.services.periodic_task import PeriodicTask
 from app.infra.notifications.alert_delivery import AlertMailClient, AlertWebhookClient, DeliveryFailure
+from app.services.push_subscriptions import PushSubscriptions
 from config import settings
 
 
@@ -58,6 +59,12 @@ class WebPushRuntime:
         self.technical = ChartTechnicalAlertRuntime(self.repository, technical) if technical is not None else None
         self.periodic = PeriodicTask("web-push-delivery", self.deliver_once, lambda: 5)
         self.delivery_lock = asyncio.Lock()
+        self.subscriptions = PushSubscriptions(
+            self.repository, market, local_ready=lambda: self.local_source is not None,
+            technical_ready=lambda: self.technical is not None, email_ready=lambda: self.mail.ready,
+            import_local_events=self.import_local_events, max_symbols=self.max_symbols,
+            require_email_verification=self.require_email_verification,
+        )
 
     def options(self):
         return PushOptions(
@@ -66,6 +73,12 @@ class WebPushRuntime:
             emailConfigured=bool(self.mail.ready),
             emailVerification=self.require_email_verification,
         )
+
+    def monitor_health(self):
+        states = {"push_delivery": self.periodic.health(), "push_prices": self.prices.health()}
+        if self.technical is not None:
+            states["push_technical"] = self.technical.health()
+        return states
 
     async def start(self):
         if getattr(self, "_cleanup", None) is not None:
@@ -108,17 +121,26 @@ class WebPushRuntime:
         if self.local_source is None:
             return
         async with self.local_lock:
-            after = await run_workspace(self.repository.local_cursor)
-            after = max(datetime(1970, 1, 1), after - timedelta(milliseconds=1))
-            identity = ""
+            forward, recheck, through = await run_workspace(self.repository.local_cursor)
+            read_page = self.local_source.list_chart_delivery_events
             for _ in range(5):
-                events = await run_database(lambda: self.local_source.list_chart_delivery_events(after, identity, 100))
+                events = await run_database(lambda: read_page(*forward, 100))
                 if not events:
                     break
                 await run_workspace(lambda: self.repository.import_local_events(events))
-                after, identity = events[-1]["createdAt"], events[-1]["id"]
+                forward = events[-1]["createdAt"], events[-1]["id"]
                 if len(events) < 100:
                     break
+
+            # A transaction can commit behind our cursor. Sweep one bounded page
+            # toward a fixed endpoint per pass so new arrivals cannot starve old gaps.
+            if through > (datetime(1970, 1, 1), ""):
+                page = await run_database(lambda: read_page(*recheck, 100))
+                older = [row for row in page if (row["createdAt"], row["id"]) <= through]
+                finished = len(older) < 100 or (older[-1]["createdAt"], older[-1]["id"]) == through
+                await run_workspace(lambda: self.repository.import_local_events(
+                    older, recheck_until=through, finished=finished,
+                ))
 
     async def deliver_once(self):
         async with self.delivery_lock:

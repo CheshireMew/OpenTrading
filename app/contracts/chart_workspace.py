@@ -17,7 +17,7 @@ class ChartSymbol(BaseModel):
     symbol: str
     name: str
     exchange: str
-    market: Literal["spot", "usdm", "alpha", "web3", "index", "fx", "commodity", "stock", "etf"]
+    market: Literal["spot", "usdm", "coinm", "alpha", "web3", "index", "fx", "commodity", "stock", "etf"]
     currency: str
     timeframes: list[str]
     close_only: bool = False

@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 import type { OrderTarget } from './replayModel'
 
@@ -16,13 +17,13 @@ export interface ReplayLayerSource {
 registerRendererLayer({
   id: REPLAY_ORDER_LAYER, placement: 'above-data',
   create: () => {
-    let canvas: HTMLCanvasElement, context: CanvasRenderingContext2D | null
+    const layer = createCanvasLayer()
     return {
-      mount(element) { canvas = element; context = element.getContext('2d') },
+      mount: layer.mount,
       render({ data, coords, bounds, scale }) {
-        if (!context) return
-        const ctx = context
-        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height)
+        const ctx = layer.clear()
+        if (!ctx) return
+        const canvas = ctx.canvas
         const source = data as ReplayLayerSource | undefined
         const host = source?.host?.getBoundingClientRect()
         if (!source || !host) return
@@ -56,8 +57,7 @@ registerRendererLayer({
           }
         }
         source.geometry?.({ right, top: top + bounds.top, bottom: top + bounds.top + bounds.height, labelLeft, labelRight, lines })
-        ctx.save(); ctx.scale(coords.dpr, coords.dpr)
-        ctx.beginPath(); ctx.rect(0, bounds.top, coords.width, bounds.height); ctx.clip()
+        saveLayerContext(ctx, coords, bounds)
         for (const line of lines) {
           const y = line.y - top
           ctx.strokeStyle = line.color; ctx.lineWidth = 1; ctx.setLineDash(line.target === 'entry' ? [5, 4] : [3, 3])

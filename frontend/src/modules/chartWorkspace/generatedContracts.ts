@@ -178,7 +178,7 @@ export interface ChartSymbol {
   symbol: string
   name: string
   exchange: string
-  market: "spot" | "usdm" | "alpha" | "web3" | "index" | "fx" | "commodity" | "stock" | "etf"
+  market: "spot" | "usdm" | "coinm" | "alpha" | "web3" | "index" | "fx" | "commodity" | "stock" | "etf"
   currency: string
   timeframes: Array<string>
   close_only?: boolean
@@ -786,6 +786,10 @@ export interface ChartAlertDeliveriesQueryParams {
   ruleId?: string | null
   before?: string | null
   limit?: number
+}
+
+export interface ChartArchiveDocumentQueryParams {
+  expected_version: number
 }
 
 export interface ChartBarsQueryParams {

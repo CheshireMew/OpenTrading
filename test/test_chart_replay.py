@@ -252,7 +252,7 @@ async def test_replay_downloads_only_missing_minutes_near_the_start_and_reuses_t
 
     store, requests = Store(), []
     market = ChartWorkspaceMarket(None, None)
-    market.history_ranges = HistoryRangeCoordinator(store)
+    market.history.crypto.history_ranges = HistoryRangeCoordinator(store)
     symbol = ChartSymbol(
         id="binance:spot:BTCUSDT",
         symbol="BTCUSDT",
@@ -270,7 +270,7 @@ async def test_replay_downloads_only_missing_minutes_near_the_start_and_reuses_t
         requests.append((since, until))
         return [row for row in source if since <= row[0] <= until][:limit]
 
-    market.resolve, market._fetch_crypto_rows = resolve, fetch
+    market.resolve, market.history.crypto.fetch_rows = resolve, fetch
     try:
         first = await market.replay_bars(symbol.id, "1m", 5, start, start + 5 * step)
         second = await market.replay_bars(symbol.id, "1m", 5, start, start + 5 * step)
@@ -312,7 +312,7 @@ async def test_chart_pages_reuse_partial_cache_at_calendar_boundaries_without_pe
 
     store, requests = Store(), []
     market = ChartWorkspaceMarket(None, None)
-    market.history_ranges = HistoryRangeCoordinator(store)
+    market.history.crypto.history_ranges = HistoryRangeCoordinator(store)
     symbol = ChartSymbol(
         id="binance:spot:BTCUSDT",
         symbol="BTCUSDT",
@@ -330,7 +330,7 @@ async def test_chart_pages_reuse_partial_cache_at_calendar_boundaries_without_pe
         requests.append((start, end))
         return [row for row in source if start <= row[0] <= end][:limit]
 
-    market.resolve, market._fetch_crypto_rows = resolve, fetch
+    market.resolve, market.history.crypto.fetch_rows = resolve, fetch
     try:
         latest = await market.bars(symbol.id, timeframe, 4, end=now)
         assert [bar.time for bar in latest.bars] == times[2:]
@@ -369,7 +369,7 @@ async def test_cold_chart_page_fetches_confirmed_and_forming_candles_together_th
 
     store, requests = Store(), []
     market = ChartWorkspaceMarket(None, None)
-    market.history_ranges = HistoryRangeCoordinator(store)
+    market.history.crypto.history_ranges = HistoryRangeCoordinator(store)
     symbol = ChartSymbol(
         id="binance:spot:BTCUSDT",
         symbol="BTCUSDT",
@@ -387,7 +387,7 @@ async def test_cold_chart_page_fetches_confirmed_and_forming_candles_together_th
         requests.append((limit, since, until))
         return [row for row in source if since <= row[0] <= until][:limit]
 
-    market.resolve, market._fetch_crypto_rows = resolve, fetch
+    market.resolve, market.history.crypto.fetch_rows = resolve, fetch
     try:
         first = await market.bars(symbol.id, "1m", 200, end=now)
         assert len(first.bars) == 200

@@ -151,7 +151,6 @@ export function useComparePage() {
   const applyActiveRoute = () => {
     if (route.name === 'Compare' && ready.value) applyRouteInputs()
   }
-  onActivated(applyActiveRoute)
   watch(() => [route.name, route.query.symbol_a, route.query.symbol_b, route.query.days, route.query.timeframe], applyActiveRoute)
   applyRouteInputs()
 
@@ -190,6 +189,10 @@ export function useComparePage() {
     }
   }
   onMounted(() => { void initialize() })
+  onActivated(() => {
+    if (!ready.value && initialized.value) void initialize()
+    else applyActiveRoute()
+  })
 
   onBeforeUnmount(() => {
     disposed = true

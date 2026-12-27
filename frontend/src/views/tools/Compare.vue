@@ -7,7 +7,7 @@
     <div class="app-hero-panel compare-config">
       <div class="compare-field compare-symbol-field">
         <label class="mb-1 block text-xs font-bold uppercase tracking-wide text-stone-500 dark:text-slate-400">{{ $t('compare.symbolA') }}</label>
-        <SymbolSearchBox v-model="config.symbolA" :aria-label="$t('compare.symbolA')" output-mode="base" @select="handleSymbolSelect" />
+        <SymbolSearchBox v-model="config.symbolA" :aria-label="$t('compare.symbolA')" crypto-quote="USDT" output-mode="base" @select="handleSymbolSelect" />
       </div>
 
       <div class="compare-versus">
@@ -16,7 +16,7 @@
 
       <div class="compare-field compare-symbol-field">
         <label class="mb-1 block text-xs font-bold uppercase tracking-wide text-stone-500 dark:text-slate-400">{{ $t('compare.symbolB') }}</label>
-        <SymbolSearchBox v-model="config.symbolB" :aria-label="$t('compare.symbolB')" output-mode="base" @select="handleSymbolSelect" />
+        <SymbolSearchBox v-model="config.symbolB" :aria-label="$t('compare.symbolB')" crypto-quote="USDT" output-mode="base" @select="handleSymbolSelect" />
       </div>
 
       <div class="compare-field compare-period-field">

@@ -4,7 +4,7 @@ import json
 import time
 from functools import lru_cache
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy import or_, select, text
+from sqlalchemy import inspect, or_, select, text
 from typing import List
 
 from config import settings
@@ -15,6 +15,7 @@ from app.domain.market.candles import candle_end_ms, current_candle_open_ms
 from app.domain.market.constants import timeframe_to_milliseconds
 from app.domain.market.resampling import aggregate_complete, synthesis_sources
 from app.infra.persistence.market.kline_archive import KlineArchive, record_bytes, ARCHIVE_LOCK_KEY
+from app.infra.persistence.market.local_candles import LocalRead, merge_local
 from utils.logger import logger
 
 
@@ -35,8 +36,11 @@ class KlineStore:
         self.archive = KlineArchive(database_runtime)
 
     def get_before(self, symbol: str, timeframe: str, end_ts: int, limit: int) -> list[list[float]]:
+        return self.before_with_sources(symbol, timeframe, end_ts, limit).rows
+
+    def before_with_sources(self, symbol, timeframe, end_ts, limit):
         if limit <= 0:
-            return []
+            return LocalRead([], {})
         with self.database_runtime.session_scope() as session:
             direct = self._exact(session, symbol, timeframe, None, end_ts - 1, limit=limit)
             if len(direct) >= limit:
@@ -45,7 +49,7 @@ class KlineStore:
                 # outside that window cannot displace any returned candle.
                 first = min(int(row[0]) for row in direct)
                 rows = self._fill_from_smaller(session, symbol, timeframe, first, end_ts - 1, direct)
-                return rows[-limit:]
+                return self._local(session, symbol, timeframe, first, end_ts - 1, rows[-limit:], direct, limit=limit)
             merged = {int(row[0]): row for row in direct}
             duration = timeframe_to_milliseconds(timeframe)
             for source in synthesis_sources(symbol, timeframe):
@@ -66,15 +70,55 @@ class KlineStore:
                     if len(rows) < size or (len(merged) >= limit and bucket < sorted(merged)[-limit]):
                         break
                     before = first - 1
-            return [merged[t] for t in sorted(merged)[-limit:]]
+            tail = [merged[t] for t in sorted(merged)[-limit:]]
+            return self._local(session, symbol, timeframe, tail[0][0] if len(tail) == limit else 0,
+                               end_ts - 1, tail, direct, limit=limit)
+
+    def _local(self, session, symbol, timeframe, start, end, rows, direct, *, persistent_only=False, **options):
+        runtime = self.database_runtime
+        return merge_local(
+            session.connection(), None if persistent_only else runtime.runtime_root, symbol, timeframe, start, end, rows,
+            default_exchange=runtime.default_exchange, direct_times={r[0] for r in direct},
+            lower_read=lambda tf, a, b: self._exact(session, symbol, tf, a, b), **options,
+        )
 
     def read_existing(self, symbol: str, timeframe: str, start_ts: int, end_ts: int) -> list[list[float]]:
         """Inspect stored and derivable rows without seeding the legacy BTC proxy."""
+        return self.read_with_sources(symbol, timeframe, start_ts, end_ts, audit=False).rows
+
+    def read_with_sources(self, symbol, timeframe, start_ts, end_ts, *, audit=True, persistent_only=False):
         with self.database_runtime.session_scope() as session:
             direct = self._exact(session, symbol, timeframe, start_ts, end_ts)
-            return self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, direct)
+            rows = self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, direct)
+            return self._local(session, symbol, timeframe, start_ts, end_ts, rows, direct,
+                               audit=audit, persistent_only=persistent_only)
+
+    def equity_snapshot(self, ticker, first_date, last_date, closed_at):
+        """Read one Yahoo daily vintage. Never splice differently split-adjusted prices."""
+        with self.database_runtime.engine.connect() as connection:
+            if not inspect(connection).has_table("signal_lab_price_snapshots"):
+                return None
+            params = {"ticker": ticker, "first": first_date, "last": last_date, "closed": closed_at}
+            snapshot = connection.scalar(text("""
+                SELECT snapshot_hash FROM signal_lab_price_snapshots
+                WHERE provider='yfinance' AND provider_symbol=:ticker AND timeframe='1d'
+                  AND price_basis IN ('both','raw') AND is_latest=1 AND retrieved_at>=:closed
+                  AND actual_start<=:first AND actual_end>=:last
+                ORDER BY retrieved_at DESC LIMIT 1
+            """), params)
+            if not snapshot:
+                return None
+            bars = connection.execute(text("""
+                SELECT observation_date,open,high,low,close,volume FROM signal_lab_price_bars
+                WHERE snapshot_hash=:id AND observation_date BETWEEN :first AND :last
+                ORDER BY observed_at
+            """), {**params, "id": snapshot})
+            return snapshot, {day: values for day, *values in bars}
 
     def get_range(self, symbol: str, timeframe: str, start_ts: int, end_ts: int) -> list[list[float]]:
+        return self.range_with_sources(symbol, timeframe, start_ts, end_ts).rows
+
+    def range_with_sources(self, symbol, timeframe, start_ts, end_ts):
         with self.database_runtime.session_scope() as session:
             cached_klines = self._exact(session, symbol, timeframe, start_ts, end_ts)
 
@@ -99,7 +143,8 @@ class KlineStore:
                         self._save_with_session(session, symbol, timeframe, early_history)
                         logger.info(f"早期 BTC 历史代理数据已写入 DB: {len(early_history)} 条 (含合成区间)")
                         cached_klines = self._exact(session, symbol, timeframe, start_ts, end_ts)
-            return self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, cached_klines)
+            rows = self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, cached_klines)
+            return self._local(session, symbol, timeframe, start_ts, end_ts, rows, cached_klines)
 
     def _exact(self, session, symbol, timeframe, start, end, *, limit=None, windows=None):
         query = session.query(Kline.timestamp, Kline.open, Kline.high, Kline.low, Kline.close, Kline.volume).filter(
@@ -296,7 +341,9 @@ class KlineStore:
                 # Avoid a second physical copy only when a complete, confirmed
                 # lower series reproduces every value exactly. Originals with
                 # different rounding/volume remain stored without alteration.
-                if timestamp not in hot_times and finalized and synthesized.get(timestamp) == row:
+                # A different archived original wins over synthesized rows on
+                # read. Keep its correction in the hot store even when reproducible.
+                if previous is None and timestamp not in hot_times and finalized and synthesized.get(timestamp) == row:
                     continue
                 pending.append(row)
             self._save_with_session(session, symbol, timeframe, pending, close_times=close_times)

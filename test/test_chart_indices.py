@@ -71,7 +71,7 @@ async def test_short_index_session_persists_actual_close_before_utc_bucket_end(m
 
 def test_all_existing_indices_have_localized_point_based_identities_and_real_index_feeds():
     market = ChartWorkspaceMarket(None, None)
-    market._static_symbols()
+    market.directory._static_symbols()
     assert len(INDEX_CATALOG) == 20
     for instrument in INDEX_CATALOG.values():
         info = market.catalog[f"index:index:{instrument.symbol}"]

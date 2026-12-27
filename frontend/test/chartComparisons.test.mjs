@@ -12,7 +12,7 @@ function fixture(load = async () => ({ bars: [bar(1, 1000), bar(2, 1100), bar(3,
   const modules = {
     vue: { shallowRef: value => ({ value }) },
     '@luxalgo/vela/plugin': { registerNativeIndicator: value => { descriptor = value } },
-    './provider': { fromVela: id => id.replace(/^(?:opentrading|replay\d*):/, ''), timeframes: { '60': '1h', D: '1d' } },
+    './marketIdentity': { fromVela: id => id.replace(/^(?:opentrading|replay\d*):/, ''), timeframes: { '60': '1h', D: '1d' } },
     './replayModel': { periodEnd: time => time + 1 },
     './api': { chartApi: { bars: load, replayBars: load,tickBars:tickLoad } },
     './intervals.mjs':intervals,

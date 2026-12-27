@@ -2,7 +2,7 @@ export async function mountWorkspace(page,{persistDocuments=false}={}) {
   return page.evaluate(`
     const {createApp,nextTick,createRouter,createMemoryHistory}=await import('/test/helpers/vuePage.ts');
     const i18n=(await import('/src/i18n/index.ts')).default;i18n.global.locale.value='zh-CN';
-    const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+    const {chartApi}=await import('/test/helpers/chartApi.ts');
     const {OpenTradingProvider}=await import('/src/modules/chartWorkspace/provider.ts');
     const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
     await import('/src/style.css');

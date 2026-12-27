@@ -1,6 +1,15 @@
 // This file is generated from backend FastAPI route contracts.
 // Do not edit manually.
 
+export interface FredConfigResponse {
+  configured: boolean
+  managedByEnvironment: boolean
+}
+
+export interface FredConfigUpdateRequest {
+  apiKey: string
+}
+
 export interface BinanceAccountConfigResponse {
   configured: boolean
   apiKeyPreview?: string
@@ -36,6 +45,10 @@ export interface DataHealthResponse {
   databaseRevision?: string | null
   sources?: Array<DataSourceHealthResponse>
   summary?: { [key: string]: string | number | boolean | Array<string | number | boolean | null> | { [key: string]: string | number | boolean | null } | Array<{ [key: string]: string | number | boolean | null }> | { [key: string]: Array<string | number | boolean | null> } | null }
+}
+
+export interface AlphaPilotSyncResponse {
+  status: "disabled" | "running" | "started"
 }
 
 export interface DataRepairResponse {
@@ -124,7 +137,7 @@ export interface DataRepairGapResponse {
 export interface DataSourceHealthResponse {
   id: string
   name: string
-  status: "ready" | "stale" | "empty" | "failed" | "stopped" | "starting"
+  status: "ready" | "stale" | "empty" | "failed" | "stopped" | "starting" | "running" | "unknown"
   recordCount: number
   coverageStart?: string | null
   coverageEnd?: string | null

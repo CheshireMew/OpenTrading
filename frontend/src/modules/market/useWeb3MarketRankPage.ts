@@ -1,3 +1,4 @@
+import { useRankRequest } from './useRankRequest'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { rememberPreferences } from '@/composables/rememberPreferences'
@@ -34,7 +35,6 @@ export function useWeb3MarketRankPage() {
   const heatRank = useWeb3HeatRankPanel(chainId)
   const addressPnl = ref<BinanceWeb3AddressPnlItemResponse[]>([])
   const addressPnlUpdatedAt = ref<string | null>(null)
-  let addressPnlFetchState: { key: string; task: Promise<void> } | null = null
 
   const chainOptions = computed(() => (
     [
@@ -43,40 +43,18 @@ export function useWeb3MarketRankPage() {
     ]
   ))
 
-  const addressPnlRequestKey = () => addressChainId.value
-
-  const fetchData = async () => {
-    const requestChainId = addressChainId.value
-    const requestKey = addressPnlRequestKey()
-    if (addressPnlFetchState?.key === requestKey) return addressPnlFetchState.task
-    let task!: Promise<void>
-    task = (async () => {
-      loading.value = true
-      errorKey.value = ''
-      try {
-        const pnlRes = await binanceWeb3Api.getBinanceWeb3AddressPnlRank({ chain_id: requestChainId, page_size: 10 })
-        if (addressPnlFetchState?.task !== task || requestKey !== addressPnlRequestKey()) return
-        addressPnl.value = pnlRes?.items || []
-        addressPnlUpdatedAt.value = new Date().toISOString()
-      } catch (err) {
-        if (addressPnlFetchState?.task !== task || requestKey !== addressPnlRequestKey()) return
-        console.error('Failed to load Binance Web3 rank page', err)
-        errorKey.value = 'web3Rank.loadFailed'
-      } finally {
-        if (addressPnlFetchState?.key === requestKey && addressPnlFetchState.task === task) {
-          loading.value = false
-        }
-      }
-    })()
-    addressPnlFetchState = { key: requestKey, task }
-    try {
-      await task
-    } finally {
-      if (addressPnlFetchState?.key === requestKey && addressPnlFetchState.task === task) {
-        addressPnlFetchState = null
-      }
-    }
-  }
+  const fetchData = useRankRequest({
+    chainId: addressChainId, loading, errorKey,
+    fetch: chain => binanceWeb3Api.getBinanceWeb3AddressPnlRank({ chain_id: chain, page_size: 10 }),
+    apply(response) {
+      addressPnl.value = response?.items || []
+      addressPnlUpdatedAt.value = new Date().toISOString()
+    },
+    failure(cause) {
+      console.error('Failed to load Binance Web3 rank page', cause)
+      return 'web3Rank.loadFailed'
+    },
+  })
 
   watch(addressChainId, () => {
     addressPnl.value = []

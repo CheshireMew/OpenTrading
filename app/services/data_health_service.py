@@ -23,6 +23,7 @@ from app.services.market.history_ranges import merge_missing_ranges
 from config import settings
 from app.domain.market.index_catalog import get_stored_index_instrument
 from app.services.market.symbol_catalog import resolve_market_asset
+from app.services.runtime_health import component_status
 
 
 class DataHealthService:
@@ -47,7 +48,7 @@ class DataHealthService:
         self._signals = trade_signal_runtime
         self._cache = cache_service
 
-    async def get_health(self) -> DataHealthResponse:
+    async def get_health(self, *, observe_process: bool = True) -> DataHealthResponse:
         checked_at = datetime.now(timezone.utc).replace(tzinfo=None)
         snapshot = await run_database(self._repository.snapshot)
         sources = [
@@ -57,10 +58,19 @@ class DataHealthService:
             self._research_series_source(snapshot, checked_at),
         ]
         sources.extend(self._runtime_sources(snapshot, checked_at))
-        if self._cache is not None:
-            sources.append(self._cache_source())
-        sources.append(await self._binance_source(checked_at))
-        meaningful = [source for source in sources if source.id != "database"]
+        if observe_process:
+            if self._cache is not None:
+                sources.append(self._cache_source())
+            sources.append(await self._binance_source(checked_at))
+        else:
+            # The standalone CLI has no ownership or visibility of the API's
+            # memory cache or live subscriptions.
+            for name, label in (("runtime_cache", "运行缓存"), ("binance_live_snapshot", "币安实时市场快照")):
+                sources.append(DataSourceHealthResponse(
+                    id=name, name=label, status="unknown", recordCount=0,
+                    detail="独立命令行无法观察 API 进程，请在数据健康页面查看", metadata={"observed": False},
+                ))
+        meaningful = [source for source in sources if source.id != "database" and source.status != "unknown"]
         if meaningful and all(source.status == "empty" for source in meaningful):
             status = "empty"
         elif any(source.status in {"stale", "failed", "stopped"} for source in sources):
@@ -75,7 +85,9 @@ class DataHealthService:
             summary={
                 **snapshot["counts"],
                 "sourceCount": len(sources),
-                "problemSourceCount": sum(source.status not in {"ready", "starting", "empty"} for source in sources),
+                "scope": "api" if observe_process else "persisted",
+                "unobservedSourceCount": sum(source.status == "unknown" for source in sources),
+                "problemSourceCount": sum(source.status not in {"ready", "running", "starting", "empty", "unknown"} for source in sources),
             },
         )
 
@@ -83,18 +95,26 @@ class DataHealthService:
         started = datetime.now(timezone.utc).replace(tzinfo=None)
         result: dict[str, Any] = {}
         coverage = None
+        repair_status = "completed"
         if command.action == "verify_database":
             await run_database(self._database_verifier)
             detail = "数据库迁移版本、表和模型结构一致"
         elif command.action == "refresh_binance_snapshot":
-            await self._binance.snapshot_service.seed(
+            outcomes = await self._binance.snapshot_service.seed(
                 spot_ticker_loader=self._binance.spot.get_ticker_24hr,
                 usdm_ticker_loader=self._binance.usdm.get_ticker_24hr,
                 usdm_mark_loader=self._binance.usdm.get_mark_price,
                 force=True,
             )
             result = self._binance.snapshot_service.health_snapshot()
-            detail = "币安现货、合约与标记价格快照已重新拉取"
+            successes = sum(outcomes.values())
+            failed = [name for name, ok in outcomes.items() if not ok]
+            result.update(refreshSources=outcomes, failedSources=failed)
+            if successes == 3:
+                detail = "币安现货、合约与标记价格快照已重新拉取"
+            else:
+                repair_status = "partial" if successes else "failed"
+                detail = f"币安快照刷新成功 {successes}/3，失败来源 {', '.join(failed)}"
         elif command.action == "hydrate_symbol_history":
             if not command.symbol:
                 raise InvalidRequestError("补齐历史数据必须指定标的")
@@ -157,7 +177,7 @@ class DataHealthService:
         completed = datetime.now(timezone.utc).replace(tzinfo=None)
         return DataRepairResponse(
             action=command.action,
-            status="partial" if coverage is not None and not coverage.complete else "completed",
+            status="partial" if coverage is not None and not coverage.complete else repair_status,
             startedAt=started,
             completedAt=completed,
             detail=detail,
@@ -307,11 +327,15 @@ class DataHealthService:
         result = []
         for row in snapshot["runtime"]:
             age = max((now - row["heartbeatAt"]).total_seconds(), 0)
-            status = row["status"] if row["status"] in {"ready", "failed", "stopped", "starting"} else "ready"
-            status = "stale" if age > 120 and status == "ready" else status
-            on_demand = settings.uses_remote_data and row['component'] == MARKET_INDICATORS_COMPONENT
-            if on_demand:
-                status = 'empty'
+            status = component_status(row["component"], row["status"], row["heartbeatAt"],
+                                      row["lastSuccessAt"], row["nextRunAt"], now)
+            indicator = row["component"] == MARKET_INDICATORS_COMPONENT
+            details = {
+                "ready": "已完成上次采集，等待下次调度" if indicator else "心跳正常",
+                "running": "正在采集", "starting": "等待首次就绪", "stopped": "已停止",
+                "failed": "运行异常", "stale": "采集已逾期" if indicator else "心跳已超时",
+                "empty": "服务器数据模式，本地指标采集按需启用",
+            }
             result.append(
                 DataSourceHealthResponse(
                     id=f"runtime:{row['component']}",
@@ -323,7 +347,8 @@ class DataHealthService:
                     lastSuccessAt=row["lastSuccessAt"],
                     lastFailureAt=row["lastFailureAt"],
                     nextRunAt=row["nextRunAt"],
-                    detail='服务器数据模式，本地指标采集按需启用' if on_demand else row["errorDetail"] or row["errorCode"] or "心跳正常",
+                    detail=(row["errorDetail"] or row["errorCode"] or details[status])
+                    if status == "failed" else details[status],
                     metadata={},
                     repairActions=[],
                 )
@@ -355,7 +380,7 @@ class DataHealthService:
         end = self._from_ms(updated)
         age = (now - end).total_seconds() if end else None
         raw = health.get("status")
-        status = raw if raw in {"ready", "failed", "stopped", "starting"} else "failed"
+        status = raw if raw in {"ready", "failed", "stopped", "starting", "stale"} else "failed"
         on_demand = settings.uses_remote_data and raw == 'stopped'
         if on_demand:
             status = 'empty'

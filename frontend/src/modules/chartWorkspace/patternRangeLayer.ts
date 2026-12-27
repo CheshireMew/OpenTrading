@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 import type { OHLCV } from '@luxalgo/vela'
 
@@ -12,13 +13,13 @@ export interface PatternRangeSource {
 registerRendererLayer({
   id: PATTERN_RANGE_LAYER, placement: 'above-data',
   create: () => {
-    let canvas: HTMLCanvasElement, context: CanvasRenderingContext2D | null
+    const layer = createCanvasLayer()
     return {
-      mount(element) { canvas = element; context = canvas.getContext('2d') },
+      mount: layer.mount,
       render({ data, bars, coords, bounds }) {
+        const context = layer.clear()
         if (!context) return
-        context.setTransform(1, 0, 0, 1, 0, 0)
-        context.clearRect(0, 0, canvas.width, canvas.height)
+        const canvas = context.canvas
         const source = data as PatternRangeSource | undefined
         if (!source) return
         source.bars = bars
@@ -30,8 +31,7 @@ registerRendererLayer({
         if (source.start === undefined || source.end === undefined) return
         const left = coords.timeToX(source.start) - coords.bodySpacing() / 2
         const right = coords.timeToX(source.end) - coords.bodySpacing() / 2
-        context.save(); context.scale(coords.dpr, coords.dpr)
-        context.beginPath(); context.rect(0, bounds.top, coords.width, bounds.height); context.clip()
+        saveLayerContext(context, coords, bounds)
         context.fillStyle = '#16b6e51c'; context.fillRect(left, bounds.top, right - left, bounds.height)
         context.strokeStyle = '#16b6e5'; context.lineWidth = 1; context.setLineDash([5, 4])
         context.beginPath(); context.moveTo(left, bounds.top); context.lineTo(left, bounds.top + bounds.height)

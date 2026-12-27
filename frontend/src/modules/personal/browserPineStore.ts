@@ -2,7 +2,14 @@ import type { PineRun, PineRecords, PineRunPage } from '@/modules/chartWorkspace
 import { browserStorageError, sameStoredValue } from './browserPersistence'
 
 const HISTORY = 'pine-history'
-export const PINE_STORES = ['pine-runs', 'pine-rows', HISTORY]
+export const PINE_STORES = ['pine-runs', 'pine-rows', HISTORY, 'metadata']
+const SEARCH_REVISION = 'pine-history-revision'
+const invalidated = new WeakSet<IDBTransaction>()
+function invalidateSearch(tx: IDBTransaction) {
+  if (invalidated.has(tx)) return
+  invalidated.add(tx)
+  tx.objectStore('metadata').put(crypto.randomUUID(), SEARCH_REVISION)
+}
 const [RUNS, ROWS] = ['pine-runs', 'pine-rows'] as const
 export type SavedPineRun = { run: PineRun; result?: Record<string, any>; counts?: Record<string, number> }
 export type PineHistoryQuery = { query?: string; status?: string; symbol?: string; offset?: number; limit?: number }
@@ -22,13 +29,17 @@ function historyKey(run: PineRun): [number, string, string, string, string] {
 export function upgradePineHistory(database: IDBDatabase, tx: IDBTransaction, backfill: boolean) {
   const history = database.createObjectStore(HISTORY)
   if (!backfill) return
-  const cursor = tx.objectStore(RUNS).openCursor()
-  cursor.onsuccess = () => {
-    const row = cursor.result
-    if (!row) return
-    history.put(1, historyKey(row.value.run))
-    row.continue()
+  // Batch only the metadata store. Backtest result rows live separately.
+  const runs = tx.objectStore(RUNS)
+  function backfillBatch(after?: string) {
+    const request = runs.getAll(after === undefined ? undefined : IDBKeyRange.lowerBound(after, true), 128)
+    request.onsuccess = () => {
+      const rows = request.result as SavedPineRun[]
+      for (const row of rows) history.put(1, historyKey(row.run))
+      if (rows.length === 128) backfillBatch(rows[127]!.run.id)
+    }
   }
+  backfillBatch()
 }
 
 function writeRun(tx: IDBTransaction, id: string, value: SavedPineRun, result?: Record<string, any>) {
@@ -53,6 +64,7 @@ function writeRun(tx: IDBTransaction, id: string, value: SavedPineRun, result?: 
     }
   }
   tx.objectStore(RUNS).put(stored, id)
+  invalidateSearch(tx)
   tx.objectStore(HISTORY).put(1, historyKey(stored.run))
   return stored
 }
@@ -102,7 +114,14 @@ function readSnapshot(tx: IDBTransaction, value: SavedPineRun, done: (value: Sav
   }
 }
 
+// Keep one filter's matching IDs, never the full script or report. A large
+// result retains only block counts so deep pages can seek to their own block.
+const BLOCK_SIZE = 2048
+type SearchBlock = { start?: IDBValidKey; count: number; ids?: string[] }
+type SearchResult = { db: IDBDatabase; key: string; total: number; blocks: SearchBlock[] }
+
 export function createBrowserPineStore(database: () => Promise<IDBDatabase>) {
+  let lastSearch: SearchResult | undefined
   return {
     async get(id: string): Promise<SavedPineRun | undefined> {
       return transact(await database(), [RUNS], 'readonly', (tx, done) => {
@@ -128,7 +147,7 @@ export function createBrowserPineStore(database: () => Promise<IDBDatabase>) {
     },
     async page(options: PineHistoryQuery = {}): Promise<PineRunPage> {
       const offset = Math.max(0, Math.trunc(options.offset ?? 0)), limit = Math.min(100, Math.max(1, Math.trunc(options.limit ?? 20)))
-      return transact<PineRunPage>(await database(), [RUNS, HISTORY], 'readonly', (tx, done) => {
+      return transact<PineRunPage>(await database(), [RUNS, HISTORY, 'metadata'], 'readonly', (tx, done) => {
         const query = options.query?.trim().toLocaleLowerCase() ?? ''
         const runs = tx.objectStore(RUNS), items: PineRun[] = []
         const page = { items, total: 0, offset, limit }
@@ -151,20 +170,61 @@ export function createBrowserPineStore(database: () => Promise<IDBDatabase>) {
           }
           return
         }
-        // getAllKeys avoids deserializing thousands of IDB values. The first
-        // two fields preserve the created index's timestamp and id tie-break.
-        const request = tx.objectStore(HISTORY).getAllKeys()
-        request.onsuccess = () => {
-          const rows = request.result as ReturnType<typeof historyKey>[]
-          for (let i = rows.length - 1; i >= 0; i--) {
-            const [, id, status, symbol, name] = rows[i]!
-            if ((options.status && status !== options.status) || (options.symbol && symbol !== options.symbol)) continue
+        const history = tx.objectStore(HISTORY)
+        const revision = tx.objectStore('metadata').get(SEARCH_REVISION)
+        const range = (start?: IDBValidKey) => start === undefined ? undefined : IDBKeyRange.lowerBound(start, true)
+        const matches = (keys: IDBValidKey[]) => {
+          const ids: string[] = []
+          for (const row of keys as ReturnType<typeof historyKey>[]) {
+            const [, id, status, symbol, name] = row
+            if (options.status && status !== options.status || options.symbol && symbol !== options.symbol) continue
             if (query && !name.toLocaleLowerCase().includes(query) && !symbol.toLocaleLowerCase().includes(query)) continue
-            const position = page.total++ - offset
-            if (position < 0 || position >= limit) continue
-            const run = runs.get(id)
-            run.onsuccess = () => { items[position] = run.result.run }
+            ids.push(id)
           }
+          return ids
+        }
+        function readPage(result: SearchResult) {
+          page.total = result.total
+          let end = result.total
+          for (const block of result.blocks) {
+            const first = end - block.count
+            end = first
+            if (first >= offset + limit || first + block.count <= offset) continue
+            const read = (ids: string[]) => {
+              for (let i = Math.max(0, offset - first); i < Math.min(ids.length, offset + limit - first); i++) {
+                const run = runs.get(ids[ids.length - 1 - i]!)
+                run.onsuccess = () => { items[first + i - offset] = run.result.run }
+              }
+            }
+            if (block.ids) read(block.ids)
+            else {
+              const request = history.getAllKeys(range(block.start), BLOCK_SIZE)
+              request.onsuccess = () => read(matches(request.result))
+            }
+          }
+        }
+        revision.onsuccess = () => {
+          const key = JSON.stringify([revision.result, query, options.status, options.symbol])
+          if (lastSearch?.db === tx.db && lastSearch.key === key) { readPage(lastSearch); return }
+          const result: SearchResult = { db: tx.db, key, blocks: [], total: 0 }
+          let retained = 0
+          function scan(start?: IDBValidKey) {
+            const request = history.getAllKeys(range(start), BLOCK_SIZE)
+            request.onsuccess = () => {
+              const keys = request.result, ids = matches(keys)
+              if (ids.length) {
+                result.total += ids.length
+                retained += ids.reduce((count, id) => count + id.length + 8, 0)
+                result.blocks.push({ start, count: ids.length, ids: retained <= 512 * 1024 ? ids : undefined })
+              }
+              if (keys.length === BLOCK_SIZE) scan(keys[keys.length - 1])
+              else {
+                if (result.blocks.length <= 512) lastSearch = result
+                readPage(result)
+              }
+            }
+          }
+          scan()
         }
       })
     },
@@ -181,6 +241,7 @@ export function createBrowserPineStore(database: () => Promise<IDBDatabase>) {
             if (['queued', 'loading', 'running'].includes(value.run.status)) {
               fail(new Error('Stop the backtest and wait for it to finish before deleting')); return
             }
+            invalidateSearch(tx)
             tx.objectStore(ROWS).delete(runRange(id)); store.delete(id); tx.objectStore(HISTORY).delete(historyKey(value.run)); done(++removed)
           }
         }

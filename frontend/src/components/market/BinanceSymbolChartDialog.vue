@@ -1,7 +1,7 @@
 <template>
   <div
     v-if="open"
-    :class="inline ? 'market-inline-dialog' : 'fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-2 backdrop-blur-sm sm:p-4'"
+    :class="inline ? 'binance-inline-chart' : 'fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-2 backdrop-blur-sm sm:p-4'"
     @click.self="!inline && $emit('close')"
   >
     <section
@@ -9,18 +9,27 @@
       :role="inline ? 'region' : 'dialog'"
       :aria-modal="inline ? undefined : true"
       aria-labelledby="binance-chart-dialog-title"
+      aria-describedby="binance-chart-market"
       tabindex="-1"
       class="flex h-[min(88dvh,820px)] w-full max-w-7xl flex-col overflow-hidden border border-[var(--ui-borderStrong)] bg-[var(--ui-panel)] shadow-2xl outline-none dark:border-slate-700 dark:bg-slate-800"
     >
-      <header class="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ui-border)] px-4 py-4 dark:border-slate-700 sm:px-6 sm:py-5">
-        <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-3">
-            <span class="border border-[var(--ui-border)] bg-white px-3 py-1 text-xs font-semibold text-stone-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">{{ marketLabel }}</span>
-            <h3 id="binance-chart-dialog-title" class="text-2xl font-semibold text-slate-900 dark:text-white" :title="symbol">{{ title }}</h3>
-          </div>
+      <header class="binance-chart-toolbar">
+        <h3 id="binance-chart-dialog-title" class="sr-only" aria-live="polite">{{ title }}</h3>
+        <span id="binance-chart-market" class="sr-only">{{ marketLabel }} · {{ timeframe }}</span>
+        <slot name="navigation" />
+        <div class="binance-periods" role="group" :aria-label="t('chartWorkspace.timeframe')">
+          <button v-for="period in periods" :key="period" type="button" :aria-pressed="timeframe === period"
+            @click="timeframe = period">{{ period }}</button>
         </div>
-
-        <div class="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+        <select v-model="timeframe" class="app-control binance-period-select" :aria-label="t('chartWorkspace.timeframe')">
+          <option v-for="period in periods" :key="period" :value="period">{{ period }}</option>
+        </select>
+        <div class="binance-chart-tools">
+          <div ref="toolbarHost" class="binance-native-tools vela-ui" />
+          <button v-if="inline && hasSidePanel" type="button" class="app-button-secondary binance-details-toggle"
+            :aria-expanded="detailsOpen" @click="detailsOpen = !detailsOpen">
+            {{ t('binanceMarket.chartDetails') }}
+          </button>
           <AddToResearchButton
             v-if="symbol"
             :symbol="symbol"
@@ -28,43 +37,28 @@
             :display-name="title"
             :source-context="{ route: '/indicators/binance-market', marketLabel, timeframe }"
           />
-          <div class="flex min-w-0 flex-1 gap-2 overflow-x-auto border border-[var(--ui-border)] bg-white p-1 dark:border-slate-700 dark:bg-slate-900 sm:flex-none">
-            <button
-              v-for="item in timeframes"
-              :key="item"
-              type="button"
-              class="app-segment-button"
-              :class="{ 'is-active': timeframe === item }"
-              :aria-pressed="timeframe === item"
-              @click="$emit('update:timeframe', item)"
-            >
-              {{ item }}
-            </button>
-          </div>
-
-          <RouterLink :to="{ name: 'Dashboard', query: { symbol: `binance:${market || 'spot'}:${symbol}`, timeframe } }"
+          <RouterLink :to="chartWorkspaceLink(chartSymbol, timeframe)"
             class="app-icon-button" :aria-label="t('chartControls.openWorkspace')" :title="t('chartControls.openWorkspace')">
             <ArrowTopRightOnSquareIcon class="h-5 w-5" />
           </RouterLink>
-          <button
-            type="button"
-            class="inline-flex h-10 w-10 flex-none items-center justify-center border border-[var(--ui-border)] bg-white text-stone-600 transition hover:bg-[var(--ui-hover)] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
-            :aria-label="t('binanceMarket.close')"
-            :title="t('binanceMarket.close')"
-            @click="$emit('close')"
-          >
-            <XMarkIcon class="h-5 w-5" />
-          </button>
         </div>
+        <button type="button" class="app-icon-button binance-chart-close"
+          :aria-label="t(inline ? 'binanceMarket.collapseChart' : 'binanceMarket.close')"
+          :title="t(inline ? 'binanceMarket.collapseChart' : 'binanceMarket.close')"
+          @click="$emit('close')">
+          <XMarkIcon class="h-5 w-5" />
+        </button>
       </header>
 
       <AppFeedback :message="contractDetailError" :active="open" />
-      <div class="binance-chart-body grid min-h-0 flex-1 overflow-y-auto bg-[var(--ui-panel)] lg:overflow-hidden" :class="hasSidePanel ? 'lg:grid-cols-[minmax(0,1fr)_460px]' : ''">
+      <div class="binance-chart-body grid min-h-0 flex-1 overflow-y-auto bg-[var(--ui-panel)] lg:overflow-hidden" :class="{ 'lg:grid-cols-[minmax(0,1fr)_460px]': !inline && hasSidePanel }">
         <div class="binance-chart-plot relative min-h-[320px] sm:min-h-[420px]">
-          <MarketChart :symbol="`binance:${market || 'spot'}:${symbol}`" :timeframe="timeframe" :title="title" />
+          <MarketChart v-if="toolbarHost" price-alerts indicator-layout="binance-market-indicators" :volume="false" :toolbar-host="toolbarHost"
+            :symbol="chartSymbol" :timeframe="timeframe" :title="title" :preview="preview" />
         </div>
 
-        <aside v-if="hasSidePanel" class="border-t border-slate-800 bg-white p-5 dark:bg-slate-800 lg:overflow-y-auto lg:border-l lg:border-t-0">
+        <aside v-if="hasSidePanel && (!inline || detailsOpen)" class="border-t border-slate-800 bg-white p-5 dark:bg-slate-800 lg:overflow-y-auto lg:border-l lg:border-t-0">
+          <slot name="linkage" />
           <div v-if="monitorItem" class="flex items-start justify-between gap-3">
             <div>
               <p class="text-sm text-slate-500 dark:text-slate-400">{{ renderFollowStatus(monitorItem.follow_status) }}</p>
@@ -75,9 +69,12 @@
             </span>
           </div>
 
+          <p v-if="monitorItem?.score_source_market" class="mt-2 text-xs app-muted">
+            {{ t('binanceMarket.sharedScore', { market: t('binanceMarket.market.' + monitorItem.score_source_market) }) }}
+          </p>
           <div v-if="monitorItem" class="mt-5 grid grid-cols-2 gap-3">
             <div class="border border-[var(--ui-border)] bg-[var(--ui-panel)] px-4 py-3 dark:border-slate-700 dark:bg-slate-900/70">
-              <div class="text-xs uppercase tracking-[0.18em] app-muted">{{ t('binanceMarket.columns.today') }}</div>
+              <div class="text-xs uppercase tracking-[0.18em] app-muted">{{ t('binanceMarket.columns.change24hShort') }}</div>
               <div class="mt-2 text-lg font-semibold" :class="renderValueTone(monitorItem.price_change_pct)">{{ renderSigned(monitorItem.price_change_pct) }}</div>
             </div>
             <div class="border border-[var(--ui-border)] bg-[var(--ui-panel)] px-4 py-3 dark:border-slate-700 dark:bg-slate-900/70">
@@ -96,8 +93,8 @@
 
           <div v-if="monitorItem" class="mt-5 space-y-3 border border-[var(--ui-border)] bg-white p-4 text-stone-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white">
             <div class="flex items-center justify-between gap-4 text-sm">
-              <span class="text-slate-500 dark:text-slate-400">15m / 1h</span>
-              <span>{{ renderSigned(monitorItem.change_15m_pct) }} / {{ renderSigned(monitorItem.change_1h_pct) }}</span>
+              <span class="text-slate-500 dark:text-slate-400">5m / 1h</span>
+              <span>{{ renderSigned(monitorItem.change_5m_pct) }} / {{ renderSigned(monitorItem.change_1h_pct) }}</span>
             </div>
             <div class="flex items-center justify-between gap-4 text-sm">
               <span class="text-slate-500 dark:text-slate-400">{{ t('binanceMarket.columns.distanceFromHigh') }}</span>
@@ -105,11 +102,11 @@
             </div>
             <div class="flex items-center justify-between gap-4 text-sm">
               <span class="text-slate-500 dark:text-slate-400">{{ t('binanceMarket.columns.ema20Gap') }}</span>
-              <span>{{ renderSigned(monitorItem.ema20_gap_15m_pct) }} / {{ renderSigned(monitorItem.ema20_gap_1h_pct) }}</span>
+              <span>{{ renderSigned(monitorItem.ema20_gap_5m_pct) }} / {{ renderSigned(monitorItem.ema20_gap_1h_pct) }}</span>
             </div>
             <div class="flex items-center justify-between gap-4 text-sm">
               <span class="text-slate-500 dark:text-slate-400">RSI</span>
-              <span>{{ renderSigned(monitorItem.rsi_15m, 1, '', false) }} / {{ renderSigned(monitorItem.rsi_1h, 1, '', false) }}</span>
+              <span>{{ renderSigned(monitorItem.rsi_5m, 1, '', false) }} / {{ renderSigned(monitorItem.rsi_1h, 1, '', false) }}</span>
             </div>
             <div class="flex items-center justify-between gap-4 text-sm" v-if="monitorItem.funding_rate_pct !== null && monitorItem.funding_rate_pct !== undefined">
               <span class="text-slate-500 dark:text-slate-400">{{ t('binanceMarket.columns.funding') }}</span>
@@ -191,6 +188,7 @@
 </template>
 
 <script setup lang="ts">
+import { chartWorkspaceLink } from '@/modules/chartWorkspace/workspaceRoute'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { XMarkIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
 import { RouterLink } from 'vue-router'
@@ -198,8 +196,10 @@ import AddToResearchButton from '@/components/research/AddToResearchButton.vue'
 import { lazyView } from '@/app/lazyView'
 const MarketChart = lazyView(() => import('@/components/MarketChart.vue'))
 import { useModalDialog } from '@/composables/useModalDialog'
+import { startChartPreview, type ChartPreview } from '@/modules/chartData/history'
+import { binanceChartPeriods as periods, type BinanceChartPeriod } from '@/modules/market/binanceMarketShared'
 import type { BinanceBreakoutMonitorItem, BinanceContractResearchDetail } from '@/modules/market/contracts'
-import { computed, defineComponent, h } from 'vue'
+import { computed, defineComponent, h, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { percentChange } from '@/utils/number'
 
@@ -212,8 +212,6 @@ const props = defineProps<{
   market?: string
   title: string
   symbol: string
-  timeframe: string
-  timeframes: string[]
   contractDetail?: BinanceContractResearchDetail | null
   contractDetailLoading?: boolean
   contractDetailError?: string
@@ -230,8 +228,23 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  'update:timeframe': [timeframe: string]
 }>()
+
+const toolbarHost = shallowRef<HTMLElement>()
+const timeframe = defineModel<BinanceChartPeriod>('timeframe', { default: '5m' })
+const detailsOpen = defineModel<boolean>('detailsOpen', { default: false })
+const chartSymbol = computed(() => `binance:${props.market || 'spot'}:${props.symbol}`)
+const preview = shallowRef<ChartPreview>()
+watch([() => props.open && chartSymbol.value, timeframe], ([symbol, period], _, onCleanup) => {
+  if (!symbol) {
+    preview.value = undefined
+    timeframe.value = '5m'
+    return
+  }
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  preview.value = startChartPreview(symbol, period, 288, controller.signal)
+}, { immediate: true })
 
 const { dialogRef } = useModalDialog(computed(() => props.open && !props.inline), () => emit('close'))
 
@@ -322,5 +335,53 @@ const MiniSeries = defineComponent({
 @media (max-height: 650px) {
   .binance-chart-body { overflow-y: auto; }
   .binance-chart-plot { min-height: min(320px, calc(88dvh - 130px)); }
+}
+.binance-inline-chart { container:binance-chart / inline-size; }
+.binance-inline-chart > section { height:100%; max-width:none; background:var(--ui-panel); border:0; box-shadow:none; }
+.binance-chart-toolbar {
+  container:binance-tools / inline-size;
+  display:flex; flex:none; align-items:center; gap:8px; padding:6px 10px;
+  border-bottom:1px solid var(--ui-border); background:var(--ui-panel); white-space:nowrap;
+}
+.binance-periods { display:flex; flex:none; align-items:center; gap:2px; }
+.binance-periods button {
+  min-width:32px; min-height:30px; padding:0 6px; border-radius:4px;
+  font-size:13px; font-weight:500; color:var(--ui-muted); font-variant-numeric:tabular-nums;
+}
+.binance-periods button:hover { background:var(--ui-hover); color:var(--ui-title); }
+.binance-periods button[aria-pressed=true] { background:var(--ui-accent); color:var(--ui-onAccent); font-weight:600; }
+.binance-period-select { display:none; flex:none; min-height:30px; padding:3px 6px; font-size:13px; }
+.binance-chart-tools {
+  display:flex; flex:1; min-width:0; align-items:center; gap:6px;
+  overflow-x:auto; scrollbar-width:thin; overscroll-behavior-inline:contain;
+}
+.binance-chart-tools > * { flex:none; }
+/* The chart mounts its style, indicators and undo controls asynchronously.
+   Reserve their space so the other actions and the plot stay in place. */
+.binance-native-tools { display:flex; align-items:center; margin-right:auto; min-width:13rem; min-height:32px; }
+.binance-native-tools::before { content:''; height:18px; border-left:1px solid var(--ui-border); margin-right:6px; }
+.binance-native-tools :deep(.vela-widget-topbar) {
+  padding:0; border:0; min-height:32px; gap:4px; background:transparent; color:var(--ui-text);
+}
+.binance-native-tools :deep(.vela-sep) { flex-basis:1px; }
+.binance-native-tools :deep(.vela-topbar-right:empty) { display:none; }
+.binance-chart-toolbar :is(.app-button-secondary,.app-icon-button) { min-height:30px; font-size:12px; }
+.binance-chart-toolbar .app-button-secondary { padding:4px 8px; }
+.binance-chart-toolbar .app-icon-button { flex:none; width:30px; height:30px; min-width:30px; }
+.binance-details-toggle[aria-expanded=true] { background:var(--ui-elevated); color:var(--ui-title); }
+.binance-inline-chart .binance-chart-body { display:flex; flex-direction:row; overflow:hidden; }
+.binance-inline-chart .binance-chart-plot { flex:1; height:auto; min-width:0; min-height:0; }
+.binance-inline-chart aside { flex:0 0 320px; border:0; border-left:1px solid var(--ui-border); padding:12px; overflow:auto; background:var(--ui-panel); }
+@container binance-chart (max-width:54rem) {
+  .binance-inline-chart .binance-chart-body:has(aside) { flex-direction:column; overflow-y:auto; }
+  .binance-inline-chart .binance-chart-plot:has(+ aside) { flex:0 0 70%; }
+  .binance-inline-chart aside { flex:none; overflow:visible; border-left:0; border-top:1px solid var(--ui-border); }
+}
+@container binance-tools (max-width:52rem) {
+  .binance-periods { display:none; }
+  .binance-period-select { display:block; }
+}
+@media(pointer:coarse) {
+  .binance-periods button,.binance-period-select,.binance-chart-toolbar .app-icon-button { min-height:36px; min-width:36px; }
 }
 </style>

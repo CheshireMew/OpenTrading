@@ -39,6 +39,7 @@ def pytest_configure(config):
     from config import settings
 
     settings.REMOTE_DATA_SERVER_URL = ""
+    settings.ALPHAPILOT_SYNC_ON_OPEN = False
     main_module.app = main_module.create_app("api")
     if config.option.basetemp:
         folder = Path(config.option.basetemp)
@@ -100,7 +101,7 @@ def installed_database_runtime(tmp_path, monkeypatch):
                  "KLINE_ARCHIVE_DIR", "BACKGROUND_RUNTIME_LOCK_PATH", "LLM_CONFIG_PATH"):
         monkeypatch.setattr(settings, name, getattr(isolated, name))
     database_url = f"sqlite:///{(tmp_path / 'test.db').as_posix()}"
-    runtime = build_database_runtime(AppSettings(DATABASE_URL=database_url))
+    runtime = build_database_runtime(AppSettings(DATABASE_URL=database_url, RUNTIME_ROOT_DIR=isolated.RUNTIME_ROOT_DIR))
     prepare_db(runtime)
     try:
         yield runtime

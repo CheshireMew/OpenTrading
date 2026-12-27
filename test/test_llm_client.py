@@ -240,3 +240,24 @@ async def test_normal_model_logs_exclude_prompt_and_response_content(monkeypatch
     assert "event=model_call_finished" in captured
     assert secret_prompt not in captured
     assert secret_reason not in captured
+
+
+@pytest.mark.asyncio
+async def test_switched_provider_never_receives_previous_credentials(tmp_path, monkeypatch):
+    from app.services.llm_config_service import LlmConfigService
+
+    monkeypatch.setattr(settings, "DEEPSEEK_API_KEY", "environment-secret")
+    service = LlmConfigService(tmp_path / "llm.json")
+    sent = []
+
+    def handle(request):
+        sent.append((request.url.host, request.headers.get("authorization")))
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(valid_trade_plan())}}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as http_client:
+        for key in [None, "fresh-test-secret"]:
+            service.save_config({"provider": "openai", "apiKey": key})
+            client = LLMClient(service.read_effective_config(), http_client=http_client)
+            result = await client.analyze("test", response_model=StructuredOutputFixture, purpose="config")
+            assert result.succeeded == bool(key)
+    assert sent == [("api.openai.com", "Bearer fresh-test-secret")]

@@ -8,17 +8,7 @@ import { type createWorkspaceReplay } from './workspaceReplay'
 import { type createWorkspaceCursor } from './workspaceCursor'
 import { installCellTimeframe } from './cellTimeframes'
 import { installChartHistory } from './chartHistory'
-import { upgradeVolumeProfileInputs, volumeProfileRuntime } from './volumeProfile'
-
-export const DIRECT_CHART_MOTION = { zoom: false, pan: false, autoscale: false } as const
-
-export function separateVolumePane(chart: Vela) {
-  const pricePane = chart.panes.list().find(pane => pane.kind === 'price')
-  const volume = chart.indicators().find(indicator => indicator.nativeType === 'volume')
-  if (pricePane && volume && pricePane.indicators.some(indicator => indicator.id === volume.id)) {
-    volume.moveTo({ newPane: { after: pricePane.id } })
-  }
-}
+import { configureChartCell, DIRECT_CHART_MOTION } from './chartSetup'
 
 export function createChartCells(deps: {
   workspace: Ref<VelaWorkspace | undefined>
@@ -42,14 +32,7 @@ export function createChartCells(deps: {
   function configureCells() {
     for (const cell of workspace.value?.cells() ?? []) {
       if (configuredCharts.has(cell.chart)) continue
-      const profile = volumeProfileRuntime(cell.chart.data)
-      profile.paused = deps.paused
-      profile.replayTime = replay.actualTime
-      profile.timezone=()=>WorkspaceRenderer.forHost(cell.host)?.getConfig().timeScale.timezone??'Etc/UTC'
-      profile.visibleRange = () => cell.chart.getVisibleRange()
-      profile.sourceBars = () => WorkspaceRenderer.forHost(cell.host)?.sourceBars??[]
-      profile.onError = deps.onError
-      upgradeVolumeProfileInputs(cell.chart)
+      configureChartCell(cell, { paused: deps.paused, replayTime: replay.actualTime, onError: deps.onError })
       cellTimeframes.set(cell.id, installCellTimeframe(cell, {
         symbols,
         select: async timeframe => { workspace.value?.setActiveCell(cell.id); await setPeriod(timeframe) },
@@ -64,19 +47,9 @@ export function createChartCells(deps: {
         enabled: () => !cell.chart.drawings.getTool() && !cell.chart.drawings.getMode() &&
           ['cross', 'dot', 'arrow'].includes(cursor.mode.value),
       })
-      // Vela's menu reset frames ALL loaded history. Reset this cell to the
-      // same candle size as startup instead, while restoring automatic scaling.
-      cell.resetView = () => {
-        cell.chart.renderer.set('autoScale', true)
-        WorkspaceRenderer.forHost(cell.host)?.frameRecentCandles()
-      }
       // Pooled cells can carry animation settings from an older saved layout.
       cell.chart.renderer.applyConfig({ animations: DIRECT_CHART_MOTION })
       configuredCharts.add(cell.chart)
-      separateVolumePane(cell.chart)
-      // Volume may mount after the initial market load or be restored from a layout.
-      cell.chart.on('indicator:added', () => { separateVolumePane(cell.chart); upgradeVolumeProfileInputs(cell.chart) })
-      cell.chart.on('indicator:inputs', () => upgradeVolumeProfileInputs(cell.chart))
       // Indicator changes are immediate; the workspace's state event is delayed.
       // Capture them now so autosave cannot restore an already closed study.
       for (const event of ['indicator:added', 'indicator:removed', 'indicator:visibility', 'indicator:moved', 'indicator:inputs'] as const) {

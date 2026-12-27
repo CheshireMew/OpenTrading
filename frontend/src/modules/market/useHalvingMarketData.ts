@@ -2,6 +2,7 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref }
 
 import type { BitcoinHalvingResponse, OhlcvPointResponse } from './contracts'
 import { marketHistoryApi } from './api'
+import { useQuoteExpiry } from './useQuoteExpiry'
 import { usePriceHistoryStore } from './priceHistoryStore'
 
 
@@ -13,6 +14,7 @@ const HALVING_REFRESH_INTERVAL_MS = 30 * 60 * 1000
 
 export const useHalvingMarketData = (translate: (key: string) => string) => {
   const store = usePriceHistoryStore()
+  const validity = useQuoteExpiry()
   const currentPrice = ref<number | null>(null)
   const currentPriceError = ref('')
   const currentPriceUpdatedAt = ref<string | null>(null)
@@ -57,7 +59,7 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
         timeframe: HALVING_PRICE_TIMEFRAME,
       })
       const price = Number(response?.current_price)
-      if (response?.status === 'fresh' && (!response.valid_until || Date.parse(response.valid_until) > Date.now()) && Number.isFinite(price) && price > 0) {
+      if (response?.status === 'fresh' && Number.isFinite(price) && price > 0 && validity.accept(response.valid_until)) {
         currentPrice.value = price
         currentPriceError.value = ''
         currentPriceUpdatedAt.value = response.timestamp || null
@@ -121,7 +123,7 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
   })
   onActivated(() => {
     startRefresh()
-    if (Date.now() - currentPriceLoadedAt >= CURRENT_PRICE_REFRESH_INTERVAL_MS) void refreshCurrentPrice()
+    if (validity.expired.value || Date.now() - currentPriceLoadedAt >= CURRENT_PRICE_REFRESH_INTERVAL_MS) void refreshCurrentPrice()
     if (Date.now() - halvingEstimateLoadedAt >= HALVING_REFRESH_INTERVAL_MS) void refreshHalvingEstimate()
   })
   onDeactivated(stopRefresh)
@@ -130,6 +132,6 @@ export const useHalvingMarketData = (translate: (key: string) => string) => {
   const retry = () => Promise.all([fetchHistory(true), refreshCurrentPrice(), refreshHalvingEstimate()])
 
   return {
-    currentPrice, currentPriceUpdatedAt, priceStale: computed(() => !!currentPriceError.value), historyData, loading, error, retry, halvingEstimate, halvingEstimateFailed,
+    currentPrice, currentPriceUpdatedAt, priceStale: computed(() => !!currentPriceError.value || validity.expired.value), historyData, loading, error, retry, halvingEstimate, halvingEstimateFailed,
   }
 }

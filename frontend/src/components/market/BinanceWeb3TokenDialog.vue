@@ -51,7 +51,7 @@
               {{ item }}
             </button>
           </div>
-          <RouterLink :to="{ name: 'Dashboard', query: { symbol: chartSymbol, timeframe: interval.replace('min', 'm') } }"
+          <RouterLink :to="chartWorkspaceLink(chartSymbol, interval.replace('min', 'm'))"
             class="app-icon-button" :aria-label="t('chartControls.openWorkspace')" :title="t('chartControls.openWorkspace')">
             <ArrowTopRightOnSquareIcon class="h-5 w-5" />
           </RouterLink>
@@ -68,7 +68,7 @@
         </div>
       </header>
 
-      <AppFeedback :message="detailError" :action-label="t('common.retry')" :action-disabled="detailLoading" @action="$emit('retry')" />
+      <AppFeedback persistent :message="detailError" :action-label="t('common.retry')" :action-disabled="detailLoading" @action="$emit('retry')" />
 
       <div class="web3-chart-body grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-0 overflow-y-auto lg:grid-cols-[360px_minmax(0,1fr)] lg:overflow-hidden">
         <aside class="min-w-0 border-b border-slate-200 p-5 dark:border-slate-700 lg:overflow-y-auto lg:border-b-0 lg:border-r">
@@ -181,7 +181,7 @@
         </aside>
 
         <main class="web3-chart-plot min-h-[320px] min-w-0 overflow-hidden bg-[var(--ui-panel)] lg:min-h-0">
-          <MarketChart v-if="token?.platform && token?.contract_address"
+          <MarketChart v-if="token?.platform && token?.contract_address" indicator-layout="web3-market-indicators"
             :symbol="chartSymbol"
             :timeframe="interval.replace('min', 'm')" :title="token.symbol || ''" />
         </main>
@@ -191,6 +191,7 @@
 </template>
 
 <script setup lang="ts">
+import { chartWorkspaceLink } from '@/modules/chartWorkspace/workspaceRoute'
 import AppFeedback from '@/components/AppFeedback.vue'
 import { ArrowPathIcon, XMarkIcon, ArrowTopRightOnSquareIcon } from '@heroicons/vue/24/outline'
 import { RouterLink } from 'vue-router'

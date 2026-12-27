@@ -67,8 +67,16 @@ def test_workspace_revisions_conflict_and_readonly(tmp_path):
         store.put("scripts", "s", WorkspaceWrite(name="指标", data={}))
     store.put("scripts", "original", WorkspaceWrite(name="原版", data={}), readonly=True)
     with pytest.raises(WorkspaceConflict):
-        store.archive("scripts", "original")
-    store.archive("scripts", "s")
+        store.archive("scripts", "original", 1)
+    with pytest.raises(WorkspaceConflict):
+        store.archive("scripts", "s", first.version)
+    assert store.get("scripts", "s").version == second.version
+    store.archive("scripts", "s", second.version)
+    for stale in (second.version, second.version + 1):
+        with pytest.raises(WorkspaceConflict):
+            store.put("scripts", "s", WorkspaceWrite(name="old", data={}, expected_version=stale))
+    with store.connect() as db:
+        assert db.execute("SELECT version FROM documents WHERE id='s'").fetchone()[0] == second.version + 1
     assert [d.id for d in store.list("scripts")] == ["original"]
     assert store.get("scripts", "s", 1).data["source"] == "first"
 
@@ -161,16 +169,16 @@ async def test_feed_shares_subscription_and_releases():
     async def pump(*args):
         await asyncio.Event().wait()
 
-    market._pump = pump
+    market.streams._pump = pump
     a, b = asyncio.Queue(), asyncio.Queue()
     market.subscribe("binance:spot:BTCUSDT", "1m", a)
     market.subscribe("binance:spot:BTCUSDT", "1m", b)
     market.subscribe("binance:usdm:BTCUSDT", "1m", b)
-    assert len(market.channels) == 2
+    assert len(market.streams.channels) == 2
     market.unsubscribe("binance:spot:BTCUSDT", "1m", a)
-    assert len(market.channels) == 2
+    assert len(market.streams.channels) == 2
     market.unsubscribe("binance:spot:BTCUSDT", "1m", b)
-    assert len(market.channels) == 1
+    assert len(market.streams.channels) == 1
     await market.close()
 
 
@@ -216,7 +224,7 @@ async def test_usdm_stream_uses_transport_liveness_and_heals_on_transport_failur
             connections += 1
             if connections == 2:
                 raise asyncio.CancelledError()
-            assert market.channel_status[(symbol.id, timeframe)]["status"] == "connecting"
+            assert market.streams.channel_status[(symbol.id, timeframe)]["status"] == "connecting"
             return self
 
         async def __aexit__(self, *args):
@@ -260,7 +268,7 @@ async def test_usdm_stream_uses_transport_liveness_and_heals_on_transport_failur
     monkeypatch.setattr(module.asyncio, "sleep", sleep)
     try:
         with pytest.raises(asyncio.CancelledError):
-            await market._pump(symbol.id, timeframe, {queue})
+            await market.streams._pump(symbol.id, timeframe, {queue})
         messages = []
         while not queue.empty():
             messages.append(queue.get_nowait())
@@ -413,6 +421,9 @@ async def test_runs_complete_and_snapshot_rerun(tmp_path, monkeypatch):
     await runs.tasks[first.id]
     assert runs.get(first.id).status == "completed", runs.get(first.id).error
     assert len(runs.get(first.id).provenance["engine_snapshot"]) == 64
+    bars = runs.records(first.id, "bars", 1, 2)
+    assert bars["total"] == len(payload["bars"])
+    assert [bar["time"] for bar in bars["items"]] == [bar["time"] for bar in payload["bars"][1:3]]
     assert runs.get(first.id).provenance["adapter"] == "opentrading-27"
     first_result = json.loads((runs.folder(first.id) / "result.json").read_text(encoding="utf-8"))
     assert (
@@ -480,10 +491,12 @@ async def test_report_streams_results_without_json_or_engine_snapshots(tmp_path,
         assert saved.status == "completed", saved.error
         assert saved.summary == original["summary"]
         assert saved.recording == "report"
-        for kind in ("trades", "equity", "open_trades", "warnings"):
+        assert original["orders"] and original["fills"]
+        for kind in ("trades", "equity", "open_trades", "orders", "fills", "warnings"):
             assert runs.records(first.id, kind, 0, 100)["items"] == original[kind]
-        assert runs.records(first.id, "bars", 0, 100)["total"] == 0
-        assert runs.records(first.id, "orders", 0, 100)["total"] == 0
+        with pytest.raises(ValueError, match="不保留输入行情"):
+            runs.records(first.id, "bars", 0, 100)
+        assert not (runs.folder(first.id) / "bars.ndjson").exists()
         assert not (store.root / "engines").exists()
         for name in ("input.json", "result.json", "series.json", "metadata.json"):
             assert not (runs.folder(first.id) / name).exists()
@@ -785,3 +798,210 @@ async def test_cancel_loading_and_recover_interrupted(tmp_path):
     recovered = ChartPineRuns(store, Market())
     assert recovered.get("interrupted-test").status == "interrupted"
     await recovered.close()
+
+
+@pytest.mark.asyncio
+async def test_submission_failure_and_rerun_source_lifetime(tmp_path):
+    from app.contracts.chart_workspace import PineRun
+    payload = worker_input()
+    request = PineRunRequest.model_validate(payload["request"])
+    blocked = ChartWorkspaceStore(tmp_path / "blocked")
+    blocked.put("scripts", "test", WorkspaceWrite(name="test", data={"source": payload["source"]}))
+    (blocked.root / "runs").write_text("not a directory")
+    runs = ChartPineRuns(blocked, object())
+    with pytest.raises(ValueError, match="无法创建回测目录"):
+        await runs.create(request, "local", recording="report")
+    assert not runs.list() and not runs.tasks
+    await runs.close()
+    store = ChartWorkspaceStore(tmp_path / "normal")
+    store.put("scripts", "test", WorkspaceWrite(name="test", data={"source": payload["source"]}))
+    source = PineRun(id="source", status="completed", created_at=1, request=request, recording="research")
+    store.put("runs", source.id, WorkspaceWrite(name="source", data=source.model_dump()))
+    runs = ChartPineRuns(store, object(), concurrency=1)
+    await runs.slots.acquire()
+    queued = await runs.create(request, "local", frozen_from=source.id)
+    with pytest.raises(WorkspaceConflict, match="重跑"):
+        await runs.remove([source.id])
+    await runs.cancel(queued.id)
+    assert not runs.rerun_sources
+    assert await runs.remove([source.id]) == 1
+    runs.slots.release()
+    await runs.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [True, False])
+async def test_report_input_cleanup_on_error_cancel_and_restart(tmp_path, cancel):
+    payload = worker_input()
+    store = ChartWorkspaceStore(tmp_path)
+    store.put("scripts", "test", WorkspaceWrite(name="test", data={"source": payload["source"]}))
+    started = asyncio.Event()
+
+    class Market:
+        async def resolve(self, key):
+            return ChartSymbol.model_validate(payload["symbol"])
+
+        async def bars(self, *args, **kwargs):
+            if started.is_set():
+                if cancel:
+                    await asyncio.Event().wait()
+                raise ValueError("test fetch failure")
+            started.set()
+            return ChartBars(symbol=await self.resolve(""), timeframe="1m", source="fixture",
+                             bars=[ChartBar.model_validate(payload["bars"][0])])
+
+    runs = ChartPineRuns(store, Market())
+    item = await runs.create(PineRunRequest.model_validate(payload["request"]), "local", recording="report")
+    task = runs.tasks[item.id]
+    await started.wait()
+    if cancel:
+        await runs.cancel(item.id)
+    else:
+        await task
+    assert runs.get(item.id).status == ("cancelled" if cancel else "failed")
+    path = runs.folder(item.id) / "bars.ndjson"
+    assert not path.exists()
+    await runs.close()
+    path.write_text("interrupted cleanup")
+    recovered = ChartPineRuns(store, Market())
+    assert not path.exists()
+    await recovered.close()
+
+
+def test_old_report_and_snapshot_details_do_not_claim_false_zero(tmp_path, monkeypatch):
+    import sqlite3
+    from app.infra.persistence.pine_record_repository import PineRecordStore
+    records = PineRecordStore(tmp_path)
+    with sqlite3.connect(records.path) as db:
+        db.execute("CREATE TABLE totals(kind TEXT PRIMARY KEY, count INTEGER NOT NULL)")
+        db.execute("INSERT INTO totals VALUES('trades',1)")
+    for kind in ("orders", "fills"):
+        with pytest.raises(ValueError, match="未记录"):
+            records.page(kind, 0, 2)
+    (tmp_path / "result.json").write_text('{"trades":[{"id":1}],"orders":[]}')
+    assert records.page("orders", 0, 2)["total"] == 0
+    with pytest.raises(ValueError, match="未记录"):
+        records.page("fills", 0, 2)
+    (tmp_path / "input.json").write_text('{"bars":[{"time":1}]}')
+    assert records.page("bars", 0, 1)["items"] == [{"time": 1}]
+    (tmp_path / "input.json").write_text('{"bars_file":"bars.ndjson"}')
+    with pytest.raises(ValueError, match="不可用"):
+        records.page("bars", 0, 1)
+    (tmp_path / "bars.ndjson").write_text('{"time":2}\n{"time":3}\n')
+    assert records.page("bars", 1, 1) == {"items": [{"time": 3}], "total": 2, "offset": 1}
+    monkeypatch.setattr(type(tmp_path), "read_text", lambda *_a, **_kw: pytest.fail("reopened a JSON snapshot"))
+    assert records.page("bars", 2, 1)["items"] == []
+    assert records.page("trades", 0, 1)["items"] == [{"id": 1}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["layouts", "watchlists", "scripts"])
+async def test_archive_endpoint_requires_the_current_document_revision(tmp_path, kind):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    import httpx
+    from app.routers.chart_documents import router, services
+
+    store = ChartWorkspaceStore(tmp_path)
+    api = FastAPI()
+    api.include_router(router)
+    api.dependency_overrides[services] = lambda: SimpleNamespace(store=store)
+    path = f"/chart-workspace/{kind}/edited"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=api), base_url="http://test") as client:
+        doc = {"data": {}, "name": "test"}
+        assert (await client.put(path, json=doc)).status_code == 200
+        assert (await client.put(path, json={**doc, "expected_version": 1})).status_code == 200
+        assert (await client.post(path + "/archive")).status_code == 422
+        assert (await client.post(path + "/archive?expected_version=1")).status_code == 409
+        assert (await client.get(path)).json()["version"] == 2
+        assert (await client.post(path + "/archive?expected_version=2")).status_code == 200
+        assert (await client.put(path, json={**doc, "expected_version": 2})).status_code == 409
+        assert (await client.get(f"/chart-workspace/{kind}")).json() == []
+
+
+@pytest.mark.asyncio
+async def test_runner_launch_failure_and_repeated_submit_cancellation_do_not_orphan_rows(tmp_path, monkeypatch):
+    from threading import Event
+    from app.services.chart_workspace_runs import PineCapacityError
+
+    payload = worker_input()
+    request = PineRunRequest.model_validate(payload["request"])
+    store = ChartWorkspaceStore(tmp_path)
+    store.put("scripts", "test", WorkspaceWrite(name="test", data={"source": payload["source"]}))
+    runs = ChartPineRuns(store, object())
+    schedule = asyncio.create_task
+
+    def launch(coro, **kwargs):
+        if coro.cr_code is ChartPineRuns.execute.__code__:
+            raise RuntimeError("cannot schedule")
+        return schedule(coro, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "create_task", launch)
+        with pytest.raises(PineCapacityError, match="无法启动"):
+            await runs.create(request, "local", recording="report")
+    assert [r.status for r in runs.list()] == ["failed"]
+    assert not runs.tasks and not runs.rerun_sources
+
+    entered, resume = Event(), Event()
+    put = store.put
+
+    def slow_commit(*args, **kwargs):
+        row = put(*args, **kwargs)
+        entered.set()
+        assert resume.wait(5)
+        return row
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "put", slow_commit)
+        pending = asyncio.create_task(runs.create(request, "local", recording="report"))
+        assert await asyncio.to_thread(entered.wait, 5)
+        pending.cancel()
+        await asyncio.sleep(0)
+        pending.cancel()
+        resume.set()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+    assert sorted(r.status for r in runs.list()) == ["failed", "interrupted"]
+    assert not runs.tasks
+    await runs.close()
+    assert all(row.status != "queued" for row in ChartPineRuns(store, object()).list())
+
+
+@pytest.mark.asyncio
+async def test_cancelling_snapshot_copy_keeps_source_until_thread_finishes(tmp_path, monkeypatch):
+    from threading import Event
+    from app.contracts.chart_workspace import PineRun
+
+    payload = worker_input()
+    request = PineRunRequest.model_validate(payload["request"])
+    store = ChartWorkspaceStore(tmp_path)
+    store.put("scripts", "test", WorkspaceWrite(name="test", data={"source": payload["source"]}))
+    source = PineRun(id="source", status="completed", created_at=1, request=request, recording="research")
+    store.put("runs", source.id, WorkspaceWrite(name="source", data=source.model_dump()))
+    runs = ChartPineRuns(store, object())
+    entered, resume = Event(), Event()
+
+    def copying(*_):
+        entered.set()
+        assert resume.wait(5)
+        return {}
+
+    monkeypatch.setattr(runs, "_copy_snapshot", copying)
+    item = await runs.create(request, "local", frozen_from=source.id)
+    assert await asyncio.to_thread(entered.wait, 5)
+    stop = asyncio.create_task(runs.cancel(item.id))
+    async with asyncio.timeout(5):
+        while not runs.tasks[item.id].cancelling():
+            await asyncio.sleep(.01)
+    try:
+        with pytest.raises(WorkspaceConflict, match="重跑"):
+            await runs.remove([source.id])
+    finally:
+        resume.set()
+    assert (await stop).status == "cancelled"
+    failed = await runs.create(request, "local", frozen_from=source.id)
+    await runs.tasks[failed.id]
+    assert runs.get(failed.id).status == "failed"
+    assert await runs.remove([source.id]) == 1
+    await runs.close()

@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 
 export const INDICATOR_SELECTION_LAYER = 'opentrading-indicator-selection'
@@ -53,15 +54,15 @@ export function pickIndicator(shapes: IndicatorGeometry[], x: number, y: number,
 registerRendererLayer({
   id: INDICATOR_SELECTION_LAYER, placement: 'above-data', repaintOnCursor: true,
   create: () => {
-    let canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D | null
+    const layer = createCanvasLayer()
     return {
-      mount(element) { canvas = element; ctx = element.getContext('2d') },
+      mount: layer.mount,
       render({ data, coords, theme }) {
+        const ctx = layer.clear()
         if (!ctx) return
-        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height)
         const picking = data as IndicatorPicking | undefined, selected = picking?.selected()
         if (!picking || !selected) return
-        ctx.save(); ctx.scale(coords.dpr, coords.dpr)
+        saveLayerContext(ctx, coords)
         for (const shape of picking.geometry(selected)) {
           ctx.save(); ctx.beginPath(); ctx.rect(0, shape.top, shape.right, shape.bottom - shape.top); ctx.clip()
           let lastX = -Infinity

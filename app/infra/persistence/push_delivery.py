@@ -169,17 +169,35 @@ class PushDeliveryStore:
             )
             return delivery_state(db.execute("SELECT * FROM alert_deliveries WHERE id=?", (identity,)).fetchone())
 
+    @staticmethod
+    def _position(db):
+        state = dict(db.execute("SELECT key, value FROM alert_delivery_metadata WHERE key LIKE 'local-%'"))
+        epoch = datetime(1970, 1, 1), ""
+        # Legacy installations have a timestamp only. Re-read that timestamp once.
+        forward = (datetime.fromisoformat(state["local-cursor"]), state.get("local-cursor-id", "")) \
+            if "local-cursor" in state else epoch
+        if "local-recheck" not in state:
+            return forward, epoch, forward
+        stamp, identity, end, last = json.loads(state["local-recheck"])
+        return forward, (datetime.fromisoformat(stamp), identity), (datetime.fromisoformat(end), last)
+
     def local_cursor(self):
         with self.database.connect() as db:
-            row = db.execute("SELECT value FROM alert_delivery_metadata WHERE key='local-cursor'").fetchone()
-            return datetime.fromisoformat(row[0]) if row else datetime(1970, 1, 1)
+            return self._position(db)
 
-    def import_local_events(self, events):
+    def import_local_events(self, events, *, recheck_until=None, finished=False):
         with self.database.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             now = int(time.time() * 1000)
+            known = set()
+            if events:
+                placeholders = ",".join("?" for _ in events)
+                known = {row[0] for row in db.execute(
+                    f"SELECT source_id FROM alert_source_receipts WHERE source_id IN ({placeholders})",
+                    [item["id"] for item in events],
+                )}
             for item in events:
-                if db.execute("SELECT 1 FROM alert_source_receipts WHERE source_id=?", (item["id"],)).fetchone():
+                if item["id"] in known:
                     continue
                 payload = item["payload"]
                 device = payload.get("deliveryDevice")
@@ -229,9 +247,20 @@ class PushDeliveryStore:
                     )
                     self.enqueue(db, {"device": device}, target, event, now)
                 db.execute("INSERT INTO alert_source_receipts VALUES(?,?)", (item["id"], now))
-            if events:
-                value = events[-1]["createdAt"].isoformat()
-                db.execute(
-                    "INSERT INTO alert_delivery_metadata VALUES('local-cursor',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                    (value,),
+                known.add(item["id"])
+            # Receipts, queued notifications and the page boundary commit together.
+            if recheck_until is not None and finished:
+                db.execute("DELETE FROM alert_delivery_metadata WHERE key='local-recheck'")
+            elif events:
+                stamp, identity = events[-1]["createdAt"], events[-1]["id"]
+                if recheck_until is not None:
+                    end, last = recheck_until
+                    values = [("local-recheck", json.dumps([stamp.isoformat(), identity, end.isoformat(), last]))]
+                elif (stamp, identity) > self._position(db)[0]:
+                    values = [("local-cursor", stamp.isoformat()), ("local-cursor-id", identity)]
+                else:
+                    return
+                db.executemany(
+                    "INSERT INTO alert_delivery_metadata VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    values,
                 )

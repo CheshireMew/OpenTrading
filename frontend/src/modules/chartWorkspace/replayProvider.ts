@@ -1,7 +1,7 @@
 import { type Ref } from 'vue'
 import type { DataProvider, BarRange, OHLCV } from '@luxalgo/vela'
 import { chartApi, type ChartBar, type ChartSymbol } from './api'
-import { fromVela, velaSymbol, timeframes } from './provider'
+import { fromVela, velaSymbol, timeframes } from './marketIdentity'
 import { catalogSymbolIcon } from './symbolIcons'
 
 export function replayProvider(state: {

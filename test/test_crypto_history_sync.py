@@ -135,6 +135,8 @@ def test_former_snapshot_history_fills_only_missing_shared_candles(installed_dat
     monkeypatch.setattr(service.legacy, "read", arriving_correction)
     result = service.sync("BTC/USDT", START, START + timedelta(hours=1))
     assert result["legacy_rows"] == 3
+    stored = service.store.read_with_sources("BTC/USDT", "15m", START_MS, START_MS + 3_600_000 - 1, persistent_only=True)
+    assert stored.rows == [corrected, *ROWS[1:]]
     assert result["status"] == "complete"
     assert gateway.calls == []
     assert service.store.get_range("BTC/USDT", "15m", START_MS, START_MS)[0] == corrected
@@ -159,7 +161,7 @@ async def test_chart_and_cli_reuse_each_others_history(installed_database_runtim
         return [row for row in ROWS if start <= row[0] <= end]
 
     monkeypatch.setattr(market, "resolve", resolve)
-    monkeypatch.setattr(market, "_fetch_crypto_rows", rows)
+    monkeypatch.setattr(market.history.crypto, "fetch_rows", rows)
     try:
         bars = await market.bars(symbol.id, "15m", 4, START_MS, START_MS + 3_600_000 - 1)
         assert len(bars.bars) == 4
@@ -193,7 +195,7 @@ async def test_chart_live_candle_is_visible_without_entering_confirmed_history(i
         return [row for row in rows if start <= row[0] <= end]
 
     monkeypatch.setattr(market, "resolve", resolve)
-    monkeypatch.setattr(market, "_fetch_crypto_rows", fetch)
+    monkeypatch.setattr(market.history.crypto, "fetch_rows", fetch)
     try:
         result = await market.bars(symbol.id, "15m", 2, rows[0][0], now)
         assert [bar.closed for bar in result.bars] == [True, False]

@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { profileSummary } from './profileEngine'
 import {registerChartType,registerRendererLayer,registerNativeIndicator,type SettingsRowDescriptor,type RendererLayerDefinition} from '@luxalgo/vela/plugin'
 import type {InputSchema} from '@luxalgo/vela'
@@ -42,10 +43,10 @@ export function tpoMetrics():Metric[]{return [
 registerNativeIndicator({type:TPO_STATS,get title(){return label('Summary')},overlay:false,legend:false,paneHint:'new',reactsToViewport:true,defaultInputs:()=>({}),inputsSchema:()=>[],create(){
   return profileSummary(tpoChannel)
 }})
-registerRendererLayer({id:TPO_STATS,placement:'above-data',create:()=>{let canvas:HTMLCanvasElement,ctx:CanvasRenderingContext2D|null;return {mount(element){canvas=element;ctx=element.getContext('2d')},render({data,coords,bounds,theme}){
-  if(!ctx)return;const c=ctx;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,canvas.width,canvas.height);const source=data as TpoData|undefined;if(!source?.active||!source.settings.summary)return
+registerRendererLayer({id:TPO_STATS,placement:'above-data',create:()=>{const layer = createCanvasLayer();return {mount: layer.mount,render({data,coords,bounds,theme}){
+  const c = layer.clear(); if (!c) return;const source=data as TpoData|undefined;if(!source?.active||!source.settings.summary)return
   const metrics=tpoMetrics().filter(metric=>source.settings['summary'+metric.key]!==false),height=bounds.height/Math.max(1,metrics.length),header=126
-  c.save();c.scale(coords.dpr,coords.dpr);c.beginPath();c.rect(0,bounds.top,coords.width,bounds.height);c.clip();c.fillStyle=theme.background;c.fillRect(0,bounds.top,coords.width,bounds.height);c.font=`${Math.min(11,Math.max(8,height-2))}px Arial,"Microsoft YaHei",sans-serif`;c.textBaseline='middle'
+  saveLayerContext(c, coords, bounds);c.fillStyle=theme.background;c.fillRect(0,bounds.top,coords.width,bounds.height);c.font=`${Math.min(11,Math.max(8,height-2))}px Arial,"Microsoft YaHei",sans-serif`;c.textBaseline='middle'
   for(const [index,metric] of metrics.entries()){
     const y=bounds.top+(index+.5)*height;c.strokeStyle=theme.borderColor;c.globalAlpha=.5;c.beginPath();c.moveTo(0,y-height/2);c.lineTo(coords.width,y-height/2);c.stroke();c.globalAlpha=1
     for(const profile of source.profiles){const left=coords.timeToX(profile.from),right=coords.timeToX(profile.to),text=footprintNumber(metric.value(profile))+(profile.coverageComplete?'':'*');if(right<header||left>coords.width||c.measureText(text).width>right-left-8)continue;c.fillStyle=theme.textColor;c.textAlign='center';c.fillText(text,(left+right)/2,y)}
@@ -54,15 +55,16 @@ registerRendererLayer({id:TPO_STATS,placement:'above-data',create:()=>{let canva
 }}}})
 function color(from:string,to:string,fraction:number){const rgb=(hex:string)=>/^#[\da-f]{6}$/i.test(hex)?[1,3,5].map(index=>parseInt(hex.slice(index,index+2),16)):[120,140,160],a=rgb(from),b=rgb(to);return `rgb(${a.map((v,i)=>Math.round(v+(b[i]!-v)*fraction)).join(',')})`}
 function layer(id:string,main:boolean):RendererLayerDefinition{return {id,placement:'above-data',repaintOnCursor:true,create(){
-  let canvas:HTMLCanvasElement,ctx:CanvasRenderingContext2D|null,source:TpoData|undefined
+  const layer = createCanvasLayer()
+  let source:TpoData|undefined
   let hits:{left:number;right:number;top:number;bottom:number;profile:TpoProfile;row:number;pitch:number;expanded:boolean}[]=[]
   const hit=(x:number,y:number):TpoHit|undefined=>{const entry=[...hits].reverse().find(item=>x>=item.left&&x<item.right&&y>=item.top&&y<item.bottom);if(!entry)return;const column=Math.floor((x-entry.left)/entry.pitch),block=entry.expanded?column:entry.profile.rows[entry.row]!.blocks[column];return {profile:entry.profile.id,block,price:entry.profile.rows[entry.row]!.price}}
-  return {mount(element){canvas=element;ctx=element.getContext('2d')},render({data,bars,coords,bounds,scale,theme,priceStyle,cursor}){
-    if(!ctx)return;const c=ctx;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,canvas.width,canvas.height);source=data as TpoData|undefined;hits=[]
+  return {mount: layer.mount,render({data,bars,coords,bounds,scale,theme,priceStyle,cursor}){
+    const c = layer.clear(); if (!c) return;source=data as TpoData|undefined;hits=[]
     if(!source?.active||main&&priceStyle!=='tpo')return
     source.hit=hit;const options=source.settings,visible=coords.visibleLogicalRange();source.onFrame(bars,visible.from,visible.to)
     const y=(price:number)=>coords.priceToY(price,scale,bounds),x=(time:number)=>coords.timeToX(time),labels:{x:number;y:number;text:string}[]=[]
-    c.save();c.scale(coords.dpr,coords.dpr);c.beginPath();c.rect(0,bounds.top,coords.width,bounds.height);c.clip();c.textBaseline='middle';c.font=`${options.fontSize}px monospace`
+    saveLayerContext(c, coords, bounds);c.textBaseline='middle';c.font=`${options.fontSize}px monospace`
     if(main){const from=Math.max(0,Math.floor(visible.from)-1),to=Math.min(bars.length-1,Math.ceil(visible.to)+1),value=(bar:any)=>options.lineSource==='hl2'?(bar.high+bar.low)/2:options.lineSource==='hlc3'?(bar.high+bar.low+bar.close)/3:options.lineSource==='ohlc4'?(bar.open+bar.high+bar.low+bar.close)/4:bar[options.lineSource];c.strokeStyle=options.lineColor;c.lineWidth=options.lineWidth;c.globalAlpha=.65;c.beginPath();for(let i=from;i<=to;i++){const bar=bars[i]!,px=coords.logicalToX(i),py=y(value(bar));if(i===from)c.moveTo(px,py);else c.lineTo(px,py)}c.stroke()}
     for(const [ordinal,profile] of source.profiles.entries()){
       const left=x(profile.from)+2,right=Math.min(x(profile.to),source.profiles[ordinal+1]?x(source.profiles[ordinal+1]!.from):Infinity)-5;if(right<0||left>coords.width||right<=left)continue

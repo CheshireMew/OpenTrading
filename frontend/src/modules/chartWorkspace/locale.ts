@@ -30,7 +30,10 @@ export function formatDate(value: number, timeOnly = false, timeZone?: string): 
   return timeOnly ? date.toLocaleTimeString(i18n.global.locale.value, { timeZone }) : date.toLocaleString(i18n.global.locale.value, { timeZone })
 }
 
-export const workspaceMarketLabel = (id: string) => id.includes(':usdm:') ? cw('binancePerpetual')
+export const workspaceMarketLabel = (id: string) => id.startsWith('hyperliquid:')
+  ? `Hyperliquid · ${cw(id.startsWith('hyperliquid:usdm:') ? 'perpetual' : 'spot')}`
+  : id.startsWith('binance:coinm:') ? cw(id.endsWith('_PERP') ? 'binanceCoinmPerpetual' : 'binanceCoinmDelivery')
+  : id.includes(':usdm:') ? cw(/_\d{6}$/.test(id) ? 'binanceDelivery' : 'binancePerpetual')
   : id.startsWith('binance:reference:') ? cw('goldReference')
   : id.startsWith('binance:alpha:') ? cw('binanceAlpha')
   : id.startsWith('web3:') ? `${({ ethereum: 'Ethereum', bsc: 'BSC', base: 'Base', solana: 'Solana' } as Record<string, string>)[id.split(':')[1]!] ?? id.split(':')[1]} · ${cw('web3')}`
@@ -39,4 +42,4 @@ export const workspaceMarketLabel = (id: string) => id.includes(':usdm:') ? cw('
   : id.startsWith('yahoo:etf:') ? 'ETF · Yahoo Finance' : id.startsWith('okx:') ? cw('okxSpot') : cw('binanceSpot')
 
 export const exchangeLabel = (exchange: string) => exchange.toLowerCase() === 'binance'
-  ? cw('binance') : exchange.toUpperCase()
+  ? cw('binance') : exchange === 'hyperliquid' ? 'Hyperliquid' : exchange.toUpperCase()

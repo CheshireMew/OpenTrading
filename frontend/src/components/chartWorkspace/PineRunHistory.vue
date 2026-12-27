@@ -22,11 +22,11 @@
           <td><button type="button" @click="select(item.id)">{{ item.request.script_name||item.request.script_id }}</button></td>
           <td>{{ item.request.symbol }} · {{ item.request.timeframe }}</td><td>{{ statusLabel(item.status) }}</td><td>{{ formatDate(item.created_at,true) }}</td>
           <td><button type="button" :disabled="active(item)||deleting" @click="remove([item.id])">{{ cw('runHistoryDelete') }}</button></td>
-        </tr><tr v-if="!items.length&&!loading"><td colspan="6">{{ cw('runHistoryEmpty') }}</td></tr></tbody>
+        </tr><tr v-if="loaded && !items.length && !loading && !error"><td colspan="6">{{ cw('runHistoryEmpty') }}</td></tr></tbody>
       </table></div>
-      <div class="pine-history-pages"><button type="button" :disabled="loading||offset===0" @click="navigate(offset-limit)">{{ cw('previous') }}</button><span>{{ total?offset+1:0 }}–{{ Math.min(offset+items.length,total) }} / {{ total }}</span><button type="button" :disabled="loading||offset+items.length>=total" @click="navigate(offset+limit)">{{ cw('next') }}</button></div>
+      <div class="pine-history-pages"><button type="button" :disabled="loading||offset===0" @click="navigate(offset-limit)">{{ cw('previous') }}</button><span v-if="loaded">{{ total?offset+1:0 }}–{{ Math.min(offset+items.length,total) }} / {{ total }}</span><button type="button" :disabled="loading||offset+items.length>=total" @click="navigate(offset+limit)">{{ cw('next') }}</button></div>
     </section>
-    <AppFeedback :message="error" :action-label="cw('retryRequest')" :action-disabled="loading" @action="navigate(offset)" />
+    <AppFeedback persistent :message="error" :action-label="cw('retryRequest')" :action-disabled="loading || deleting" @action="retry" />
   </div>
 </template>
 
@@ -42,6 +42,13 @@ const props=defineProps<{selectedId:string;selected?:PineRun}>()
 const emit=defineEmits<{'update:selectedId':[string];select:[];updated:[PineRun[]]}>()
 const open=ref(false),items=ref<PineRun[]>([]),total=ref(0),offset=ref(0),query=ref(''),status=ref(''),checked=ref<string[]>([])
 rememberPreferences('pine-run-history', { query, status })
+const loaded = ref(false), retryOffset = ref(0)
+let retryDelete: string[] | undefined
+let filter = { query: query.value.trim(), status: status.value }
+function retry() {
+  if (retryDelete) void remove(retryDelete)
+  else navigate(retryOffset.value)
+}
 const loading=ref(false),deleting=ref(false),error=ref(''),limit=20
 const statuses=['queued','loading','running','completed','failed','cancelled','interrupted'] as const
 const active=(row:PineRun)=>['queued','loading','running'].includes(row.status)
@@ -51,11 +58,14 @@ const label=(row:PineRun)=>`${formatDate(row.created_at,true)} · ${row.request.
 let generation=0,disposed=false
 async function load(nextOffset=offset.value):Promise<PineRun[]> {
   const epoch=++generation
+  retryDelete = undefined
+  retryOffset.value = Math.max(0, nextOffset)
   loading.value=true;error.value=''
   try{
-    const result=await chartApi.runPage({query:query.value.trim(),status:status.value,offset:Math.max(0,nextOffset),limit})
+    const result=await chartApi.runPage({...filter,offset:retryOffset.value,limit})
     if(disposed||epoch!==generation)return items.value
     if(result.offset>=result.total&&result.offset>0)return load(Math.max(0,Math.ceil(result.total/limit)-1)*limit)
+    loaded.value = true
     items.value=result.items??[];total.value=result.total;offset.value=result.offset;checked.value=[]
     emit('updated',items.value)
     return items.value
@@ -64,7 +74,11 @@ async function load(nextOffset=offset.value):Promise<PineRun[]> {
 }
 async function refresh(){return load()}
 function navigate(nextOffset:number){void load(nextOffset).catch(()=>{})}
-function search(){items.value=[];total.value=offset.value=0;checked.value=[];void load(0).catch(()=>{})}
+function search(){
+  filter = { query: query.value.trim(), status: status.value }
+  loaded.value=false;items.value=[];total.value=offset.value=0;checked.value=[]
+  navigate(0)
+}
 function select(id:string){emit('update:selectedId',id);emit('select')}
 function togglePage(event:Event){checked.value=(event.target as HTMLInputElement).checked?selectable.value.map(row=>row.id):[]}
 async function remove(ids:string[]){
@@ -76,8 +90,13 @@ async function remove(ids:string[]){
     if(disposed)return
     // The parent invalidates in-flight result reads before accepting a new selection.
     if(keys.includes(props.selectedId)){emit('update:selectedId','');emit('select')}
-    await refresh()
-  }catch(cause){if(!disposed)error.value=apiErrorMessage(cause,cw('runHistoryDeleteFailed'))}
+    await refresh().catch(()=>{})
+  }catch(cause){
+    if(!disposed){
+      retryDelete = keys
+      error.value=apiErrorMessage(cause,cw('runHistoryDeleteFailed'))
+    }
+  }
   finally{deleting.value=false}
 }
 onBeforeUnmount(()=>{disposed=true;generation++})

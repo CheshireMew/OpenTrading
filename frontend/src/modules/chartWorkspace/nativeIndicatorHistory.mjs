@@ -56,7 +56,7 @@ export function withNativeIndicatorHistory(original){
     const requestSeed=(first,missing)=>{
       if(!missing||pending||retryTimer||exhausted===first||!String(context.symbol).startsWith('opentrading:'))return
       const resolved=context.data?.resolve?.(context.symbol),provider=resolved&&context.data.providerInstance(resolved.provider)
-      if(!provider)return
+      if(!provider || provider.supplementIndicatorHistory === false)return
       const token=generation
       const fetchSeed=async()=>provider.getBars(context.symbol,context.timeframe,{to:first-1,limit:missing})
       pending=fetchSeed().then(earlier=>{

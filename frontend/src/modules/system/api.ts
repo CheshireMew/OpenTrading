@@ -1,5 +1,7 @@
 import { apiGet, apiPost, apiPut } from '@/api/request'
 import type {
+  FredConfigResponse,
+  FredConfigUpdateRequest,
   CurrencyRatesResponse,
   LlmProviderConfigResponse,
   LlmProviderConfigUpdateRequest,
@@ -13,6 +15,18 @@ import type {
 } from './contracts'
 
 export const systemApi = {
+  syncAlphaPilot() {
+    return apiPost('sync_alphapilot')
+  },
+  getFredConfig(): Promise<FredConfigResponse> {
+    return apiGet('get_fred_config')
+  },
+  saveFredConfig(body: FredConfigUpdateRequest): Promise<FredConfigResponse> {
+    return apiPut('update_fred_config', body, { timeout: 30_000 })
+  },
+  checkFredConfig(): Promise<FredConfigResponse> {
+    return apiGet('check_fred_config', { timeout: 30_000 })
+  },
   getBinanceAccount(): Promise<BinanceAccountConfigResponse> {
     return apiGet('get_binance_account_config')
   },

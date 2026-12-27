@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { type ChartConfig, type OHLCV, type VisibleRange } from '@luxalgo/vela'
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 
@@ -36,14 +37,13 @@ registerRendererLayer({
   id: GRID_LAYER,
   placement: 'below-data',
   create: () => {
-    let canvas: HTMLCanvasElement, context: CanvasRenderingContext2D | null
+    const layer = createCanvasLayer()
     let zoneKey = '', offset = 0
     return {
-      mount(element) { canvas = element; context = element.getContext('2d') },
+      mount: layer.mount,
       render({ coords, bounds, scale, data }) {
-        if (!context || !canvas) return
-        context.setTransform(1, 0, 0, 1, 0, 0)
-        context.clearRect(0, 0, canvas.width, canvas.height)
+        const context = layer.clear()
+        if (!context) return
         const source = typeof data === 'function' ? (data as GridSource)() : null
         if (!source || coords.barCount < 1) return
         // The native viewport event clips to loaded candles, and disappears
@@ -62,11 +62,7 @@ registerRendererLayer({
           const match = part?.match(/GMT([+-])(\d{1,2}):(\d{2})/)
           offset = match ? (match[1] === '-' ? -1 : 1) * (Number(match[2]) * HOUR + Number(match[3]) * MINUTE) : 0
         }
-        context.save()
-        context.scale(coords.dpr, coords.dpr)
-        context.beginPath()
-        context.rect(0, 0, coords.width, coords.height)
-        context.clip()
+        saveLayerContext(context, coords, { top: 0, height: coords.height })
         context.lineWidth = 1
         context.globalAlpha = 0.12
         const pixel = (value: number) => Math.round(value) + 0.5

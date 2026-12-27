@@ -8,13 +8,13 @@ from alembic import context
 
 from config import settings
 from app.infra.db.schema import Base
-from app.infra.db.schema_runtime import include_app_schema_object
+from app.infra.db.schema_runtime import configure_alembic_url, include_app_schema_object
 
 # Alembic Config 对象
 config = context.config
 
 if not config.attributes.get("use_configured_database_url"):
-    config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+    configure_alembic_url(config, settings.DATABASE_URL)
 
 # 配置日志
 if config.config_file_name is not None and config.attributes.get("configure_logger", True):

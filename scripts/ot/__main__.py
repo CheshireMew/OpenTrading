@@ -102,6 +102,9 @@ def describe(key):
         errors.update(api_unavailable="检查 OT_API 和服务状态", api_error="检查状态码和请求条件")
     if op.target == "local-api":
         errors.update(local_only="Pine 任务需要本机 API", timeout="凭 id 查询 pine status")
+    if op.target == "public":
+        errors.update(source_error="检查公开数据源的响应或限频后重试")
+        recovery = "只按需访问公开数据源，不落库。核对品种和日期范围后重试。"
     if key in {"market.history", "market.macro"}:
         errors.update(cache_miss="使用已有快照的时间范围，或去掉 --cache-only 联网获取")
     if key in {"pine.check", "pine.run", "pine.batch", "indicator.compute"}:
@@ -187,6 +190,13 @@ def execute(key, a):
         raise Failure("local_only", "Pine 任务和源码只允许交给本机 API")
     if key == "system.health":
         return local_program(["research_cli", "health"])
+    if op.target == "public":
+        from .public_market import run
+
+        return run(key, a)
+    if key in {"data.catalog", "data.read"}:
+        from .local_data import run
+        return run(key, a)
     if key == "system.jobs":
         return local_program(["market_data_cli", "jobs", "status", "--json"])
     if key == "screen.saved":

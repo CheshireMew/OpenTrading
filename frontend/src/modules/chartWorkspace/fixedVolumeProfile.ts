@@ -1,6 +1,7 @@
 import type { OHLCV, Vela, VisibleRange } from '@luxalgo/vela'
 import { chartApi, type ChartBar } from './api'
-import { fromVela, timeframes, type OpenTradingProvider } from './provider'
+import { type OpenTradingProvider } from './provider'
+import { fromVela, timeframes } from './marketIdentity'
 import { periodDuration, periodEnd } from './replayModel'
 import { profileBarEnd, volumeProfileRuntime, volumeProfileTimeframe } from './volumeProfile'
 import { FIXED_PROFILE_DATA, type FixedProfileReader } from './drawingExtensions'

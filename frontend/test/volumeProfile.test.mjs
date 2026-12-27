@@ -31,7 +31,7 @@ function fixture(options = {}) {
   }
   const modules = {
     '@luxalgo/vela/plugin': { getNativeIndicator: () => descriptor, registerNativeIndicator: value => { descriptor = value } },
-    './provider': { fromVela: id => id.replace(/^(?:opentrading|replay\d*):/, ''), timeframes: { '1': '1m', '5': '5m', '15': '15m', '30': '30m', '60': '1h', '240': '4h', D: '1d', '1D': '1d', W: '1w', '1W': '1w', M: '1M', '1M': '1M' } },
+    './marketIdentity': { fromVela: id => id.replace(/^(?:opentrading|replay\d*):/, ''), timeframes: { '1': '1m', '5': '5m', '15': '15m', '30': '30m', '60': '1h', '240': '4h', D: '1d', '1D': '1d', W: '1w', '1W': '1w', M: '1M', '1M': '1M' } },
     './replayModel': { periodDuration: duration, periodEnd: (time, tf) => time + duration(tf) },
     './api': { chartApi: { bars: load, replayBars: load } },
     './intervals.mjs':intervals,

@@ -19,8 +19,31 @@ export function patchChartFeedback(source, name) {
   if (source.includes('this.store.update(i.doc.id,')) replace('this.store.update(i.doc.id, i.doc)', 'this.store.update(i.doc.id, { ...i.doc, text: i.doc.text ?? null })')
   if (source.includes('this.store.update(doc.id,')) replace('this.store.update(doc.id, doc)', 'this.store.update(doc.id, { ...doc, text: doc.text ?? null })')
   if (source.includes('  onIntent(i) {')) {
+    // Use the same preferences for the placement preview, gesture and API.
+    // Loading a document and resetting a drawing still use the original factory.
+    replace('type ? this.lastStyle.get(type) : void 0', 'type ? this.styleForTool(type) : void 0')
+    replace('    const last = this.lastStyle.get(type);', '    const last = this.styleForTool(type);')
+    replace('const last = this.lastStyle.get(i.doc.type);', 'const last = this.styleForTool(i.doc.type);')
+    replace(`  captureStyle(id) {
+    const d = this.store.get(id);
+    if (d) this.lastStyle.set(d.type, { ...d.style });
+  }`, `  styleForTool(type) {
+    const style = this.lastStyle.get(type);
+    const colors = getDrawingType(type)?.workspaceColors?.read();
+    return colors ? { ...style, ...colors } : style;
+  }
+  captureStyle(id, before) {
+    const d = this.store.get(id);
+    if (!d || this.workspaceSettingsEdit?.id === id) return;
+    this.lastStyle.set(d.type, { ...d.style });
+    getDrawingType(d.type)?.workspaceColors?.save(d.style, before?.drawings.find(doc => doc.id === id)?.style);
+  }`)
+    replace('      this.captureStyle(id);', '      this.captureStyle(id, before);')
+    replace('          this.captureStyle(i.doc.id);', '          this.captureStyle(i.doc.id, before);')
     source = source.replace('            this.history.record(before);\n          }\n        }\n        break;\n      }\n      case "arm":',
       '            this.history.record(before);\n            this.events.emit("drawing:edited", { id: i.id });\n          }\n        }\n        break;\n      }\n      case "arm":')
+    source = source.replace('            this.history.record(before);\n            this.events.emit("drawing:edited", { id: i.id });',
+      '            this.history.record(before);\n            this.captureStyle(i.id, before);\n            this.events.emit("drawing:edited", { id: i.id });')
     replace('  onIntent(i) {\n    switch (i.kind) {\n      case "arm":', `  onIntent(i) {
     switch (i.kind) {
       case "settings-edit": {
@@ -35,6 +58,7 @@ export function patchChartFeedback(source, name) {
             const before = this.store.serialize();
             before.drawings = before.drawings.map(doc => doc.id === i.id ? transaction.before : doc);
             this.history.record(before);
+            this.captureStyle(i.id, before);
             this.events.emit("drawing:edited", { id: i.id });
           }
         }
@@ -50,6 +74,11 @@ export function patchChartFeedback(source, name) {
   if (source.includes('this.pushDrawingStep()')) replace('chart.on("drawing:edited", () => this.pushDrawingStep()),',
     'chart.on("drawing:edited", event => { if (!event.settingsPreview) this.pushDrawingStep(); }),')
   if (!source.includes('  paintOne(ctx, d, proj, theme) {')) return source
+  // Keep both color pickers adjacent in the shared drawing toolbar, including tab order.
+  const stroke = source.match(/^    if \(paths\.has\("style\.lineColor"\)\) bar\.appendChild\(swatch\(.*$/m)?.[0]
+  const fill = source.match(/^    if \(paths\.has\("style\.fillColor"\)\) bar\.appendChild\(swatch\(.*$/m)?.[0]
+  if (!stroke || !fill) throw new Error(`Unexpected Vela drawing color controls: ${name}`)
+  source = source.replace(fill + '\n', '').replace(stroke, stroke + '\n' + fill)
   // The inline editor replaces its canvas text in both the top drawing layer
   // and slices composited under the series. Refresh cached slices on entry/exit.
   replace('    this.painter.paintAll(sctx, drawings, proj, theme, EMPTY_TARGETS);',

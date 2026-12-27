@@ -32,7 +32,7 @@
       </div>
       <div v-if="tradesOpen && t.account.trades.length" class="cw-replay-trades"><table><thead><tr><th>{{ cw('replaySide') }}</th><th>{{ cw('replayQuantity') }}</th><th>{{ cw('replayEntry') }}</th><th>{{ cw('replayClose') }}</th><th>{{ cw('replayRealized') }}</th><th>{{ cw('replayTime') }}</th></tr></thead><tbody><tr v-for="(trade,i) in t.account.trades" :key="i"><td>{{ cw(trade.side===1?'replayLong':'replayShort') }}</td><td>{{ formatQuantity(trade.quantity) }}</td><td>{{ formatNumber(trade.entry,8) }}</td><td>{{ formatNumber(trade.exit,8) }} · {{ cw(trade.reason==='tp'?'replayTP':trade.reason==='sl'?'replaySL':'replayClose') }}</td><td>{{ formatNumber(trade.profit) }}</td><td>{{ formatDate(trade.exitedAt,false,timeZone) }}</td></tr></tbody></table></div>
       <AppFeedback :message="orderError||(t.account.lastError?cw(t.account.lastError):'')" :active="panelVisible" @dismiss="t.account.lastError='';emit('clearOrderError')" />
-      <AppFeedback :message="r.open.value&&!dateOpen?r.error.value:''" :active="panelVisible" :action-label="cw('replayRetry')" :action-disabled="r.loading.value" @action="r.retry()" />
+      <AppFeedback persistent :message="r.open.value&&!dateOpen?r.error.value:''" :active="panelVisible" :action-label="cw('replayRetry')" :action-disabled="r.loading.value" @action="r.retry()" />
 
     </section>
   </Teleport>

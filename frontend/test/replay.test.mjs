@@ -19,6 +19,86 @@ test('alert freshness allows the declared index delay but never reuses an earlie
 const { formatQuantity, quantityAtPercent, quantityPercent, quantityForAmount } = sizing
 const { ReplayPacer, ReplayAccount, aggregateMinute, periodStart, periodEnd, replayDateTime, replayDateInput } = model
 
+test('paper restore failure blocks orders and capital changes until a successful retry reconnects', async () => {
+  const symbol = { id: 'binance:spot:BTCUSDT', currency: 'USDT', timeframes: ['1m'], metadata: { mintick: 0.01 } }
+  let reads = 0, subscriptions = 0, queries = 0
+  const journal = {
+    ready: Promise.resolve(), available: vue.ref(true), error: vue.ref(''), records: vue.ref([]),
+    withCapital: (_, run) => run(), track: () => ({ dispose() {} }), async flush() {},
+  }
+  const { createWorkspacePaper } = load('workspacePaper', {
+    '@/modules/personal/browserPaperStore': { paperStore: { async accounts() {
+      if (++reads === 1) throw Error('account read error')
+      return { cells: [], records: [] }
+    } } },
+    './locale': { cw: key => key },
+    './api': { chartApi: { async quotes() { queries++; return [{ id: symbol.id, price: 100, updated_at: Date.now() }] } } },
+  })
+  const paper = createWorkspacePaper({
+    journal, workspace: vue.shallowRef({ active: {} }), symbols: vue.ref([symbol]),
+    symbolId: vue.ref(symbol.id), timeframe: vue.ref('1m'),
+    subscribe() { subscriptions++; return () => { subscriptions-- } },
+  })
+  try {
+    await paper.initialize()
+    assert.equal(paper.restoreError.value, 'account read error')
+    assert.equal(paper.setInitialBalance(100), false)
+    assert.equal(await paper.place(1, 'market', 100), false)
+    assert.equal(queries, 0)
+    await Promise.all([paper.initialize(), paper.initialize()])
+    assert.equal(reads, 2)
+    assert.equal(paper.restoreError.value, '')
+    let unlock, requests = 0
+    const gate = new Promise(resolve => { unlock = resolve })
+    journal.withCapital = async (_, run) => { requests++; await gate; return run() }
+    const first = paper.place(1, 'market', 100)
+    assert.equal(paper.loading.value, true, 'the capital lock is part of the transaction')
+    assert.equal(await paper.place(1, 'market', 100), false)
+    assert.equal(requests, 1)
+    unlock()
+    assert.equal(await first, true)
+    assert.equal(paper.loading.value, false)
+    assert.equal(queries, 1)
+    assert.equal(subscriptions, 1)
+  } finally { paper.dispose() }
+})
+
+test('paper journal restores funding and isolated liquidation price in the same revision', async () => {
+  const symbol = { id: 'binance:usdm:BTCUSDT', currency: 'USDT', market: 'usdm', exchange: 'binance', timeframes: ['1m'] }
+  let stored
+  const store = { snapshot: async () => ({ rows: [], versions: {} }), save: async row => { stored = structuredClone(row); return row } }
+  const loader = chartLoader({
+    vue, '@/modules/personal/browserPaperStore': { paperStore: store },
+    '@/modules/personal/browserDatabase': {}, '@/modules/personal/browserPersistence': { browserStorageError: error => error },
+    './locale': { cw: key => key },
+  })
+  const journal = loader('paperJournal').createPaperJournal()
+  await journal.ready
+  const account = new ReplayAccount()
+  const tracker = journal.track(account, () => ({ symbol, mode: 'paper', sessionId: 'paper:' + symbol.id, timeframe: '1m' }))
+  try {
+    account.costs = { maker: 0, taker: 0, funding: true }
+    account.margin = { mode: 'isolated', leverage: 10, maintenance: 0.005 }
+    account.initialBalance = 1000
+    account.quote(100, 1000)
+    assert.equal(account.place(1, 'market', 100, 2, 1000), true)
+    await journal.flush()
+    const fee = { time: 2000, rate: 0.001, markPrice: 100 }
+    account.applyFunding(fee)
+    await journal.flush()
+    assert.equal(stored.position.margin.funding, 0.2)
+    for (const savedFunding of [0, 0.2]) {
+      const restored = new ReplayAccount(), position = structuredClone(stored.position)
+      position.margin.funding = savedFunding
+      restored.restore({ position, entries: stored.entries, funding: stored.funding, trades: stored.fills,
+        price: stored.lastPrice, initialBalance: stored.initialBalance })
+      restored.applyFunding(fee)
+      assert.equal(restored.position.margin.funding, 0.2)
+      assert.equal(restored.liquidationPrice, account.liquidationPrice)
+    }
+  } finally { tracker.dispose(); journal.dispose() }
+})
+
 test('corn contract budgets, partial exits and restored P&L settle in dollars while prices stay in cents',()=>{
   const account=new ReplayAccount();account.pointValue=50;account.initialBalance=50000;account.reset(400)
   const quantity=sizing.quantityForOrder(40000,1,'market',400,400,account.costs,account.margin,1,undefined,50)
@@ -759,6 +839,7 @@ test('live cross collateral is shared across symbols, closes fresh losing books 
     paper.amount.value=500;await paper.place(1,'market',100);const first=paper.account
     symbolId.value=eth.id;paper.setMargin({mode:'cross',leverage:10,maintenance:.005});await paper.place(1,'market',100);const second=paper.account
     subscriptions.get(btc.id).callback({price:80,observedAt:Date.now()})
+    await vue.nextTick()
     assert.equal(first.position,undefined);assert.equal(second.position,undefined)
     assert.equal(first.trades[0].reason,'liquidation');assert.equal(second.trades[0].reason,'liquidation');assert.equal(paper.capital.value.balance,0)
   }finally{paper.dispose();globalThis.localStorage=previous}
@@ -782,8 +863,12 @@ test('a cross margin call waits for a fresh quote before liquidating another sym
     paper.setInitialBalance(1000);paper.setMargin({mode:'cross',leverage:10,maintenance:.005});paper.amount.value=500;await paper.place(1,'market',100);const first=paper.account
     symbolId.value=eth.id;paper.setMargin({mode:'cross',leverage:10,maintenance:.005});await paper.place(1,'market',100);const second=paper.account
     clock+=180000;subscriptions.get(btc.id).callback({price:80,observedAt:clock})
-    assert.equal(first.position,undefined);assert.ok(second.position);assert.equal(second.trades.length,0)
-    subscriptions.get(eth.id).callback({price:100,observedAt:clock+1});assert.equal(second.position,undefined);assert.equal(second.trades[0].exit,100)
+    await vue.nextTick()
+    assert.ok(first.position);assert.ok(second.position);assert.equal(second.trades.length,0)
+    subscriptions.get(eth.id).callback({price:120,observedAt:clock});await vue.nextTick()
+    assert.ok(first.position);assert.ok(second.position);assert.equal(paper.capital.value.equity,1000)
+    subscriptions.get(eth.id).callback({price:100,observedAt:clock+1});await vue.nextTick()
+    assert.equal(first.position,undefined);assert.equal(second.position,undefined);assert.equal(second.trades[0].exit,100)
   }finally{paper.dispose();globalThis.localStorage=previous;Date.now=originalNow}
 })
 
@@ -888,10 +973,30 @@ test('paper orders reject stale quotes and preserve the real observation time',a
   try {
     assert.equal(await current.paper.place(1,'limit',95),true)
     current.subscriptions.get(current.btc.id).callback({price:94,observedAt:now-500})
+    assert.ok(current.paper.account.pending, 'a delayed quote predates the order')
+    current.subscriptions.get(current.btc.id).callback({price:94,observedAt:Date.now()})
     assert.equal(current.paper.account.position.price,94)
     current.subscriptions.get(current.btc.id).callback({price:1,observedAt:now-3600000})
     assert.equal(current.paper.account.price,94)
   } finally {current.paper.dispose()}
+})
+
+test('live order edits require an executable quote, while cancellation stays available',async t=>{
+  let now=Date.now(),updated_at=now
+  t.mock.method(Date,'now',()=>now)
+  const {paper}=paperFixture(async ids=>[{id:ids[0],price:100,updated_at}])
+  const orders=load('workspaceTradingOrders',{'./locale':{cw:key=>key}}).createWorkspaceTradingOrders({
+    target:vue.shallowRef(paper),paper:()=>paper,replay:{active:vue.ref(false)},beforeChange:()=>{}})
+  try{
+    await paper.place(1,'limit',90)
+    now+=600000
+    await orders.move('entry',105)
+    assert.equal(paper.account.pending.price,90);assert.equal(paper.account.position,undefined)
+    await orders.remove('entry');assert.equal(paper.account.pending,undefined)
+    updated_at=now;await paper.place(1,'limit',90)
+    orders.openEditor('entry',105);await orders.applyPrice()
+    assert.equal(paper.account.position.price,100)
+  } finally {orders.dispose();paper.dispose()}
 })
 
 test('a fresh live quote can execute entries and exits while the separate HTTP quote endpoint fails',async()=>{
@@ -996,7 +1101,7 @@ test('replay series use verified market identities, paginate and clamp requests 
   const spot={id:'binance:spot:BTCUSDT',symbol:'BTCUSDT',exchange:'binance',market:'spot'},perp={...spot,id:'binance:usdm:BTCUSDT',market:'usdm'}
   const requests=[]
   const {resolveReplaySymbol,loadReplaySeries}=load('replaySeries',{
-    './provider':{fromVela:value=>value.replace(/^(opentrading|replay\d*):/,''),timeframes:{'1':'1m'}},
+    './marketIdentity':{fromVela:value=>value.replace(/^(opentrading|replay\d*):/,''),timeframes:{'1':'1m'}},
     './api':{chartApi:{async replayBars(query){requests.push(query);return{bars:Array.from({length:Math.min(query.limit,(query.end-query.start)/60000)},(_,i)=>minute(query.start+i*60000))}}}},
   })
   assert.equal(resolveReplaySymbol('BINANCE:BTCUSDT.P',[spot,perp],spot),perp)
@@ -1011,7 +1116,7 @@ test('replay series use verified market identities, paginate and clamp requests 
 test('replay indicator history walks backward beyond the first page without duplicate or future candles', async () => {
   const symbol = { id: 'binance:spot:BTCUSDT' }, requests = [], source = Array.from({ length: 3000 }, (_, i) => minute(i * 60000))
   const { loadReplaySeries } = load('replaySeries', {
-    './provider': { timeframes: { '1': '1m' } },
+    './marketIdentity': { timeframes: { '1': '1m' } },
     './api': { chartApi: { async replayBars(query) {
       requests.push(query)
       return { bars: source.filter(bar => bar.closeTime <= query.end).slice(-query.limit) }
@@ -1035,7 +1140,7 @@ test('replay provider reveals one minute at a time, emits forming candles, resto
   const chart = { market: {bars: 1000}, renderer: {setWallClock() {}}, data: {registerProvider(_name, value) {provider=value}, async ready() {}},
     async setMarket(value) { switches.push(value); unsubscribe?.(); if(/^replay\d*:/.test(value.symbol)) unsubscribe=provider.subscribe('', '', bar=>emitted.push(bar)) } }
   const { createWorkspaceReplay } = load('workspaceReplay', {
-    './replayModel': model, './replayQuantity': sizing, './locale': {cw: key=>key}, './provider': {fromVela: value=>value.replace(/^(opentrading|replay\d*):/,''),velaSymbol: value=>'opentrading:'+value,timeframes:{'5':'5m'}},
+    './replayModel': model, './replayQuantity': sizing, './locale': {cw: key=>key}, './marketIdentity': {fromVela: value=>value.replace(/^(opentrading|replay\d*):/,''),velaSymbol: value=>'opentrading:'+value,timeframes:{'5':'5m'}},
     './api': {chartApi: {async replayBars(query) {
       if (!('start' in query)) return {bars: [{...minute(start-300000), closeTime:start}],symbol}
       return {bars: Array.from({length:10},(_,i)=>minute(query.start+i*60000)),symbol}
@@ -1082,7 +1187,7 @@ async function replayFixture(task, reply, options = {}) {
     unsubscribe?.();if(/^replay\d*:/.test(chart.market.symbol))unsubscribe=provider.subscribe('','',bar=>messages.push(bar))
   }}
   const {createWorkspaceReplay}=load('workspaceReplay',{
-    './replayModel':model,'./replayQuantity':sizing,'./locale':{cw:key=>key},'./provider':{fromVela:value=>value.replace(/^(opentrading|replay\d*):/,''),velaSymbol:value=>'opentrading:'+value,timeframes:{D:'1d',W:'1w',M:'1M','1':'1m','5':'5m','15':'15m','60':'1h'}},
+    './replayModel':model,'./replayQuantity':sizing,'./locale':{cw:key=>key},'./marketIdentity':{fromVela:value=>value.replace(/^(opentrading|replay\d*):/,''),velaSymbol:value=>'opentrading:'+value,timeframes:{D:'1d',W:'1w',M:'1M','1':'1m','5':'5m','15':'15m','60':'1h'}},
     './api':{chartApi:{replayBars:query=>reply(query,start,symbol)}},
   })
   cell={id:'c1',symbol:'opentrading:'+symbol.id,timeframe:options.timeframe??'D',chart}
@@ -1546,8 +1651,9 @@ test('chart order coordinates stay accurate with pane offsets and a logarithmic 
   let definition,geometry
   load('replayOrderLayer',{'@luxalgo/vela/plugin':{registerRendererLayer(value){definition=value}}})
   const source={host:{getBoundingClientRect:()=>({left:10,top:20,right:1010})},lines:[{target:'exit:1',price:256,label:'SL',color:'red',draggable:true}],geometry:value=>{geometry=value}}
-  const layer=definition.create(),context=new Proxy({}, {get:()=>()=>{},set:()=>true})
-  layer.mount({width:1000,height:800,getContext:()=>context,getBoundingClientRect:()=>({left:50,top:80})})
+  const layer=definition.create(),canvas={width:1000,height:800,getContext:()=>context,getBoundingClientRect:()=>({left:50,top:80})}
+  const context=new Proxy({canvas},{get:(target,key)=>key==='canvas'?target.canvas:()=>{},set:()=>true})
+  layer.mount(canvas)
   const coords={dpr:1,width:900,barCount:100,pxPerBar:()=>10,logicalToX:index=>900-(105-index)*10,priceToY:price=>500-Math.log2(price)*25,yToPrice:y=>2**((500-y)/25),xToLogical:x=>x/10,logicalToTime:index=>index*60000}
   layer.render({data:source,coords,bounds:{top:40,height:500},scale:{},theme:{}})
   assert.equal(geometry.lines[0].y,360)

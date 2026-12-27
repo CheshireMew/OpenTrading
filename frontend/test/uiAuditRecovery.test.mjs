@@ -19,6 +19,7 @@ const requestModule = { exports: {} }
 new Function('require', 'module', 'exports', requestBundle)(require, requestModule, requestModule.exports)
 const requestErrors = load('composables/useRequestError.ts', { '@/api/request': requestModule.exports })
 const utcDates = load('utils/utcDate.ts')
+const quoteExpiry = load('modules/market/useQuoteExpiry.ts', { '@/utils/utcDate': utcDates })
 const { render } = vue.createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), insert() {}, remove() {}, patchProp() {}, setText() {}, setElementText() {}, parentNode: () => null, nextSibling: () => null })
 const settle = async () => { for (let i = 0; i < 12; i++) await vue.nextTick() }
 const mount = factory => {
@@ -147,6 +148,37 @@ test('a stored transport error follows language changes and is cleared after rec
   assert.equal(errors.error.value, '')
 })
 
+test('Web3 rankings share active reads, ignore stale responses after A-B-A and stop at disposal', async () => {
+  const { useRankRequest } = load('modules/market/useRankRequest.ts')
+  const chainId = vue.ref('A'), loading = vue.ref(false), errorKey = vue.ref('')
+  const pending = [], updates = []
+  const mounted = mount(() => useRankRequest({
+    chainId, loading, errorKey,
+    fetch() { const read = deferred(); pending.push(read); return read.promise },
+    apply(value, chain) { updates.push([value, chain]) },
+    failure: () => 'failed',
+  }))
+  const fetch = mounted.state
+  const first = fetch()
+  assert.equal(fetch(), first)
+  chainId.value = 'B'
+  const middle = fetch()
+  chainId.value = 'A'
+  const last = fetch()
+  pending[0].resolve('old'); pending[1].reject(new Error('stale'))
+  await Promise.all([first, middle])
+  assert.equal(loading.value, true)
+  assert.equal(errorKey.value, '')
+  pending[2].resolve('new')
+  await last
+  assert.equal(loading.value, false)
+  const late = fetch()
+  mounted.unmount()
+  pending[3].resolve('late')
+  await late
+  assert.deepEqual(updates, [['new', 'A']])
+})
+
 test('Web3 details publish successful sources before a slow audit fails and recover on retry', async () => {
   const audit = deferred()
   let detailCalls = 0, legacyChartCalls = 0
@@ -154,6 +186,7 @@ test('Web3 details publish successful sources before a slow audit fails and reco
     getBinanceWeb3TokenAudit: () => audit.promise,
     getBinanceWeb3TokenKline: async () => { legacyChartCalls++; return { items: [] } } }
   const { useWeb3HeatRankPanel } = load('modules/market/useWeb3HeatRankPanel.ts', {
+    './useRankRequest': load('modules/market/useRankRequest.ts'),
     './boardSort': load('modules/market/boardSort.ts'),
     'vue-i18n': { useI18n: () => ({ t: (key, values) => key + (values?.sources ? ':' + values.sources : '') }) },
     './api': { binanceWeb3Api: api }, './web3MarketShared': {},
@@ -182,6 +215,7 @@ test('Web3 details publish successful sources before a slow audit fails and reco
 test('Web3 old token responses and disposed detail requests cannot replace the selected token', async () => {
   const old = deferred(), late = deferred()
   const { useWeb3HeatRankPanel } = load('modules/market/useWeb3HeatRankPanel.ts', {
+    './useRankRequest': load('modules/market/useRankRequest.ts'),
     './boardSort': load('modules/market/boardSort.ts'),
     'vue-i18n': { useI18n: () => ({ t: key => key }) },
     './api': { binanceWeb3Api: {
@@ -356,20 +390,44 @@ test('dates follow the app language independently of the browser language', () =
   assert.equal(dates.formatDate('2026-11-06'), '2026-11-06')
 })
 
+const binanceMarketShared = load('modules/market/binanceMarketShared.ts', { '@/composables/pageSnapshot': {}, './symbolCatalog': {} })
+
+test('Binance spread warnings compare last trades per token and share the result across both venues', () => {
+  const spread = (cash, future, symbol = 'INITUSDT', contract = symbol) => {
+    const links = binanceMarketShared.marketAlternates([
+      { symbol, market: 'spot', quote_asset: 'USDT', last_price: cash },
+      { symbol: contract, market: 'usdm', quote_asset: 'USDT', last_price: future, mark_price: 1 },
+    ], { [symbol]: contract })
+    const result = links.get('spot:' + symbol).spread
+    assert.equal(result, links.get('usdm:' + contract).spread)
+    return result
+  }
+  assert.equal(spread(0.2632, 0.21894).percent.toFixed(2), '-16.82')
+  for (const price of [null, 0, NaN, Infinity, 1.02, 0.98]) assert.equal(spread(1, price), undefined)
+  assert.equal(spread(0, 1), undefined)
+  for (const [prefix, units] of [['1000', 1000], ['10000', 10000], ['1M', 1e6], ['1000000', 1e6]]) {
+    assert.equal(spread(0.000001, 0.000001 * units, 'PEPEUSDT', prefix + 'PEPEUSDT'), undefined)
+    assert.equal(spread(0.000001, 0.0000011 * units, 'PEPEUSDT', prefix + 'PEPEUSDT').percent, 10)
+  }
+  assert.equal(spread(1, 1, '1000SATSUSDT'), undefined)
+})
+
 test('market failures with empty board objects are unavailable, while healthy empty results remain valid', async () => {
   let payload = { monitor: { items: [], updated_at: null }, spot_boards: { gainers: { items: [] } }, contract_boards: { gainers: { items: [] } }, load_errors: ['现货榜单', 'U本位24H'], refresh_status: { boards_ready: true, monitor_ready: true, snapshot_ready: false } }
+  const pairs = { items: [{ symbol: 'ETHBTC', market: 'spot', quote_asset: 'BTC' }] }
   const { useBinanceMarketPageResource } = load('modules/market/useBinanceMarketPageResource.ts', {
-    './api': { binanceMarketApi: { getBinanceMarketPage: async () => payload } },
+    './api': { binanceMarketApi: { getBinanceMarketPage: async () => payload, getBinanceMarketPairs: async () => pairs } },
     './binanceMarketWarmSnapshot': { binanceMarketWarmSnapshot: { read: () => null, write() {} } },
-    './binanceMarketShared': { EMPTY_RESPONSE: { items: [] } },
+    './binanceMarketShared': binanceMarketShared,
   })
   const scope = vue.effectScope()
-  const state = scope.run(() => useBinanceMarketPageResource(vue.ref(10), vue.ref(false), vue.ref('zh-CN'), key => key))
+  const state = scope.run(() => useBinanceMarketPageResource(vue.ref(10), vue.ref(false), vue.ref('zh-CN'), (key, params) => params?.labels || key))
   await state.fetchData()
   assert.equal(state.spotAvailable.value, false)
   assert.equal(state.contractAvailable.value, false)
   assert.equal(state.monitorAvailable.value, false)
-  assert.ok(state.error.value)
+  assert.equal(state.error.value, 'binanceMarket.tables.monitor')
+  assert.deepEqual(state.pairs.value.items, pairs.items)
   payload = { ...payload, spot_boards: { gainers: { items: [{ symbol: 'BTCUSDT' }] } } }
   await state.fetchData()
   assert.equal(state.spotAvailable.value, true)
@@ -386,12 +444,12 @@ test('a changed Binance threshold survives navigation and rejects an older pendi
   const rise = vue.ref(5), pending = deferred(), calls = []
   const response = value => ({ monitor: { min_rise_pct: value, items: [{ symbol: 'TEST', price_change_pct: value + 1 }] } })
   const { useBinanceMarketPageResource } = load('modules/market/useBinanceMarketPageResource.ts', {
-    './api': { binanceMarketApi: { getBinanceMarketPage: async ({ min_rise_pct }) => {
+    './api': { binanceMarketApi: { getBinanceMarketPairs: async () => ({ items: [] }), getBinanceMarketPage: async ({ min_rise_pct }) => {
       calls.push(min_rise_pct)
       return calls.length === 2 ? pending.promise : response(min_rise_pct)
     } } },
     './binanceMarketWarmSnapshot': { binanceMarketWarmSnapshot: { read: () => null, write() {} } },
-    './binanceMarketShared': { EMPTY_RESPONSE: { items: [] } },
+    './binanceMarketShared': binanceMarketShared,
   })
   const scope = vue.effectScope()
   try {
@@ -418,6 +476,7 @@ test('address rankings use an explicit chain and format the API win-rate ratio',
   })
   const requests = []
   const { useWeb3MarketRankPage } = load('modules/market/useWeb3MarketRankPage.ts', {
+    './useRankRequest': load('modules/market/useRankRequest.ts'),
     '@/theme/palette.mjs': { DARK_PALETTE: {} }, 'vue-i18n': { useI18n: () => ({ t: key => key }) },
     '@/composables/useTheme': { useTheme: () => ({ theme: vue.ref('light') }) }, '@/modules/format': formats,
     './api': { binanceWeb3Api: { getBinanceWeb3AddressPnlRank: async args => { requests.push(args); return { items: [{ address: args.chain_id, win_rate: 1 / 3 }] } } } },
@@ -446,6 +505,7 @@ for (const invalidStatus of ['stale', 'unavailable']) test(`halving prices rejec
   let response = { current_price: 999, timestamp: '2026-01-01T00:00:00Z', status: invalidStatus }
   const history = { items: [], coverage: { complete: true, missing_ranges: [] } }
   const { useHalvingMarketData } = load('modules/market/useHalvingMarketData.ts', {
+    './useQuoteExpiry': quoteExpiry,
     './api': { marketHistoryApi: {
       getCurrentPrice: async () => response,
       getBitcoinHalving: async () => ({}),
@@ -476,12 +536,33 @@ for (const invalidStatus of ['stale', 'unavailable']) test(`halving prices rejec
   }
 })
 
+test('quote validity ends without a response and replacing a deadline cancels the previous expiry', t => {
+  t.mock.timers.enable({ apis:['setTimeout','Date'],now:Date.UTC(2026,0,1) })
+  const hook=mount(()=>quoteExpiry.useQuoteExpiry()), validity=hook.state
+  const deadline=ms=>new Date(Date.now()+ms).toISOString()
+  assert.equal(validity.accept(deadline(100)),true)
+  t.mock.timers.tick(99)
+  assert.equal(validity.expired.value,false)
+  t.mock.timers.tick(1)
+  assert.equal(validity.expired.value,true)
+  assert.equal(validity.accept(deadline(0)),false)
+  assert.equal(validity.accept('invalid'),false)
+  assert.equal(validity.accept(deadline(50)),true)
+  assert.equal(validity.accept(deadline(100)),true)
+  t.mock.timers.tick(50)
+  assert.equal(validity.expired.value,false)
+  hook.unmount()
+  t.mock.timers.tick(200)
+  assert.equal(validity.expired.value,false)
+})
+
 test('halving history reports partial coverage while retaining available chart observations', async () => {
   const previousWindow = globalThis.window
   globalThis.window = { setInterval: () => 1, clearInterval() {} }
   const history = vue.reactive({ items: [{ timestamp: 1767225600000, close: 100 }],
     coverage: { complete: false, missing_ranges: [{ start_ts: 1767312000000, end_ts: 1767398400000 }] } })
   const { useHalvingMarketData } = load('modules/market/useHalvingMarketData.ts', {
+    './useQuoteExpiry': quoteExpiry,
     './api': { marketHistoryApi: {
       getCurrentPrice: async () => ({ current_price: 101, status: 'fresh', timestamp: '2026-01-03T00:00:00Z' }),
       getBitcoinHalving: async () => ({}),

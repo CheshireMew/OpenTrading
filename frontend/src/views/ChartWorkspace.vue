@@ -3,7 +3,7 @@
     <header class="cw-header" :class="{ 'cw-initializing': !workspace }" :inert="!workspace">
       <button v-if="overflow" class="cw-scroll" type="button" :aria-label="cw('scrollToolsBack')" :disabled="atStart" @click="scrollTools(-1)"><ChevronLeftIcon class="cw-icon" /></button>
       <div ref="toolbar" class="cw-header-scroll" @scroll="measureTools">
-      <button class="cw-symbol" aria-haspopup="dialog" :aria-expanded="searchOpen && searchMode==='chart'" @click="searchOpen=true;searchMode='chart'">{{ activeSymbol ? symbolName(activeSymbol) : cw('selectSymbol') }} <small>{{ cw(marketLabelKey(activeSymbol?.market)) }}</small><MagnifyingGlassIcon class="cw-icon" aria-hidden="true" /></button>
+      <button class="cw-symbol" aria-haspopup="dialog" :aria-expanded="searchOpen && searchMode==='chart'" @click="searchOpen=true;searchMode='chart'">{{ activeSymbol ? symbolName(activeSymbol) : cw('selectSymbol') }} <small>{{ activeSymbol?.exchange === 'hyperliquid' || activeSymbol?.market === 'coinm' ? workspaceMarketLabel(activeSymbol.id) : cw(marketLabelKey(activeSymbol?.market, activeSymbol?.metadata?.is_delivery === true)) }}</small><MagnifyingGlassIcon class="cw-icon" aria-hidden="true" /></button>
       <WorkspacePeriods :symbol="activeSymbol" :current="activeTimeframe" :apply="setPeriod" @preload="chart.preloadPeriod" @error="fail" />
       <WorkspaceComparisons :controller="chart.comparisons" :active-cell="activeCell" :disabled="!workspace" @add="searchMode='comparison';searchOpen=true" />
       <button :aria-label="cw('indicators')" ref="indicatorTrigger" :title="cw('indicators')" class="cw-toolbar-action" :aria-expanded="indicatorsOpen" @click="indicatorsOpen=!indicatorsOpen"><AdjustmentsHorizontalIcon class="cw-icon" aria-hidden="true" /><span>{{ cw('indicators') }}</span></button>
@@ -18,7 +18,7 @@
       <button v-if="otConnected" type="button" class="cw-toolbar-action active" @click="disconnectOt">{{ cw('otDisconnect') }}</button>
       <button v-if="snapshotRun" type="button" @click="returnLive">{{ cw('returnLive') }}</button>
       <span class="cw-spacer" /><button :disabled="!ready.layouts" @click="saveNow(true)">{{ cw(saveStatus) }}</button><WorkspacePopover v-if="ready.layouts" :label="cw('manageLayout')"><div class="cw-document-actions"><button type="button" @click="saveAsLayout">{{ cw('saveLayoutAs') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="layoutsController.renameLayout()">{{ cw('renameLayout') }}</button><button type="button" :disabled="layoutsController.managing.value || !layouts.some(item=>item.id===layoutId)" @click="removeLayout">{{ cw('deleteLayout') }}</button></div></WorkspacePopover>
-      <select v-if="layouts.length>1" :aria-label="cw('savedLayouts')" :value="layoutId" @change="switchLayout(($event.target as HTMLSelectElement).value)"><option v-for="item in layouts" :key="item.id" :value="item.id">{{ item.name }}</option></select>
+      <select v-if="ready.layouts && layouts.length>1" :aria-label="cw('savedLayouts')" :value="layoutId" @change="switchLayout(($event.target as HTMLSelectElement).value)"><option v-for="item in layouts" :key="item.id" :value="item.id">{{ item.name }}</option></select>
       </div>
       <button v-if="overflow" class="cw-scroll" type="button" :aria-label="cw('scrollToolsForward')" :disabled="atEnd" @click="scrollTools(1)"><ChevronRightIcon class="cw-icon" /></button>
       <div class="cw-sidebar-actions">
@@ -29,21 +29,24 @@
     </header>
     <AppFeedback persistent :message="documentError" :action-label="cw('retryRequest')" @action="initialize" />
     <AppFeedback :persistent="!workspace" :message="messageText(error)" :action-label="!workspace?cw('reload'):undefined" @action="initialize" @dismiss="clearError" />
-    <AppFeedback :message="chart.journal.error.value?cw('paperSaveFailed')+' '+messageText(chart.journal.error.value):''" :action-label="cw('retryRequest')" :action-disabled="chart.journal.saving.value" @action="retryPaperStorage" />
+    <AppFeedback persistent :message="chart.journal.error.value ? cw('paperSaveFailed')+' '+messageText(chart.journal.error.value) : chart.paper.restoreError.value ? cw('paperRestoreFailed') : ''" :action-label="cw('retryRequest')" :action-disabled="chart.journal.saving.value || chart.paper.loading.value" @action="retryPaperStorage" />
     <AppFeedback :message="scriptConflict?cw('scriptConflict'):''" kind="warning" :active="bottomTab==='editor'" />
 
     <div class="cw-body">
       <div ref="center" class="cw-center">
         <div class="cw-chart-region">
           <div class="cw-chart-surface">
-            <div ref="chartHost" class="cw-chart" />
+            <div ref="chartHost" class="cw-chart" @pointerdown.capture="layoutsController.beginViewportEdit"
+              @wheel.capture.passive="layoutsController.beginViewportEdit" @keydown.capture="layoutsController.beginViewportEdit" />
             <div v-if="loading" class="cw-loading" :class="{ 'cw-restoring': !!workspace }" role="status" aria-live="polite">{{ cw('loadingChart') }}</div>
           </div>
         </div>
         <WorkspaceCursorMenu :controller="chart.cursor" />
         <WorkspaceReplay :controller="chart.replay" :paper="chart.paper" :workspace="workspace" :trading-host="tradingHost" :trading-open="tradingVisible" @close-trading="tradingOpen=false" />
         <WorkspaceIndicatorPicker v-model="indicatorsOpen" :workspace="workspace" :scripts="scripts" :favorites="favoriteIndicators" :busy="executing" :request-name="requestName" :confirm-template="confirmTemplate" @error="fail" @changed="layoutsController.dirty()" @native="addNative" @script="execution.addSavedScript" @edit="editIndicatorScript" @favorite="toggleFavorite" @editor="bottomTab='editor'" />
-        <WorkspaceIndicatorShortcuts :workspace="workspace" @error="fail" />
+        <WorkspaceIndicatorShortcuts :workspace="workspace" @error="fail">
+          <WorkspaceAccountTrades :workspace="workspace" @error="fail" />
+        </WorkspaceIndicatorShortcuts>
         <WorkspaceChartCloseButtons :workspace="workspace" :busy="chart.closingChart.value" :close-chart="chart.closeChart" @error="fail" />
         <div class="cw-bottom" :style="{height:bottomTab?bottomHeight+'px':'auto'}">
           <div v-if="bottomTab" class="cw-horizontal-resizer" role="separator" aria-orientation="horizontal" tabindex="0" :aria-valuenow="bottomHeight" :aria-valuemin="180" :aria-valuemax="maxBottomHeight" :aria-label="cw('resizeBottom')" @keydown.up.prevent="bottomHeight=Math.min(maxBottomHeight,bottomHeight+20)" @keydown.down.prevent="bottomHeight=Math.max(180,bottomHeight-20)" @pointerdown="resizeBottom" />
@@ -104,13 +107,13 @@ import WorkspaceSymbolPicker from '@/components/chartWorkspace/WorkspaceSymbolPi
 import WorkspaceComparisons from '@/components/chartWorkspace/WorkspaceComparisons.vue'
 import { lazyView } from '@/app/lazyView'
 import { chartApi, type PineCapabilities } from '@/modules/chartWorkspace/api'
-import { timeframes } from '@/modules/chartWorkspace/provider'
+import { timeframes } from '@/modules/chartWorkspace/marketIdentity'
 import { useChartPairing } from '@/modules/chartWorkspace/cli/pairing'
 import { useWorkspaceRoute } from '@/modules/chartWorkspace/workspaceRoute'
 import { workspaceProfileContext } from '@/modules/chartWorkspace/workspaceProfileContext'
 import { useWorkspaceDocumentSync } from '@/modules/chartWorkspace/workspaceDocumentSync'
 import { marketLabelKey } from '@/modules/chartWorkspace/symbolSearch'
-import { cw, messageText, formatDate, formatNumber, symbolName, symbolUnit } from '@/modules/chartWorkspace/locale'
+import { cw, messageText, formatDate, formatNumber, symbolName, symbolUnit, workspaceMarketLabel } from '@/modules/chartWorkspace/locale'
 import { createWorkspaceChart } from '@/modules/chartWorkspace/workspaceChart'
 import { createWorkspaceLayouts } from '@/modules/chartWorkspace/workspaceLayouts'
 import { createSharedWorkspaceWatchlists } from '@/modules/chartWorkspace/workspaceWatchlists'
@@ -119,6 +122,7 @@ import { createPineExecution } from '@/modules/chartWorkspace/pineExecution'
 import { useWorkspacePanels } from '@/modules/chartWorkspace/workspacePanels'
 import WorkspaceIndicatorPicker from '@/components/chartWorkspace/WorkspaceIndicatorPicker.vue'
 import WorkspaceIndicatorShortcuts from '@/components/chartWorkspace/WorkspaceIndicatorShortcuts.vue'
+import WorkspaceAccountTrades from '@/components/chartWorkspace/WorkspaceAccountTrades.vue'
 import WorkspaceChartCloseButtons from '@/components/chartWorkspace/WorkspaceChartCloseButtons.vue'
 import { createWorkspaceAlerts } from '@/modules/chartWorkspace/workspaceAlerts'
 import WorkspacePriceAlerts from '@/components/chartWorkspace/WorkspacePriceAlerts.vue'
@@ -215,7 +219,13 @@ function restoreList(id?: string) {
   pendingList = undefined
 }
 const layoutsController = createWorkspaceLayouts({
-  snapshot: () => { const state = chart.snapshot(); return state ? { state, ...panels.snapshot(), watchlistId: pendingList ?? watchlistId.value, favoriteIndicators: favoriteIndicators.value } : undefined },
+  snapshot: () => {
+    const state = chart.snapshot()
+    // The first row is only a fallback while lists arrive. Treating it as
+    // a user selection would replace the watchlist saved with the layout.
+    const selection = restoringInitialLayout ? listsController.selectedId.value ?? 'default' : watchlistId.value
+    return state ? { state, ...panels.snapshot(), watchlistId: pendingList ?? selection, favoriteIndicators: favoriteIndicators.value } : undefined
+  },
   apply: data => { chart.restore(data); panels.restore(data); restoreList(data.watchlistId); favoriteIndicators.value = data.favoriteIndicators ?? [] },
   requestName, onError: fail,
 })
@@ -246,9 +256,9 @@ function addNative(type: string) { try { workspace.value?.context().addNativeInd
 let disposed = false, initializing = false, routeActive = true
 const isActive = () => routeActive && !disposed
 const { otConnected, disconnectOt } = useChartPairing({
-  chart, layouts: layoutsController, lists: listsController, documents, alerts: alertsController,
+  chart, layouts: layoutsController, lists: listsController, documents, alerts: alertsController, ready,
 }, {
-  loading: computed(() => loading.value || !ready.scripts || !ready.watchlists || !ready.layouts), active: isActive, fail,
+  loading: computed(() => !workspace.value), active: isActive, fail,
   confirm: () => confirmation.value?.ask({ title:cw('otConnect'), message:cw('otAccess'), confirmLabel:cw('otConnect'), destructive:false }),
 })
 const applyRouteSelection = useWorkspaceRoute(chart, loading, isActive, fail)
@@ -292,7 +302,10 @@ async function startChart() {
   if (workspace.value) return
   try {
     const catalog = await chartApi.symbols()
-    if (!disposed) chart.initialize(catalog)
+    if (!disposed) {
+      chart.initialize(catalog)
+      layoutsController.beginRestore()
+    }
   } catch (cause) { if (!disposed) { chart.initializationFailed(); fail(cause) } }
 }
 async function initialize() {

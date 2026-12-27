@@ -23,12 +23,13 @@ from app.infra.market_data.pine_data import PineDataClient
 from app.contracts.chart_workspace import PineExternalData
 from app.domain.serialization import StructuredDataError
 from config import settings
+from config.fred import read_fred_key
 
 
 class ChartPineData:
     def __init__(self, client=None):
         self.client = client or PineDataClient(
-            fred_key=settings.FRED_API_KEY,
+            fred_key=read_fred_key,
             user_agent=settings.SEC_USER_AGENT or "OpenTrading research (+https://" + settings.PUBLIC_HOST + ")",
         )
         self.cache = OrderedDict()

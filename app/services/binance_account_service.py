@@ -2,19 +2,18 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
-import json
 import math
 from pathlib import Path
-import re
-from threading import RLock
+from contextlib import contextmanager
+from threading import Lock, RLock
+from weakref import WeakValueDictionary
 import time
 from typing import Any
-import urllib.error
-import urllib.parse
-import urllib.request
 
 from app.exceptions import AppError
+from app.infra.executor import check_external_cancellation, run_account_sync
+from app.infra.market_data.binance_account import AccountReadError, account_get
+from app.services.shared_requests import SharedRequests
 from app.services.config_file import mask_secret, read_json_object, write_json_object
 from config import settings
 
@@ -68,6 +67,9 @@ class BinanceAccountService:
         self.cache_dir = cache_dir or settings.RUNTIME_ROOT_DIR / "private/binance_history"
         self._transport = transport
         self._lock = RLock()
+        self._generation = 0
+        self._sync_locks = WeakValueDictionary()
+        self._reads = SharedRequests()
         self._offsets: dict[str, int] = {}
 
     def read_config(self) -> dict[str, Any]:
@@ -84,6 +86,7 @@ class BinanceAccountService:
 
     def save_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            generation = self._generation
             previous = read_json_object(self.config_path)
             key, secret = payload.get("apiKey"), payload.get("apiSecret")
             if (key is None) != (secret is None):
@@ -102,9 +105,12 @@ class BinanceAccountService:
             for value in (candidate["apiKey"], candidate["apiSecret"]):
                 if len(value) > 512 or "\n" in value or "\r" in value:
                     raise AppError("密钥格式不正确")
-            if candidate["apiKey"]:
-                candidate["permission"] = self._verify(candidate)
+        if candidate["apiKey"]:
+            candidate["permission"] = self._verify(candidate)
+        with self._lock:
+            self._check_generation(generation)
             write_json_object(self.config_path, candidate)
+            self._generation += 1
             return self.read_config()
 
     def _credentials(self) -> dict:
@@ -130,37 +136,43 @@ class BinanceAccountService:
     def check_connection(self) -> dict:
         with self._lock:
             raw = self._credentials()
-            try:
-                raw["permission"] = self._verify(raw)
-            except AppError:
-                raw["permission"] = {"readOnly": False, "checkedAt": int(time.time()*1000)}
-                write_json_object(self.config_path, raw)
-                raise
-            write_json_object(self.config_path, raw)
+            generation = self._generation
+        self._verify_snapshot(raw, generation)
+        with self._lock:
+            self._check_generation(generation)
             return self.read_config()
 
+    def _check_generation(self, generation):
+        check_external_cancellation()
+        if generation != self._generation:
+            raise AppError("币安账户设置已更改，请重新查询", status_code=409)
+
+    def _verify_snapshot(self, raw, generation):
+        try:
+            permission = self._verify(raw)
+        except AppError:
+            with self._lock:
+                self._check_generation(generation)
+                write_json_object(self.config_path, {**raw, "permission": {"readOnly": False, "checkedAt": int(time.time()*1000)}})
+                self._generation += 1
+            raise
+        with self._lock:
+            self._check_generation(generation)
+            write_json_object(self.config_path, {**raw, "permission": permission})
+
     def _wire(self, market: str, path: str, params: dict, credentials: dict | None) -> Any:
+        check_external_cancellation()
+        if credentials is not None and "_sync_version" in credentials:
+            self._check_generation(credentials["_sync_version"])
         if self._transport is not None:
             return self._transport(market, path, params, credentials)
         base, time_path, trade_path, _ = MARKETS[market]
         if path not in (time_path, trade_path, PERMISSIONS if market == "spot" else ""):
             raise AppError("不支持的币安读取接口")
-        query, headers = dict(params), {"Accept": "application/json", "User-Agent": "OpenTrading/2"}
-        if credentials is not None:
-            query.update(timestamp=int(time.time()*1000)+self._offsets.get(market, 0), recvWindow=10000)
-            headers["X-MBX-APIKEY"] = credentials["apiKey"]
-        encoded = urllib.parse.urlencode(query)
-        if credentials is not None:
-            encoded += "&signature=" + hmac.new(credentials["apiSecret"].encode(), encoded.encode(), hashlib.sha256).hexdigest()
-        request = urllib.request.Request(base+path+("?"+encoded if encoded else ""), headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                result = json.loads(response.read())
-        except urllib.error.HTTPError as error:
-            try:
-                code = json.loads(error.read(131072)).get("code")
-            except (ValueError, AttributeError):
-                code = None
+            return account_get(base+path, params, credentials, self._offsets.get(market, 0))
+        except AccountReadError as error:
+            code = error.code
             if code == -1121:
                 raise _UnknownSymbol() from None
             if code in (-2014, -2015, -1022):
@@ -169,12 +181,6 @@ class BinanceAccountService:
                 self._offsets.pop(market, None)
                 raise AppError("币安服务器时间校验失败，请重试", status_code=502) from None
             raise AppError("币安读取请求失败，请稍后重试", status_code=502) from None
-        except (OSError, ValueError):
-            # Never propagate exceptions containing signed URLs, headers or credentials.
-            raise AppError("无法连接币安，请检查网络后重试", status_code=502) from None
-        if isinstance(result, dict) and isinstance(result.get("code"), int) and result["code"] < 0:
-            raise AppError("币安读取请求未成功，请检查连接与密钥权限", status_code=502)
-        return result
 
     def _get(self, market: str, path: str, params: dict, credentials: dict) -> Any:
         if market not in self._offsets:
@@ -226,27 +232,50 @@ class BinanceAccountService:
                 "positionSide": row.get("positionSide", "BOTH"), "realizedPnl": pnl,
                 "settlementAsset": row.get("marginAsset") or asset}
 
-    def history(self, symbol: str, days: int | None = None, refresh: bool = False) -> dict:
-        symbol = symbol.upper().replace("/", "")
-        match = re.fullmatch(r"([A-Z0-9]{1,24})(USDT|USDC)", symbol)
-        if not match:
-            raise AppError("历史交易仅支持币安 USDT/USDC 对应交易对及最近90天")
-        base = match[1]
+    async def history_async(self, symbol: str, days: int | None = None, refresh: bool = False) -> dict:
+        generation = self._generation
+        key = generation, symbol.upper(), days, refresh
+
+        def load():
+            self._check_generation(generation)
+            result = self.history(symbol, days, refresh)
+            self._check_generation(generation)
+            return result
+
+        return await self._reads.run(key, lambda: run_account_sync(load),
+                                     limit=8, busy=lambda: AppError("账户同步任务已满，请稍后重试", status_code=429))
+
+    @contextmanager
+    def _history_owner(self, base):
+        # USDT and USDC views write the same pair of cache files.
         with self._lock:
-            credentials = self._credentials()
+            generation = self._generation
+            owner = self._sync_locks.setdefault(base, Lock())
+        while not owner.acquire(timeout=0.1):
+            self._check_generation(generation)
+        try:
+            with self._lock:
+                self._check_generation(generation)
+                credentials = self._credentials()
+            yield credentials, generation
+        finally:
+            owner.release()
+
+    def history(self, symbol: str, days: int | None = None, refresh: bool = False) -> dict:
+        symbol = symbol.upper()
+        base, quote = symbol[:-4].removesuffix("/"), symbol[-4:]
+        if not (1 <= len(base) <= 24 and base.isalnum() and quote in ("USDT", "USDC")):
+            raise AppError("历史交易仅支持币安 USDT/USDC 对应交易对及最近90天")
+        symbol = base + quote
+        with self._history_owner(base) as (credentials, generation):
             days = days if days is not None else credentials.get("historyDays", 30)
             if not 1 <= days <= 90:
                 raise AppError("请选择最近90天内的历史交易范围")
             now = int(time.time()*1000)
             checked = credentials.get("permission", {})
             if refresh or checked.get("readOnly") is not True or now-int(checked.get("checkedAt") or 0) > 60_000:
-                try:
-                    credentials["permission"] = self._verify(credentials)
-                except AppError:
-                    credentials["permission"] = {"readOnly": False, "checkedAt": now}
-                    write_json_object(self.config_path, credentials)
-                    raise
-                write_json_object(self.config_path, credentials)
+                self._verify_snapshot(credentials, generation)
+            credentials = {**credentials, "_sync_version": generation}
             start, end = now-days*DAY, now
             fingerprint = hashlib.sha256(credentials["apiKey"].encode()).hexdigest()[:24]
             root = self.cache_dir / fingerprint
@@ -254,6 +283,7 @@ class BinanceAccountService:
             for market in credentials.get("markets", ["spot", "usdm"]):
                 targets = [base+"USD_PERP"] if market == "coinm" else [base+"USDT", base+"USDC"]
                 for target in targets:
+                    self._check_generation(generation)
                     cache_path = root / f"{market}-{target}.json"
                     cache = read_json_object(cache_path)
                     coverage, rows = cache.get("coverage", []), {r["id"]: r for r in cache.get("trades", [])}
@@ -266,19 +296,24 @@ class BinanceAccountService:
                             warnings.append("合约普通成交接口仅提供最近三个月，较早部分未同步")
                         left = max(left, limited)
                         while left <= right:
+                            self._check_generation(generation)
                             stop = min(right, left+MARKETS[market][3]-1)
                             try:
                                 raw = self._window(market, target, left, stop, credentials)
+                                self._check_generation(generation)
                                 for row in raw:
                                     trade = self.normalize(market, target, row)
                                     rows[trade["id"]] = trade
                             except _UnknownSymbol:
+                                self._check_generation(generation)
                                 coverage.append([left, right])
                                 write_json_object(cache_path, {"trades": list(rows.values()), "coverage": merge_ranges(coverage), "updatedAt": now})
                                 break
                             except AppError as error:
+                                self._check_generation(generation)
                                 warnings.append(f"{market} {target}：{error.detail}")
                                 break
+                            self._check_generation(generation)
                             coverage.append([left, stop])
                             write_json_object(cache_path, {"trades": list(rows.values()), "coverage": merge_ranges(coverage), "updatedAt": now})
                             left = stop+1
@@ -287,6 +322,7 @@ class BinanceAccountService:
                     for identity, row in rows.items():
                         if start <= row["time"] <= end:
                             all_trades[identity] = row
+            self._check_generation(generation)
             return {"symbol": symbol, "start": start, "end": end, "updatedAt": now,
                     "trades": sorted(all_trades.values(), key=lambda r: (r["time"], r["id"])),
                     "sources": sorted(set(sources)), "complete": not warnings, "warnings": list(dict.fromkeys(warnings))}

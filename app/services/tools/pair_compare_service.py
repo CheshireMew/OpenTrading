@@ -5,10 +5,14 @@ from math import isfinite, sqrt
 
 from app.domain.market.candles import current_candle_open_ms
 from app.domain.market.constants import timeframe_to_milliseconds
+from app.infra.executor import check_external_cancellation
 from app.services.market.symbol_catalog import get_market_symbol_source, resolve_market_asset
 from app.services.market.market_data_service import MarketDataService
 from app.services.market.index_data_service import IndexDataService
 from utils.logger import logger
+
+MAX_COMPARE_POINTS = 150_000
+WINDOW_ERROR = f"单条对比序列不能超过 {MAX_COMPARE_POINTS} 根 K 线，请缩短天数或选择更大周期"
 
 
 class PairCompareService:
@@ -51,6 +55,7 @@ class PairCompareService:
                     samples_b = self._fetch_history(resolved_b, start_date, end_date, sample_timeframe)
                 ratio_ohlc = self._calculate_ratio_ohlc(samples_a, samples_b, resolved_timeframe)
                 ratio_source = {"ratio_price_basis": "sampled_open_close", "ratio_sample_timeframe": sample_timeframe}
+            check_external_cancellation()
             available = {row["time"] for row in ratio_ohlc}
             rows_a = [row for row in aligned["data_a"] if int(row[0] / 1000) in available]
             rows_b = [row for row in aligned["data_b"] if int(row[0] / 1000) in available]
@@ -121,9 +126,14 @@ class PairCompareService:
             interval = timeframe_to_milliseconds(candidate)
             if interval > timeframe_to_milliseconds(timeframe):
                 break
-            if span / interval <= 150_000:
+            if span <= MAX_COMPARE_POINTS * interval:
                 return candidate
-        return timeframe
+        raise ValueError(WINDOW_ERROR)
+
+    @staticmethod
+    def validate_window(days: int, timeframe: str) -> None:
+        if days * 86_400_000 > MAX_COMPARE_POINTS * timeframe_to_milliseconds(timeframe):
+            raise ValueError(WINDOW_ERROR)
 
     @staticmethod
     def _closed_history_window(
@@ -136,11 +146,14 @@ class PairCompareService:
         interval_ms = timeframe_to_milliseconds(base_timeframe)
         if interval_ms <= 0:
             raise ValueError("对比基础周期配置无效")
+        PairCompareService.validate_window(days, base_timeframe)
         current = now or datetime.now(timezone.utc)
         current_ms = int(current.timestamp() * 1000)
         end_ms = current_candle_open_ms(current_ms, base_timeframe)
         end_date = datetime.fromtimestamp(end_ms / 1000, timezone.utc)
         start_ms = current_candle_open_ms(int((end_date - timedelta(days=days)).timestamp() * 1000), base_timeframe)
+        if end_ms - start_ms > MAX_COMPARE_POINTS * interval_ms:
+            raise ValueError(WINDOW_ERROR)
         return datetime.fromtimestamp(start_ms / 1000, timezone.utc), end_date
 
     def _resolve_symbol(self, symbol: str) -> dict[str, str]:
@@ -158,6 +171,7 @@ class PairCompareService:
         end_date: datetime,
         base_timeframe: str,
     ) -> list[list[float]]:
+        check_external_cancellation()
         if resolved["asset_class"] == "index":
             result = self.index_data_service.get_history(
                 symbol=resolved["symbol"],
@@ -184,7 +198,9 @@ class PairCompareService:
             return klines
         aggregated: list[list[float]] = []
         current_bucket: list[float] | None = None
-        for ts, open_price, high, low, close, volume in klines:
+        for i, (ts, open_price, high, low, close, volume) in enumerate(klines):
+            if i % 1024 == 0:
+                check_external_cancellation()
             bucket_start = current_candle_open_ms(int(ts), target_timeframe)
             if current_bucket is None or current_bucket[0] != bucket_start:
                 if current_bucket:
@@ -200,6 +216,7 @@ class PairCompareService:
         return aggregated
 
     def _align_timestamps(self, klines_a: list[list[float]], klines_b: list[list[float]]) -> dict[str, list]:
+        check_external_cancellation()
         dict_a = {row[0]: row for row in klines_a}
         dict_b = {row[0]: row for row in klines_b}
         common_ts = sorted(set(dict_a.keys()) & set(dict_b.keys()))
@@ -210,6 +227,7 @@ class PairCompareService:
         }
 
     def _format_for_chart(self, klines: list[list[float]]) -> list[dict[str, float]]:
+        check_external_cancellation()
         return [
             {
                 "time": int(row[0] / 1000),
@@ -224,7 +242,9 @@ class PairCompareService:
     def _calculate_ratio_ohlc(self, klines_a: list[list[float]], klines_b: list[list[float]], timeframe: str = "1h") -> list[dict[str, float]]:
         aligned = self._align_timestamps(klines_a, klines_b)
         samples = []
-        for left, right in zip(aligned["data_a"], aligned["data_b"]):
+        for i, (left, right) in enumerate(zip(aligned["data_a"], aligned["data_b"])):
+            if i % 1024 == 0:
+                check_external_cancellation()
             if not all(isfinite(row[key]) and row[key] > 0 for row in (left, right) for key in (1, 4)):
                 raise ValueError("比价采样价格无效")
             opening, closing = left[1] / right[1], left[4] / right[4]
@@ -235,6 +255,7 @@ class PairCompareService:
 
     @staticmethod
     def _calculate_statistics(klines_a: list[list[float]], klines_b: list[list[float]]) -> dict[str, float | int | None]:
+        check_external_cancellation()
         closes_a = [float(row[4]) for row in klines_a]
         closes_b = [float(row[4]) for row in klines_b]
         aligned_points = min(len(closes_a), len(closes_b))

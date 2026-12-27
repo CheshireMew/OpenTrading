@@ -26,7 +26,7 @@ function fixture(options = {}) {
   }
   const modules = {
     './api': { chartApi: { bars: load, replayBars: load } },
-    './provider': { fromVela: id => id.replace(/^(?:opentrading|replay\d*):/, ''), timeframes: { '60': '1h' } },
+    './marketIdentity': { fromVela: id => id.replace(/^(?:opentrading|replay\d*):/, ''), timeframes: { '60': '1h' } },
     './replayModel': { periodDuration: () => 5 * MINUTE, periodEnd: (time, tf) => time + (tf === '1h' ? 60 : 5) * MINUTE },
     './volumeProfile': { volumeProfileRuntime: () => runtime, volumeProfileTimeframe: () => '5m', profileBarEnd: row => row.closeTime },
     './drawingExtensions': { FIXED_PROFILE_DATA: 'opentrading.fixed-profiles' },

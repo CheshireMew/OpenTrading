@@ -39,7 +39,7 @@ class AppSettings(BaseSettings):
     DATABASE_URL: str = ""
     DATABASE_CONNECT_TIMEOUT: int = 3
     TIINGO_API_TOKEN: str = ""
-    FRED_API_KEY: str = ""
+    FRED_API_KEY: str = Field(default="", repr=False, exclude=True)
     SEC_USER_AGENT: str = ""
     PINE_SEEDS_REPOSITORIES: dict[str,str] = Field(default_factory=dict)
     PINE_SEEDS_GITHUB_TOKEN: str = ""
@@ -75,6 +75,7 @@ class AppSettings(BaseSettings):
     FRONTEND_DEV_PORT: int = 4173
     APP_RUNTIME_ROLE: str = "api"
     PUBLIC_SITE: bool = False
+    ALPHAPILOT_SYNC_ON_OPEN: bool = False
     PUBLIC_HOST: str = "trade.blacknico.com"
     REMOTE_DATA_SERVER_URL: str = ""
     REMOTE_DATA_REFRESH_SECONDS: int = Field(default=1800, ge=60, le=86400)
@@ -155,6 +156,7 @@ class AppSettings(BaseSettings):
     STABLECOIN_LIST_API_URL: str = "https://stablecoins.llama.fi/stablecoins?includePrices=false"
     BINANCE_PUBLIC_BASE_URL: str = "https://api.binance.com"
     BINANCE_FUTURES_USDM_BASE_URL: str = "https://fapi.binance.com"
+    BINANCE_FUTURES_COINM_BASE_URL: str = "https://dapi.binance.com"
     BINANCE_WEB3_BASE_URL: str = "https://web3.binance.com"
     BINANCE_WEB3_KLINE_BASE_URL: str = "https://dquery.sintral.io"
     BINANCE_PUBLIC_TIMEOUT: float = 20.0
@@ -177,6 +179,8 @@ class AppSettings(BaseSettings):
     INDEX_HISTORY_REQUEST_TIMEOUT: int = 15
     MARKET_SDK_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0, le=120)
     MARKET_REQUEST_TIMEOUT_SECONDS: float = Field(default=90.0, gt=0, le=120)
+    ACCOUNT_HISTORY_TIMEOUT_SECONDS: float = Field(default=165, gt=0, le=175)
+    TOOL_REQUEST_TIMEOUT_SECONDS: float = Field(default=600, gt=0, le=640)
 
     CURRENCY_RATES_URL: str = "https://open.er-api.com/v6/latest/USD"
     CURRENCY_RATES_TIMEOUT: float = 5.0
@@ -210,6 +214,8 @@ class AppSettings(BaseSettings):
     )
     NODE_EXECUTABLE: str = ""
     PINE_RUN_CONCURRENCY: int = Field(default=2, ge=1, le=16)
+    TECHNICAL_ALERT_CONCURRENCY: int = Field(default=2, ge=1, le=16)
+    TECHNICAL_ALERT_TIMEOUT_SECONDS: float = Field(default=90, gt=0, le=3600)
     PINE_RUN_QUEUE_LIMIT: int = Field(default=8, ge=0, le=100)
     PINE_RUN_TIMEOUT_SECONDS: float = Field(default=300, gt=0, le=3600)
     PINE_RUN_QUEUE_TIMEOUT_SECONDS: float = Field(default=600, gt=0, le=7200)

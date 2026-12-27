@@ -27,7 +27,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ArrowUpRightIcon } from '@heroicons/vue/24/outline'
 import type { EquityCatalogItemResponse, EquityCatalogSourceResponse } from '@/modules/market/contracts'
-import { equityProductLabel } from '@/modules/market/equityCatalog'
+import { equityPlatforms, equityPlatformLabel, equityProductLabel } from '@/modules/market/equityCatalog'
 
 const props = defineProps<{
   item: EquityCatalogItemResponse
@@ -35,9 +35,9 @@ const props = defineProps<{
   arrangement: 'stack' | 'columns' | 'rows'
 }>()
 const { t } = useI18n()
-const groups = computed(() => ['binance', 'okx', 'bitget'].map(id => ({
+const groups = computed(() => equityPlatforms.map(id => ({
   id,
-  label: id === 'binance' ? t('equities.binance') : id === 'okx' ? 'OKX' : 'Bitget',
+  label: equityPlatformLabel(id),
   offerings: props.item.offerings.filter(item => item.platform === id)
     .slice().sort((a, b) => a.trading_type.localeCompare(b.trading_type) * -1 || a.product.localeCompare(b.product)),
 })).filter(group => group.offerings.length))

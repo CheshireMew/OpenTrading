@@ -2,6 +2,7 @@ import { computed, ref, watch, type Ref } from 'vue'
 import type { Vela, InputValue } from '@luxalgo/vela'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { registerStatePersistence } from '@luxalgo/vela/plugin'
+import { nativeShortcutSettings } from './indicatorPreferences'
 
 export const WORKSPACE_INDICATORS = [
   { type: 'sma', label: 'MA', name: 'sma' },
@@ -26,8 +27,9 @@ function preferences(chart: Vela) {
   return saved
 }
 // Keep disabled studies' settings in the layout without leaving empty panes on the chart.
+export const INDICATOR_SHORTCUTS_KEY = 'opentrading.indicatorShortcuts'
 registerStatePersistence({
-  key: 'opentrading.indicatorShortcuts', scope: 'cell',
+  key: INDICATOR_SHORTCUTS_KEY, scope: 'cell',
   serialize: ctx => Object.fromEntries(preferences(ctx.chart)),
   restore(payload, ctx) {
     const saved = new Map<string, IndicatorInputs[]>()
@@ -117,10 +119,16 @@ export function createWorkspaceIndicators(deps: {
         // Reuse hidden instances from older layouts or the object list.
         for (const handle of handles) handle.setVisible(true)
       } else {
-        for (const inputs of saved.get(type) ?? [{}]) {
+        const local = saved.get(type)
+        const settings = nativeShortcutSettings(chart, type)
+        const count = Math.max(1, local?.length ?? 0, settings.count)
+        for (let index = 0; index < count; index++) {
           const before = new Set(chart.indicators().map(handle => handle.id))
           workspace.context().addNativeIndicator(type)
-          chart.indicators().find(handle => handle.nativeType === type && !before.has(handle.id))?.setInputs(inputs)
+          const inputs = local?.[index]
+          if (!inputs) continue
+          const handle = chart.indicators().find(handle => handle.nativeType === type && !before.has(handle.id))
+          if (handle) settings.restore(handle, inputs)
         }
         saved.delete(type)
       }

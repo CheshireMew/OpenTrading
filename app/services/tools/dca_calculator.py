@@ -8,7 +8,7 @@ import pandas as pd
 
 from app.domain.market.technical_analysis import TechnicalAnalysis
 from config import settings
-from utils.time import get_timezone
+from zoneinfo import ZoneInfo
 
 
 def prepare_dca_dataset(
@@ -21,7 +21,7 @@ def prepare_dca_dataset(
 ) -> pd.DataFrame:
     all_df = pd.DataFrame(klines, columns=["timestamp", "open", "high", "low", "close", "volume"])
     all_df["datetime"] = pd.to_datetime(all_df["timestamp"], unit="ms", utc=True).astype("datetime64[ns, UTC]")
-    tz_obj = get_timezone(timezone)
+    tz_obj = ZoneInfo(timezone)
     all_df["local_dt"] = all_df["datetime"].dt.tz_convert(tz_obj)
 
     fields = {"ema_deviation": "ema20", "rsi_dynamic": "rsi", "ahr999": "ahr999"}
@@ -57,7 +57,11 @@ def prepare_dca_dataset(
     dataset["close"] = dataset["open"]
     dataset["date_str"] = dataset["datetime"].dt.strftime("%Y-%m-%d")
     filtered = dataset[dataset["local_dt"] >= start_dt_local.replace(tzinfo=tz_obj)].copy()
-    return filtered[filtered["local_dt"].dt.hour == target_hour].copy()
+    # One scheduled execution per local date. Use the first occurrence
+    # during a fold and the next valid instant when clocks spring forward.
+    wall = filtered["local_dt"].dt.tz_localize(None).dt.normalize() + pd.Timedelta(hours=target_hour)
+    scheduled = wall.dt.tz_localize(tz_obj, ambiguous=True, nonexistent="shift_forward")
+    return filtered[filtered["local_dt"] == scheduled].drop_duplicates("datetime").copy()
 
 
 def simulate_dca_schedule(
@@ -68,7 +72,7 @@ def simulate_dca_schedule(
     strategy_params: dict[str, Any] | None,
     sentiment_map: dict[str, int],
 ) -> tuple[list[dict[str, Any]], float, float]:
-    total_invested = 0.0
+    total_invested = gross_invested = total_withdrawn = 0.0
     total_coins = 0.0
     history: list[dict[str, Any]] = []
     params = strategy_params or {}
@@ -130,24 +134,28 @@ def simulate_dca_schedule(
             # invested. Applying the buy formula here would retain extra coins.
             coins_change = current_investment / price
             cash_change = current_investment * (1 - fee_rate)
-        total_invested += cash_change
+        gross_invested += max(cash_change, 0.0)
+        total_withdrawn += max(-cash_change, 0.0)
+        total_invested = gross_invested - total_withdrawn
         total_coins += coins_change
         if total_coins < settings.DCA_COIN_PRECISION:
             total_coins = 0.0
 
         current_value = total_coins * price
-        roi_percent = ((current_value - total_invested) / total_invested) * 100 if total_invested > 0 else 0.0
+        roi_percent = (current_value - total_invested) / gross_invested * 100 if gross_invested > 0 else None
         avg_cost = total_invested / total_coins if total_coins > 0 else 0
+        local = row.get("local_dt")
         history.append(
             {
-                "date": row["datetime"].strftime("%Y-%m-%d")
-                if pd.notna(row.get("datetime"))
-                else row.get("date_str", ""),
+                "date": local.strftime("%Y-%m-%d") if pd.notna(local) else row.get("date_str", ""),
+                "execution_time": local.isoformat() if pd.notna(local) else None,
+                "gross_invested": gross_invested,
+                "total_withdrawn": total_withdrawn,
                 "price": price,
                 "invested": round(total_invested, 2),
                 "value": round(current_value, 2),
                 "coins": round(total_coins, 6),
-                "roi": round(roi_percent, 2),
+                "roi": round(roi_percent, 2) if roi_percent is not None else None,
                 "avg_cost": round(avg_cost, 2),
             }
         )

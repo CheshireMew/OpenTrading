@@ -1,5 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { chartLoader } from './helpers/chartModule.mjs'
+import * as technicalSpec from '../src/modules/chartData/technicalSpec.mjs'
 import {runPineComputation} from '../src/modules/chartWorkspace/pineComputation.mjs'
 import {normalizeTechnicalSpec,technicalPineSource,technicalAlertEvents} from '../src/modules/chartWorkspace/technicalConditions.mjs'
 import {runTechnicalComputation} from '../src/modules/chartWorkspace/technicalComputation.mjs'
@@ -11,6 +13,33 @@ async function evaluate(spec,after=bars[2].closeTime){
     request:{symbol:symbol.id,timeframe:'1m',start,end:bars.at(-1).closeTime}},{hash:async()=>''})
   return {result,events:technicalAlertEvents(result,bars,spec,after)}
 }
+
+test('browser alerts resume SMA with enough history and preserve the entire EMA seed', async () => {
+  const history = Array.from({ length: 40 }, (_, i) => ({ ...bars[0], time: start + i*step, closeTime: start + (i+1)*step }))
+  const after = history.at(-2).closeTime, end = history.at(-1).closeTime
+  const reads = []
+  let available = history
+  const historyApi = { async replayBars(query) {
+    reads.push(query)
+    if (query.start != null) throw Error('forward read')
+    return { symbol, bars: available.filter(bar => bar.closeTime <= query.end).slice(-query.limit) }
+  } }
+  const { computeBrowserTechnical } = chartLoader({
+    './history': { historyApi }, './technicalSpec.mjs': technicalSpec, './pineHistory.mjs': {},
+    './pineWorkerTask': {}, './tpoAlerts.mjs': {},
+  })('../chartData/browserTechnical')
+  const compute = left => computeBrowserTechnical(symbol.id, {
+    version: 1, kind: 'conditions', timeframe: '1m', combine: 'all', seed_start: start,
+    conditions: [{ left, period: 10, right: 'number', value: 100, operator: 'gt' }],
+  }, { after, end })
+  await assert.rejects(compute('sma'), /forward read/)
+  assert.equal(reads[0].limit, 12)
+  assert.equal(reads[1].start, after - 12*step)
+  await assert.rejects(compute('ema'), /forward read/)
+  assert.equal(reads[2].start, start)
+  available = history.slice(-3)
+  await assert.rejects(compute('sma'), /Not enough closed candles/)
+})
 
 test('persistent conditions use the real Pine crossing rules and suppress historical signals before arming',async()=>{
   const spec={version:1,kind:'conditions',timeframe:'1m',combine:'all',conditions:[{left:'close',right:'number',value:100,operator:'crosses_above'}]}

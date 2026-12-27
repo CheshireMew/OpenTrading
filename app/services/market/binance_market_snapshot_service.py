@@ -102,7 +102,8 @@ class BinanceMarketSnapshotService:
         usdm_ticker_loader: TickerLoader | None = None,
         usdm_mark_loader: MarkPriceLoader | None = None,
         force: bool = False,
-    ) -> None:
+    ) -> dict[str, bool]:
+        outcomes = {name: False for name in ("spot_ticker", "usdm_ticker", "usdm_mark")}
         spot_ticker_loader = spot_ticker_loader or self._spot_ticker_loader
         usdm_ticker_loader = usdm_ticker_loader or self._usdm_ticker_loader
         usdm_mark_loader = usdm_mark_loader or self._usdm_mark_loader
@@ -113,7 +114,7 @@ class BinanceMarketSnapshotService:
             try:
                 if not force and all(self._store.freshness().values()):
                     self._seed_success_count = 1
-                    return
+                    return self._store.freshness()
                 loaders = (
                     ("spot_ticker", spot_ticker_loader, self._apply_spot_ticker_response),
                     ("usdm_ticker", usdm_ticker_loader, self._apply_usdm_ticker_response),
@@ -130,11 +131,21 @@ class BinanceMarketSnapshotService:
                         continue
                     result = results[result_index]
                     result_index += 1
-                    if isinstance(result, Exception):
-                        logger.warning("Binance snapshot seed failed: %s (%s)", key, result)
-                        errors.append(f"{key}: {result}")
+                    try:
+                        if isinstance(result, BaseException):
+                            raise result
+                        if force:
+                            payload = result.model_dump() if hasattr(result, "model_dump") else result
+                            if not any(item.get("symbol") for item in payload.get("items", [])):
+                                raise ValueError("快照为空")
+                        await applier(result)
+                        if force and not self._store.source_fresh(key):
+                            raise ValueError("快照已过期")
+                    except Exception as exc:
+                        logger.warning("Binance snapshot seed failed: %s (%s)", key, type(exc).__name__)
+                        errors.append(f"{key}: {type(exc).__name__}")
                         continue
-                    await applier(result)
+                    outcomes[key] = True
                     self._seed_success_count += 1
                 if self._seed_success_count == 0:
                     self._seed_error = "; ".join(errors) or "No Binance snapshot loader completed"
@@ -143,6 +154,7 @@ class BinanceMarketSnapshotService:
                 logger.exception("Binance snapshot seed failed unexpectedly")
             finally:
                 self._seed_completed = True
+            return outcomes
 
     async def get_market_page_snapshot(self) -> dict[str, Any]:
         return await self._store.market_page_snapshot()

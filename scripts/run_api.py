@@ -54,7 +54,7 @@ def main():
     parser = argparse.ArgumentParser(description='OpenTrading API development process')
     parser.add_argument('--port', type=int, required=True)
     parser.add_argument('--launcher-pid', type=int, required=True)
-    parser.add_argument('--reload', action='store_true', help='编辑后自动重载 API；默认不启动文件监听')
+    parser.add_argument('--reload', action='store_true', help='编辑后自动重载 API')
     args = parser.parse_args()
     if os.name == 'nt':
         require_isolated_console(args.launcher_pid)

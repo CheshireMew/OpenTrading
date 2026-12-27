@@ -13,7 +13,9 @@
       </div>
     </header>
 
-    <AppFeedback :message="error||watchlistError" :action-label="t('common.retry')" :action-disabled="loading" @action="error?refresh():refreshWatchlist()" />
+    <AppFeedback persistent :message="error" :action-label="t('common.retry')" :action-disabled="loading" @action="refresh" />
+    <AppFeedback persistent :message="watchlistLoadError" :action-label="t('common.retry')" @action="refreshWatchlist" />
+    <AppFeedback :message="watchlistError" @dismiss="clearWatchlistError" />
     <div v-if="loading && !data" class="observation-loading" role="status">{{ t('observation.loading') }}</div>
 
     <template v-if="data && stats">
@@ -115,6 +117,7 @@ const searchOpen = ref(false)
 const searchTitle = ref<'switchSymbol' | 'addWatch'>('switchSymbol')
 const namePrompt = ref<InstanceType<typeof WorkspaceNamePrompt>>()
 const { error: watchlistError, setError: setWatchlistError, clearError: clearWatchlistError } = useRequestError(t)
+const { error: watchlistLoadError, setError: setWatchlistLoadError, clearError: clearWatchlistLoadError } = useRequestError(t)
 const reportWatchlistError = (cause: unknown) => setWatchlistError(cause, 'chartWorkspace.loadFailed')
 watch(searchOpen, open => { if (open) void refreshSymbols().catch(reportWatchlistError) })
 const listsController = createSharedWorkspaceWatchlists({
@@ -131,7 +134,7 @@ const name = (id: string) => {
   const item = instrumentsById.value.get(id)
   const labels: Record<string, string> = { BTCUSDT: 'bitcoin', ETHUSDT: 'ethereum', HK_HSTECH: 'hstech' }
   const label = item && labels[item.symbol] ? t('observation.' + labels[item.symbol]) : item?.name ?? id
-  return item?.market === 'usdm' ? label + ' · ' + workspaceMarketLabel(id) : label
+  return item?.market === 'usdm' || item?.market === 'coinm' ? label + ' · ' + workspaceMarketLabel(id) : label
 }
 function toggleWatch() {
   const items = watched.value ? watchlist.value.filter(id => id !== activeSymbolId.value) : [...watchlist.value, activeSymbolId.value]
@@ -165,11 +168,11 @@ function selectFromWatchlist(id: string) {
   watchlistDrawerOpen.value = false
 }
 async function refreshWatchlist() {
-  clearWatchlistError()
+  clearWatchlistLoadError()
   try {
     await listsController.loadWatchlists()
     void listsController.refreshQuotes()
-  } catch (cause) { reportWatchlistError(cause) }
+  } catch (cause) { setWatchlistLoadError(cause, 'chartWorkspace.loadFailed') }
 }
 function refresh() {
   void load()

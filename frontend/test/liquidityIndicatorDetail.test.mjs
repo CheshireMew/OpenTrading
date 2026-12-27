@@ -136,10 +136,10 @@ test('failed history reads can retry and closing a pending detail cannot reopen 
   })
   const page = await session.page(await session.context())
   try {
-    await page.evaluate(`${prepare}await open(0);await wait(()=>document.querySelector('.app-toast-error'));return errors`)
+    await page.evaluate(`${prepare}await open(0);await wait(()=>document.querySelector('.liquidity-detail-content .app-request-error[role=alert]'));return errors`)
     assert.equal(reads, 1)
     fail = false
-    await page.evaluate(`document.querySelector('.app-toast-error .app-toast-action').click();await wait(()=>chart()?.getOption().series?.[0]?.data.length===365);await settle();document.querySelectorAll('.liquidity-detail-periods button')[2].click();await settle();`)
+    await page.evaluate(`document.querySelector('.liquidity-detail-content .app-request-error button').click();await wait(()=>chart()?.getOption().series?.[0]?.data.length===365);await settle();document.querySelectorAll('.liquidity-detail-periods button')[2].click();await settle();`)
     for (let i = 0; !pending && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 10))
     assert.ok(pending, 'Long-range request reached the server fixture')
     await page.evaluate(`await wait(()=>document.querySelector('.liquidity-detail-content').getAttribute('aria-busy')==='true');await close();`)

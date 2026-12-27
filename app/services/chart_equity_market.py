@@ -13,7 +13,7 @@ from app.contracts.chart_workspace import ChartBar, ChartBars, ChartQuote
 from app.domain.market.candles import utc_datetime, current_candle_open_ms
 from app.domain.market.chart_intervals import interval_bounds
 from app.domain.market.constants import timeframe_to_milliseconds
-from app.infra.executor import run_external_io
+from app.infra.executor import run_database, run_external_io
 from app.infra.market_calendar import chart_session_windows, equity_periods
 from app.infra.market_data.equity_chart import EquityChartClient
 from app.infra.market_data.exchange import MarketDataError
@@ -229,8 +229,9 @@ def equity_bars(payload, info, timeframe, start, end, now):
 
 
 class ChartEquityMarket:
-    def __init__(self, client=None):
+    def __init__(self, client=None, *, kline_store=None):
         self.client = client or EquityChartClient()
+        self.kline_store = kline_store
         self.symbols = OrderedDict((info.id, (0, info)) for info in equity_defaults())
         self._reads = SharedRequests()
         self.requests, self.waiters = self._reads.tasks, self._reads.waiters
@@ -333,6 +334,34 @@ class ChartEquityMarket:
             self.search_cache.popitem(last=False)
         return found
 
+    async def _snapshot(self, info, timeframe, limit, lower, upper, start, now):
+        reader = getattr(self.kline_store, "equity_snapshot", None)
+        if not reader or timeframe not in {"1d", "1w", "1M"} or upper >= now - 900000:
+            return None
+        days = await run_external_io(lambda: equity_periods(info, "1d", lower, upper))
+        expected = {t: period for t, period in days.items() if period["end"] <= upper and t >= lower}
+        if not expected:
+            return None
+        dates = {utc_datetime(t).date().isoformat(): day for t, day in sorted(expected.items())}
+        closed = utc_datetime(max(day["end"] for day in dates.values())).isoformat()
+        stored = await run_database(lambda: reader(info.symbol, min(dates), max(dates), closed))
+        if not stored:
+            return None
+        snapshot, rows = stored
+        if not dates.keys() <= rows.keys() or any(None in rows[d] for d in dates):
+            return None
+        # Project raw Yahoo OHLCV onto the same exchange calendar as live reads.
+        # Adjusted Close includes dividends and cannot replace any OHLC field.
+        prices = {name: [rows[d][i] for d in dates] for i, name in enumerate(("open","high","low","close","volume"))}
+        payload = {"meta": {"dataGranularity": "1d"}, "indicators": {"quote": [prices]},
+                   "timestamp": [day["start"] // 1000 for day in dates.values()]}
+        selected = await run_external_io(lambda: equity_bars(payload, info, timeframe,
+                                         start if start is not None else lower, upper, now))
+        selected = selected[:limit] if start is not None else selected[-limit:]
+        symbol = info.model_copy(update={"metadata": {**info.metadata, "snapshot_hash": snapshot}})
+        return ChartBars(symbol=symbol, timeframe=timeframe, bars=selected,
+                         source="yfinance:local-snapshot", observed_at=now)
+
     async def bars(self, key, timeframe, limit, start, end):
         info = await self.resolve(key)
         if timeframe not in PERIODS:
@@ -358,6 +387,9 @@ class ChartEquityMarket:
             return ChartBars(
                 symbol=info, timeframe=timeframe, bars=[], source="outside-source-history", observed_at=now
             )
+        cached = await self._snapshot(info, timeframe, limit, lower, upper, start, now)
+        if cached is not None:
+            return cached
         interval = (
             "1d"
             if timeframe.endswith(("d", "w", "M"))

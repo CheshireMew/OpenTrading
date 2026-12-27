@@ -13,7 +13,7 @@ from app.domain.research import (
     ResearchNotFoundError,
     ResearchRevisionConflictError,
 )
-from utils.logger import logger
+from utils.logger import exception_location, logger
 
 
 @dataclass(slots=True)
@@ -85,5 +85,6 @@ async def research_domain_error_handler(_request: Request, exc: Exception):
 
 
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    logger.error(f"Unhandled: {request.method} {request.url} - {exc}", exc_info=True)
+    route = getattr(request.scope.get("route"), "name", None) or "unmatched"
+    logger.error("Unhandled %s route=%s error=%s", request.method, route, exception_location(exc))
     return JSONResponse(status_code=500, content=ApiErrorResponse(detail="Internal server error").model_dump())

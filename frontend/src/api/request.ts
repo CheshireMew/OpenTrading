@@ -120,7 +120,9 @@ type ApiOptionsArgs<TRoute extends ApiRouteName> = [ApiRoutePath<TRoute>] extend
     ? [options?: ApiOptions<TRoute>]
     : [options: ApiOptions<TRoute>]
 type ApiMutationArgs<TRoute extends ApiRouteName> = [ApiRoutePath<TRoute>] extends [never]
-    ? [body: ApiRouteBody<TRoute>, options?: ApiOptions<TRoute>]
+    ? [ApiRouteBody<TRoute>] extends [never]
+        ? [body?: undefined, options?: ApiOptions<TRoute>]
+        : [body: ApiRouteBody<TRoute>, options?: ApiOptions<TRoute>]
     : [body: ApiRouteBody<TRoute>, options: ApiOptions<TRoute>]
 
 const querySerializerKey = ['params', 'Serializer'].join('')

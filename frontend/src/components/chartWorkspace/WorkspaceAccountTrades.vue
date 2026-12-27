@@ -26,7 +26,7 @@ import { systemApi } from '@/modules/system/api'
 import type { BinanceAccountTrade, BinanceTradeHistoryResponse } from '@/modules/system/contracts'
 import { apiErrorMessage, isRequestCanceled, normalizeApiError } from '@/api/request'
 import { WorkspaceRenderer } from '@/modules/chartWorkspace/chartPresentation'
-import { fromVela } from '@/modules/chartWorkspace/provider'
+import { fromVela } from '@/modules/chartWorkspace/marketIdentity'
 import { accountTradeSymbol, tradeAction } from '@/modules/chartWorkspace/accountTradeMarkers.mjs'
 import { cw, formatDate, formatNumber } from '@/modules/chartWorkspace/locale'
 

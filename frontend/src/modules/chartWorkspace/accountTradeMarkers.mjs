@@ -2,8 +2,8 @@ export function accountTradeSymbol(id) {
   const parts = String(id).split(':')
   if (parts[0]?.toLowerCase() !== 'binance' || parts.length > 3 || parts.length < 2) return null
   if (parts.length === 3 && !['spot', 'usdm'].includes(parts[1]?.toLowerCase())) return null
-  const symbol = parts.at(-1).replaceAll('/', '').toUpperCase()
-  return /^[A-Z0-9]+(?:USDT|USDC)$/.test(symbol) ? symbol : null
+  const pair = /^([\p{L}\p{N}]{1,24})\/?(USDT|USDC)$/u.exec(parts.at(-1).toUpperCase())
+  return pair ? pair[1] + pair[2] : null
 }
 
 export function tradeAction(trade) {

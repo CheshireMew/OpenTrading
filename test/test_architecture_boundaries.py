@@ -16,6 +16,8 @@ def imported_modules(path: Path) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
             modules.add(node.module)
+            if node.module in {"urllib", "http"}:
+                modules.update(f"{node.module}.{alias.name}" for alias in node.names)
         elif isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
     return modules
@@ -73,7 +75,7 @@ def test_service_orchestration_has_no_network_or_database_drivers():
         f"{path.relative_to(ROOT)} -> {module}"
         for path in (APP / "services").rglob("*.py")
         for module in imported_modules(path)
-        if module.split(".")[0] in drivers
+        if module.split(".")[0] in drivers or module in {"urllib.request", "http.client"}
     ]
     assert violations == []
 

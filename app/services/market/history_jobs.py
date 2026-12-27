@@ -230,6 +230,8 @@ class JobScheduler:
                 "series_count": int(refreshed["series_count"]),
                 "row_count": int(refreshed["row_count"]),
                 "retrieved_at": str(refreshed["retrieved_at"]),
+                "sources": refreshed.get("sources", {}),
+                "fred_api_failures": refreshed.get("fred_api_failures", {}),
                 "errors": errors,
             },
         )

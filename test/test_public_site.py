@@ -21,6 +21,8 @@ async def test_public_site_rejects_private_endpoints_even_with_loopback_forwardi
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app), base_url="https://trade.blacknico.com") as client:
         for method, path in [
             ("GET", "/api/v1/llm-config"), ("PUT", "/api/v1/llm-config"),
+            ("GET", "/api/v1/fred-api-config"), ("PUT", "/api/v1/fred-api-config"),
+            ("GET", "/api/v1/fred-api-config/check"),
             ("GET", "/api/v1/binance-account"), ("PUT", "/api/v1/binance-account"),
             ("GET", "/api/v1/binance-account/check"), ("GET", "/api/v1/binance-trades?symbol=BTCUSDT"),
             ("GET", "/api/v1/research/workbench"), ("GET", "/api/v1/research/events"),
@@ -91,7 +93,7 @@ async def test_public_minute_history_reads_bounded_closed_pages_and_preserves_ga
 
     market = ChartWorkspaceMarket(None, None, kline_store=SimpleNamespace(get_range=cached))
     monkeypatch.setattr(market, "resolve", resolve)
-    monkeypatch.setattr(market.history, "_fetch_crypto_rows", gap)
+    monkeypatch.setattr(market.history.crypto, "fetch_rows", gap)
     public_app.dependency_overrides[services] = lambda: SimpleNamespace(market=market)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app), base_url="https://trade.blacknico.com") as client:
@@ -238,7 +240,7 @@ async def test_public_quotes_reuse_the_shared_feed_and_bound_live_channels(monke
     async def pump(*args):
         await asyncio.Event().wait()
 
-    market.symbols, market._pump = symbols, pump
+    market.symbols, market.streams._pump = symbols, pump
     try:
         quote = (await market.quotes([info.id]))[0]
         assert quote.price == 100 and quote.updated_at == 12345 and quote.error is None
@@ -269,3 +271,37 @@ async def test_public_asset_response_does_not_read_research_or_signals(monkeypat
     result = await service.get_asset(symbol="BTC/USDT", timeframe="1h", history_days=30)
     assert result.currentPrice == 100
     assert result.watchItems == result.notes == result.alerts == result.events == result.signals == []
+
+
+@pytest.mark.asyncio
+async def test_public_monitor_linkage_only_loads_listed_crypto(public_app):
+    from unittest.mock import AsyncMock
+
+    from app.contracts.dto.binance.page import BinanceLinkageResponse
+    from app.dependencies import get_binance_market_intel_service
+    from app.services.market.binance_market_page_service import BinanceMarketPageService
+
+    page = BinanceMarketPageService(spot=None, usdm=None, snapshot_service=None)
+    scores = page.scores
+    scores.linkage.snapshot = AsyncMock(return_value=BinanceLinkageResponse(
+        revision=1, as_of=2, items=[], insufficient=[], pending=0, failed=[],
+    ))
+
+    async def load_pairs():
+        scores._pairs = {"spot:BTCUSDT": SimpleNamespace(asset_class="crypto"),
+                         "usdm:STOCKUSDT": SimpleNamespace(asset_class="tradfi")}
+
+    page.get_pairs = load_pairs
+    public_app.dependency_overrides[get_binance_market_intel_service] = lambda: SimpleNamespace(page=page)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=public_app), base_url="https://trade.blacknico.com") as client:
+        path = "/api/v1/binance/market/linkage"
+        initial = await client.get("/api/v1/binance/market/scores", params={"priority": "spot:BTCUSDT", "asset_class": "crypto"})
+        assert initial.status_code == 200
+        assert initial.json()["items"] == []
+        keys = ["spot:BTCUSDT", "spot:BTCUSDT", "usdm:STOCKUSDT", "spot:UNKNOWNUSDT"]
+        result = await client.post(path, json={"keys": keys, "since": 8, "shapes": True})
+        assert result.status_code == 200
+        assert result.json()["insufficient"] == keys[2:]
+        assert (await client.post(path, json={"keys": ["x"] * 2001})).status_code == 422
+        assert (await client.post(path, json={"keys": ["x" * 65536]})).status_code == 413
+        scores.linkage.snapshot.assert_awaited_once_with(keys[:1], 8, shapes=True)

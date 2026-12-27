@@ -161,6 +161,7 @@ test('providers pause and release their own chart listeners without stopping ano
 
 test('paper sell limits fill from the current chart quote even when the order watches another period', async t => {
   const wires=sockets(t), sharedMarketStream=createMarketStream(), now=Date.now()
+  t.mock.method(Date,'now',()=>now)
   const {OpenTradingProvider}=load('provider',{'./marketStream':{sharedMarketStream},'./api':{},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{}})
   const provider=new OpenTradingProvider(()=>{}),id='binance:spot:BTCUSDT'
   const model=load('replayModel'),sizing=load('replayQuantity')
@@ -202,6 +203,7 @@ test('paper sell limits fill from the current chart quote even when the order wa
 
 test('live long and short protection fills from chart ticks or the retained background quote feed', async t => {
   const wires=sockets(t),sharedMarketStream=createMarketStream(),now=Date.now(),id='binance:spot:BTCUSDT'
+  t.mock.method(Date,'now',()=>now)
   const info={id,timeframes:['1m','5m'],session:'24x7',metadata:{mintick:.01}}
   const {OpenTradingProvider}=load('provider',{'./marketStream':{sharedMarketStream},'./api':{chartApi:{bars:async()=>({symbol:info,bars:[]})}},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{}})
   const provider=new OpenTradingProvider(()=>{});provider.catalog=[info]
@@ -322,4 +324,28 @@ test('catalog reads are shared and bounded while failed and empty symbols remain
   await assert.rejects(symbols('failure'));fail=false;await symbols('failure');assert.equal(calls.length,7)
   for(let i=0;i<140;i++)await symbols('token'+i)
   await symbols('binance:spot:ETHUSDT');assert.equal(calls.at(-1)[0],'binance:spot:ETHUSDT');assert.equal(calls.length,148)
+})
+
+test('page subscription limit waits for a freed slot including a release crossing the rejection', t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  const wires = sockets(t), stream = createMarketStream(), listener = {bar(){}, status(){}, reset(){}}
+  const first = stream.subscribe('A','1m',listener)
+  const second = stream.subscribe('B','1m',listener)
+  const third = stream.subscribe('C','1m',listener)
+  const wire = wires[0]
+  wire.open()
+  const deny = msg => wire.emit({...msg, type:'status', status:'error', code:'subscription_limit', retryable:false})
+  deny(wire.sent[1])
+  t.mock.timers.tick(30000)
+  assert.equal(wire.sent.length,3)
+  first()
+  assert.deepEqual(wire.sent.slice(-2).map(m=>[m.type,m.symbol]), [['unsubscribe','A'],['subscribe','B']])
+  second()
+  deny(wire.sent[2])
+  assert.equal(wire.sent.at(-1).symbol,'C')
+  assert.notEqual(wire.sent.at(-1).generation,wire.sent[2].generation)
+  deny(wire.sent.at(-1))
+  third()
+  assert.equal(stream.inspect().channels,0)
+  assert.equal(wire.sent.length,7)
 })

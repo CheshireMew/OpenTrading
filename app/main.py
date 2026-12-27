@@ -23,9 +23,11 @@ from app.market_http import MarketReadMiddleware
 from app.runtime import RuntimeRole
 from app.web import register_app_routes, remote_data_routes
 from config import settings
+from utils.logger import install_http_log_filters
 
 
 def create_app(role: RuntimeRole | None = None) -> FastAPI:
+    install_http_log_filters()
     resolved_role = role or settings.APP_RUNTIME_ROLE
     app = FastAPI(
         title="OpenTrading",

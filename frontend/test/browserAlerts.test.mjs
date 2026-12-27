@@ -287,6 +287,63 @@ test('delayed index source time stays separate from notification time and legacy
   `),{history:0,triggered:1,events:1,stored:0})
 })
 
+test('a Binance preview price alert follows its contract after switching markets and leaving the page', options, async () => {
+  const result = await run(`
+    ${liveMonitor}
+    const {createRouter,createMemoryHistory,KeepAlive,ref}=await import('/test/helpers/vuePage.ts');
+    const {chartApi}=await import('/test/helpers/chartApi.ts');
+    const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+    const Dialog=(await import('/src/components/market/BinanceSymbolChartDialog.vue')).default;
+    const i18n=(await import('/src/i18n/index.ts')).default;i18n.global.locale.value='zh-CN';
+    await import('/src/style.css');
+    const market=ref('usdm'),symbol='binance:usdm:BTCUSDT';
+    chartApi.quotes=async ids=>[{id:ids[0],price:90,updated_at:Date.now()}];
+    chartApi.bars=async q=>{
+      const end=Math.floor(q.end/300000)*300000;
+      return {symbol:{id:q.symbol,symbol:'BTCUSDT',name:'BTC/USDT',exchange:'binance',market:q.symbol.split(':')[1],
+        currency:'USDT',timezone:'Etc/UTC',session:'24x7',timeframes:['5m'],metadata:{mintick:.01}},timeframe:q.timeframe,
+        bars:Array.from({length:q.limit},(_,i)=>{const time=end-(q.limit-1-i)*300000;
+          return {time,closeTime:time+300000,open:98,high:110,low:90,close:100,volume:1,closed:time<end}})};
+    };
+    const Preview={render:()=>h(Dialog,{open:true,market:market.value,symbol:'BTCUSDT',marketLabel:market.value,title:'BTC/USDT'})};
+    const Other={render:()=>h('p','Other page')},router=createRouter({history:createMemoryHistory(),routes:[
+      {path:'/',name:'Dashboard',component:Other},{path:'/market',component:Preview}]});
+    await router.push('/market');await router.isReady();
+    const host=document.createElement('div');document.body.append(host);
+    const chartApp=createApp({render:()=>h(KeepAlive,null,{default:()=>router.currentRoute.value.path==='/market'?h(Preview):h(Other)})}).use(i18n).use(router);
+    const errors=[];chartApp.config.errorHandler=error=>errors.push(String(error));chartApp.mount(host);
+    try {
+      const preview=()=>host.querySelector('.market-chart')?.__vueParentComponent.exposed;
+      await waitAsync(()=>preview()?.isReady());
+      const renderer=WorkspaceRenderer.forHost(preview().workspace.value.active.host);
+      const canvas=renderer.cursorSurface.canvas,rect=canvas.getBoundingClientRect();
+      const x=rect.left+rect.width*.4,y=rect.top+rect.height*.35;
+      await waitAsync(()=>renderer.priceAtClient(x,y)>0);
+      const rightClick=()=>canvas.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:x,clientY:y}));
+      const action=id=>host.querySelector('.vela-menu[data-state="open"] [data-vei-id*="'+id+'"]');
+      rightClick();await waitAsync(()=>action('opentrading-price-alert-'));
+      const add=action('opentrading-price-alert-'),label=add.textContent;
+      add.click();
+      const line=()=>host.querySelector('[data-price-alert-id]');
+      await waitAsync(()=>line()&&activeSubscription(symbol)?.timeframe==='1m');
+      const [saved]=(await api.getWorkbench()).alerts;
+      rightClick();await waitAsync(()=>action('-edit'));
+      const canDelete=!!action('-delete');
+      action('-edit').click();await waitAsync(()=>document.querySelector('.price-alert-dialog input[type=number]'));
+      const editPrice=Number(document.querySelector('.price-alert-dialog input[type=number]').value);
+      document.querySelector('.price-alert-dialog header button').click();
+      market.value='spot';
+      await waitAsync(()=>preview().isReady()&&preview().chart.value.market.symbol.includes(':spot:')&&!line());
+      await router.push('/');await waitAsync(()=>!preview());
+      emit(130,{symbol,observed_at:Date.now()+20});
+      await waitAsync(()=>delivered.length===1);
+      return {market:saved.configuration.chartSymbolId,price:label.includes(String(saved.threshold)),edited:editPrice===saved.threshold,
+        canDelete,delivered:delivered[0].entityId===saved.id,notifications:notifications.length,remaining:await count('alerts'),errors};
+    } finally {chartApp.unmount();stop()}
+  `)
+  assert.deepEqual(result,{market:'binance:usdm:BTCUSDT',price:true,edited:true,canDelete:true,delivered:true,notifications:1,remaining:0,errors:[]})
+})
+
 test('chart alerts add directly and reuse settings saved through the alert dialog', options, async () => {
   session ??= await browserSession()
   const context = await session.context(), page = await session.page(context)

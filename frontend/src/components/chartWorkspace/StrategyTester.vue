@@ -6,7 +6,7 @@
       <button :disabled="busy||!script||declaration!=='strategy'||!!marketUnavailable" :title="marketUnavailable" @click="run">{{ cw('runStrategy') }}</button>
       <button class="tester-run-action" :disabled="(!running && selected?.status!=='completed') || exporting" @click="running?cancel():downloadReport()"><AppActionLabel :busy="!!running" :idle="cw('export')" :pending="cw('cancel')" /></button>
     </div>
-    <PineRunHistory ref="history" v-model:selected-id="selectedId" :selected="selected" @select="loadSelected" @updated="runs=$event" />
+    <PineRunHistory ref="history" v-model:selected-id="selectedId" :selected="selected" @select="loadSelected" @updated="historyUpdated" />
     <details v-if="script" class="effective-config"><summary>{{ cw('effectiveParameters') }} · {{ script.name }} v{{ script.version }} · {{ cw(declaration==='strategy'?'strategy':declaration==='indicator'?'indicatorNoBacktest':'parsing') }}</summary><dl><template v-for="item in effectiveConfig" :key="item.key"><dt>{{ item.label }}</dt><dd>{{ configValue(item.value) }} <small>{{ item.origin }}</small></dd></template></dl></details>
     <div class="tester-properties">
       <label>{{ cw('initialCapital') }} <input type="number" v-model="capital" :placeholder="cw('scriptDefault')" min="1" /></label>
@@ -24,7 +24,7 @@
     </label></div>
     <AppFeedback :message="messageText(error)" />
     <AppFeedback :message="marketUnavailable" />
-    <AppFeedback :message="messageText(requestError)" :action-label="cw('retryRequest')" :action-disabled="retrying" @action="retrySelected" />
+    <AppFeedback persistent :message="messageText(requestError)" :action-label="cw('retryRequest')" :action-disabled="retrying" @action="retrySelected" />
     <div v-if="selected" class="run-status" role="status">{{ phaseText }} <progress v-if="running" :key="selected.progress?.phase??selected.status" :value="percentage" max="100" :aria-label="phaseText" /> <span v-if="running&&percentage!==undefined">{{ Math.round(percentage) }}%</span> <span v-if="running&&selected.progress?.completed!=null&&selected.progress.unit==='candles'">{{ cw('processedCandles',{count:selected.progress.completed}) }}</span> <span v-if="selected.error" class="cw-error">{{ messageText(selected.error) }}</span></div>
     <div v-if="selected?.status==='completed'" class="tester-result">
       <p class="result-context">{{ selected.request.symbol }} · {{ selected.request.timeframe }} · {{ stamp(selected.request.start) }} – {{ stamp(selected.request.end) }}</p>
@@ -81,7 +81,7 @@ const overrides=computed(()=>{
 const effectiveConfig=computed(()=>[
   ['initial_capital',cw('initialCapital')],['default_qty_type',cw('positionType')],['default_qty_value',cw('positionQuantity')],['commission_type',cw('commissionType')],['commission_value',cw('commissionValue')],['slippage',cw('slippage')],['pyramiding',cw('pyramiding')],['process_orders_on_close',cw('ordersOnClose')],['calc_on_order_fills',cw('recalculateFills')],['currency',cw('accountCurrency')],
 ].map(([key,label])=>({key:key!,label,value:overrides.value[key!]??declarationProps.value[key!],origin:key! in overrides.value?cw('override'):cw('declarationDefault')})))
-const busy=ref(false),exporting=ref(false),error=ref(''),runs=ref<PineRun[]>([]),selectedId=ref(''),selected=ref<PineRun>()
+const busy=ref(false),exporting=ref(false),error=ref(''),selectedId=ref(''),selected=ref<PineRun>()
 const requestError=ref(''),retrying=ref(false)
 const history=ref<InstanceType<typeof PineRunHistory>>()
 const records=ref<Record<string,any>[]>([]),offset=ref(0),total=ref(0),recordKind=ref('equity'),equityHost=ref<HTMLElement>()
@@ -95,7 +95,7 @@ watch(inputs, value => { if (inputsScript) writePreferences('strategy-inputs:' +
 const legacyAnalysis=ref<Analysis>()
 const analysis=computed<Analysis|undefined>(()=>{const value=selected.value?.summary?.analysis;return isStrategyAnalysis(value)?value:legacyAnalysis.value})
 let timer:ReturnType<typeof setTimeout>|undefined,chart:IChartApi|undefined
-let disposed=false,selectionGeneration=0,recordGeneration=0,refreshGeneration=0
+let disposed=false,selectionGeneration=0,recordGeneration=0
 let pageActive=true,pollFailures=0,pollInFlight=''
 const recoverable=(cause:unknown)=>{
   const status=typeof cause==='object'&&cause!==null&&'status' in cause?(cause as {status:number|null}).status:null
@@ -170,12 +170,22 @@ async function run(){
     const item=await chartApi.run({script_id:props.script.id,script_version:props.script.version,script_source:String(props.script.data.source),script_name:props.script.name,symbol:props.symbol.id,timeframe:props.timeframe,start:begin,end:finish,inputs:typedInputs,props:overrides.value,libraries})
     if(disposed||generation!==selectionGeneration||previousId!==selectedId.value)return
     ++selectionGeneration;++recordGeneration;clearTimeout(timer)
-    const accepted=selectionGeneration
     selectedId.value=item.id;selected.value=item;void poll()
-    await refresh().catch(e=>{if(!disposed&&accepted===selectionGeneration)error.value=String(e)})
+    await refresh()
   }catch(e){if(!disposed&&generation===selectionGeneration){error.value=String(e);emit('log',String(e))}}finally{busy.value=false}
 }
-async function refresh(){const generation=++refreshGeneration;const result=await history.value?.refresh();if(!disposed&&generation===refreshGeneration&&result)runs.value=result}
+// The history panel owns list errors and retries. Only a successful initial
+// page (including a retry) should automatically select the newest run.
+let selectFirst = false
+function historyUpdated(rows: PineRun[]) {
+  if (!selectFirst || disposed || !pageActive) return
+  selectFirst = false
+  if (!selectedId.value && rows[0]) {
+    selectedId.value = rows[0].id
+    void loadSelected()
+  }
+}
+async function refresh() { await history.value?.refresh().catch(() => {}) }
 async function loadSelected(){
   if(disposed)return
   clearTimeout(timer);const generation=++selectionGeneration,id=selectedId.value;++recordGeneration
@@ -191,7 +201,7 @@ async function poll(){
   pollInFlight=token;retrying.value=true
   try{const result=await chartApi.getRun(id);if(!current())return;selected.value=result
     requestError.value='';pollFailures=0
-    if(running.value)retryPoll();else{await refresh().catch(e=>{if(current())requestError.value=apiErrorMessage(e,cw('runRequestFailed'))});if(current())await loadRecords()}
+    if(running.value)retryPoll();else{await refresh();if(current())await loadRecords()}
   }catch(cause){if(current()){
     requestError.value=apiErrorMessage(cause,cw('runRequestFailed'))
     if(recoverable(cause)){pollFailures++;retryPoll()}
@@ -260,7 +270,10 @@ async function loadRecords(){
   }
   }catch(cause){if(current())requestError.value=apiErrorMessage(cause,cw('runRecordsFailed'))}
 }
-async function initializeRuns(){try{await refresh();if(!disposed&&pageActive&&!selectedId.value&&runs.value[0]){selectedId.value=runs.value[0].id;await loadSelected()}}catch(cause){if(!disposed)requestError.value=apiErrorMessage(cause,cw('runRequestFailed'))}}
+async function initializeRuns() {
+  selectFirst = true
+  await refresh()
+}
 onMounted(initializeRuns)
 onActivated(()=>{if(pageActive)return;pageActive=true;void retrySelected()})
 onDeactivated(()=>{pageActive=false;++selectionGeneration;++recordGeneration;clearTimeout(timer);retrying.value=false})

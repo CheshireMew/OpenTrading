@@ -95,7 +95,7 @@ async def execute(args: argparse.Namespace) -> Any:
                 return await api.data_health.repair(
                     DataRepairCommand(action=args.repair, symbol=args.symbol, timeframe=args.timeframe, days=args.days)
                 )
-            return await api.data_health.get_health()
+            return await api.data_health.get_health(observe_process=False)
         if args.resource == "asset":
             return await api.asset_research.get_asset(
                 symbol=args.symbol, timeframe=args.timeframe, history_days=args.history_days

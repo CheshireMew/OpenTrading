@@ -307,3 +307,52 @@ async def test_data_health_reports_coverage_and_scoped_database_repair(installed
     assert next(source for source in health.sources if source.id == "runtime_cache").metadata["backend"] == "memory"
     assert repair.status == "completed"
     assert verified == [True]
+
+
+@pytest.mark.asyncio
+async def test_health_cli_reports_unobservable_sources_without_starting_them(monkeypatch, installed_database_runtime):
+    from unittest.mock import AsyncMock
+    from scripts import research_cli
+    service = DataHealthService(
+        repository=DataHealthRepository(installed_database_runtime), database_verifier=None,
+        market_query_service=None, index_data_service=None, binance_market_service=object(),
+        research_alert_runtime=None, trade_signal_runtime=None, cache_service=object(),
+    )
+    runtime = SimpleNamespace(require_api=lambda: SimpleNamespace(data_health=service), shutdown=AsyncMock())
+    monkeypatch.setattr(research_cli, "build_app_runtime_services", lambda _: runtime)
+    value = await research_cli.execute(research_cli.build_parser().parse_args(["health"]))
+    missing = {row.id for row in value.sources if row.status == "unknown"}
+    assert missing == {"binance_live_snapshot", "runtime_cache"}
+    assert value.summary["scope"] == "persisted" and value.summary["unobservedSourceCount"] == 2
+    assert value.summary["problemSourceCount"] == 0 and value.status != "degraded"
+    runtime.shutdown.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count,status", [(0, "failed"), (1, "partial"), (2, "partial"), (3, "completed")])
+async def test_snapshot_repair_reports_this_attempt_even_with_old_data(count, status):
+    from app.services.market.binance_market_snapshot_service import BinanceMarketSnapshotService
+    snapshot = BinanceMarketSnapshotService()
+
+    def loader(index):
+        async def fetch():
+            if index >= count:
+                if index == 2:
+                    return {"items": []}
+                raise TimeoutError("unavailable")
+            return {"items": [{"symbol": "ABCUSDT", "last_price": 1.0, "mark_price": 1.0}]}
+        return fetch
+
+    for key in ("spot_ticker", "usdm_ticker"):
+        await snapshot._store.merge_tickers(key, [{"symbol": "BTCUSDT", "last_price": 2.0}])
+    await snapshot._store.merge_marks([{"symbol": "BTCUSDT", "mark_price": 2.0}])
+    binance = SimpleNamespace(snapshot_service=snapshot, spot=SimpleNamespace(get_ticker_24hr=loader(0)),
+                              usdm=SimpleNamespace(get_ticker_24hr=loader(1), get_mark_price=loader(2)))
+    service = DataHealthService(
+        repository=None, database_verifier=None, market_query_service=None, index_data_service=None,
+        binance_market_service=binance, research_alert_runtime=None, trade_signal_runtime=None,
+    )
+    response = await service.repair(DataRepairCommand(action="refresh_binance_snapshot"))
+    assert response.status == status and response.result["seedSuccessCount"] == count
+    assert response.result["failedSources"] == ["spot_ticker", "usdm_ticker", "usdm_mark"][count:]
+    assert ("已重新拉取" in response.detail) == (count == 3)

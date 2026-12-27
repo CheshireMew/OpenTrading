@@ -77,7 +77,7 @@ async def test_okx_unconfirmed_past_candle_is_visible_but_never_finalized():
     info = ChartSymbol(id="okx:spot:OKB-USDT", symbol="OKB-USDT", name="OKB", exchange="okx", market="spot", currency="USDT", timeframes=["1m"])
     market.catalog[info.id] = info
     market.catalog_at = time.time()
-    market._static_catalog_ready = True
+    market.directory._static_catalog_ready = True
     try:
         result = await market.bars(info.id, "1m", limit=1, end=stamp + 59999)
         assert len(result.bars) == 1 and not result.bars[0].closed
@@ -115,9 +115,9 @@ async def test_slow_index_does_not_hold_crypto_quotes_and_background_result_is_r
     try:
         quotes = await asyncio.wait_for(market.quotes([btc.id, index.id]), 1)
         assert quotes[0].price == 100 and quotes[1].error
-        assert not market.quote_tasks[index.id].done()
+        assert not market.pricing.quote_tasks[index.id].done()
         release.set()
-        await market.quote_tasks[index.id]
+        await market.pricing.quote_tasks[index.id]
         await asyncio.sleep(0)
         quotes = await market.quotes([btc.id, index.id])
         assert quotes[1].price == 20 and quotes[1].updated_at == now

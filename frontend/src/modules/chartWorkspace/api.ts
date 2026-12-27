@@ -25,7 +25,7 @@ const symbols = createSymbolRequests((symbol, wait) => {
   return request<ChartSymbol[]>('/symbols' + (query.size ? '?' + query : ''), {}, 90_000)
 })
 
-export const chartApi = Object.assign(historyApi, {
+export const chartApi = Object.assign({}, historyApi, {
   derivatives:(symbol:string,hours:1|4|24|168=24,at?:number,signal?:AbortSignal)=>request<import('./generatedContracts').ChartDerivatives>('/derivatives?'+new URLSearchParams({symbol,hours:String(hours),...(at===undefined?{}:{at:String(at)})}),{signal},180_000),
   trackDerivatives:(symbol:string,signal?:AbortSignal)=>request<import('./generatedContracts').DerivativesCollection>('/derivatives/track?'+new URLSearchParams({symbol}),{method:'POST',signal}),
   intervalWindow:(symbol:string,timeframe:string,time:number,signal?:AbortSignal)=>request<{time:number;closeTime:number}>('/interval-window?'+new URLSearchParams({symbol,timeframe,time:String(time)}),{signal}),

@@ -32,6 +32,9 @@ class TradeSignalEvaluationRuntime:
             lambda: max(float(settings.TRADE_SIGNAL_EVALUATION_INTERVAL_SECONDS), 30.0),
         )
 
+    def monitor_health(self):
+        return {"trade_signals": self._periodic.health()}
+
     async def start(self) -> None:
         await self._periodic.start()
 

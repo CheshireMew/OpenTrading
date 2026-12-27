@@ -21,7 +21,7 @@ from app.infra.persistence.data_retention import cleanup_old_data
 from app.infra.persistence.market.kline_store import KlineStore
 from app.infra.persistence.market.indicator_repository import MarketIndicatorRepository
 from app.infra.persistence.market.binance_market_research_store import BinanceMarketResearchStore
-from app.infra.market_data.binance_api import BinanceApiSupport
+from app.infra.market_data.binance_api import BinanceApiSupport, BinanceRateLimited
 from app.services.market.binance_market_intel_service import BinanceMarketIntelService
 from app.services.market.binance_market_page_state import BinanceMarketPageState
 from app.services.market.history_query_service import MarketHistoryQueryService
@@ -186,7 +186,7 @@ async def test_chart_catalog_publishes_each_venue_without_waiting_for_optional_s
         waiting.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiting
-        assert not service._catalog_tasks["okx:spot"].cancelled()
+        assert not service.directory._catalog_tasks["okx:spot"].cancelled()
         release_okx.set()
         assert (await asyncio.wait_for(service.resolve("okx:spot:OKB-USDT"), 1)).exchange == "okx"
         catalog = await chart_symbols(symbol="okx:spot:OKB-USDT", service=SimpleNamespace(market=service))
@@ -198,11 +198,11 @@ async def test_chart_catalog_publishes_each_venue_without_waiting_for_optional_s
         async def unavailable(*args, **kwargs):
             raise TimeoutError("controlled stale refresh")
         monkeypatch.setattr(service.binance.spot.client, "get_json", unavailable)
-        service._catalog_checked["binance:spot"] = (0, True)
+        service.directory._catalog_checked["binance:spot"] = (0, True)
         assert (await asyncio.wait_for(service.resolve("binance:spot:BTCUSDT"), 1)).market == "spot"
-        refresh = service._catalog_tasks["binance:spot"]
+        refresh = service.directory._catalog_tasks["binance:spot"]
         await refresh
-        assert service._catalog_checked["binance:spot"][1] is False
+        assert service.directory._catalog_checked["binance:spot"][1] is False
         assert (await service.resolve("binance:spot:BTCUSDT")).market == "spot"
     finally:
         await service.close()
@@ -284,6 +284,64 @@ async def test_dca_rejects_oversized_custom_date_range_before_calculation(monkey
         )
 
     calculator.calculate_dca.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [418, 429])
+async def test_binance_rate_limit_preserves_retry_delay(monkeypatch, status):
+    client = BinanceApiSupport(base_url="https://example.invalid", cache_namespace="rate-limit")
+
+    async def limited(method, path, **kwargs):
+        return httpx.Response(status, headers={"Retry-After": "23"}, request=httpx.Request(method, client.base_url + path))
+
+    monkeypatch.setattr(client, "_send", limited)
+    try:
+        with pytest.raises(BinanceRateLimited) as error:
+            await client.get_json("/test", use_cache=False)
+        assert (error.value.status_code, error.value.retry_after) == (status, "23")
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_binance_pool_timeout_renews_only_stalled_quotes_and_drains_active_reads(monkeypatch):
+    client = BinanceApiSupport(base_url="https://example.test", cache_namespace="test", reserve_quotes=True)
+    client.max_retries = 2
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def stalled(request):
+        if request.url.path.endswith("premiumIndex"):
+            entered.set()
+            await release.wait()
+            return httpx.Response(200, json={"held": True})
+        raise httpx.PoolTimeout("pool exhausted", request=request)
+
+    old = httpx.AsyncClient(transport=httpx.MockTransport(stalled))
+    data = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"bars": True})))
+    renewed = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"fresh": True})))
+    client._quotes, client._client = old, data
+    builds = []
+
+    def make_client(**options):
+        builds.append(options)
+        return renewed
+
+    monkeypatch.setattr(httpx, "AsyncClient", make_client)
+    held = asyncio.create_task(client.get_json("/fapi/v1/premiumIndex"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert await client.get_json("/fapi/v1/exchangeInfo") == {"fresh": True}
+        assert await client.get_json("/fapi/v1/ticker/24hr") == {"fresh": True}
+        assert await client.get_json("/fapi/v1/klines", use_cache=False) == {"bars": True}
+        assert not old.is_closed and len(builds) == 1 and builds[0]["timeout"].pool <= 2
+        release.set()
+        assert await held == {"held": True}
+        assert old.is_closed and not client._active
+    finally:
+        release.set()
+        await asyncio.gather(held, return_exceptions=True)
+        await client.aclose()
+    assert data.is_closed and renewed.is_closed
 
 
 @pytest.mark.asyncio

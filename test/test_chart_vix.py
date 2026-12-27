@@ -35,7 +35,7 @@ def test_vix_symbol_retains_saved_identity_and_uses_index_points():
     assert info.currency == 'PTS' and info.exchange == 'CBOE'
     assert info.timeframes == ['1m','5m','15m','30m','1h','4h','1d','1w','1M']
     market = ChartWorkspaceMarket(None, None)
-    market._static_symbols()
+    market.directory._static_symbols()
     assert market.catalog[VIX_ID] == info
 
 

@@ -1,3 +1,11 @@
+export function placeControlPopover(panel: HTMLElement, trigger: DOMRectReadOnly) {
+  const width = panel.offsetWidth, height = panel.offsetHeight
+  const below = window.innerHeight - trigger.bottom - 8, above = trigger.top - 8
+  const top = height > below && above > below ? trigger.top - height - 5 : trigger.bottom + 5
+  panel.style.left = Math.max(8, Math.min(trigger.left, window.innerWidth - width - 8)) + 'px'
+  panel.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px'
+}
+
 export function bindControlPopover(el: HTMLElement, trigger: HTMLButtonElement, menu: HTMLElement, focusSelected: () => void) {
   trigger.setAttribute('aria-haspopup', 'menu')
   trigger.setAttribute('aria-expanded', 'false')
@@ -7,11 +15,7 @@ export function bindControlPopover(el: HTMLElement, trigger: HTMLButtonElement, 
   const open = () => {
     if (menu.matches(':popover-open')) return
     menu.showPopover()
-    const bounds = trigger.getBoundingClientRect(), width = menu.offsetWidth, height = menu.offsetHeight
-    const below = window.innerHeight - bounds.bottom - 8, above = bounds.top - 8
-    const top = height > below && above > below ? bounds.top - height - 5 : bounds.bottom + 5
-    menu.style.left = Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8)) + 'px'
-    menu.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px'
+    placeControlPopover(menu, trigger.getBoundingClientRect())
     trigger.setAttribute('aria-expanded', 'true'); focusSelected()
   }
   trigger.addEventListener('click', () => { if (menu.matches(':popover-open')) close(); else open() })

@@ -4,10 +4,11 @@
       <header class="eq-page-header">
         <div class="eq-title-block">
           <h1>{{ t('equities.title') }}</h1>
-          <p><template v-if="catalog"><strong>{{ catalog.items.length.toLocaleString() }}</strong> {{ t('equities.securities') }}<span class="eq-meta-separator">·</span>{{ t('equities.updated', { time: formatDateTime(catalog.updated_at) }) }}</template><template v-else>&nbsp;</template></p>
+          <p v-if="mode !== 'catalog' && catalog">{{ t('screen.coverage', { securities: securitiesCount, tokens: catalog.tokens?.length ?? 0 }) }}</p>
+          <p v-else><template v-if="catalog"><strong>{{ catalog.items.length.toLocaleString() }}</strong> {{ t('equities.securities') }}<span class="eq-meta-separator">·</span>{{ t('equities.updated', { time: formatDateTime(catalog.updated_at) }) }}</template><template v-else>&nbsp;</template></p>
         </div>
-        <div class="eq-header-actions">
-          <div class="eq-layout-picker" role="group" :aria-label="t('equities.layout')">
+        <div v-if="mode === 'catalog' || !catalog?.tokens?.length" class="eq-header-actions">
+          <div v-if="mode === 'catalog'" class="eq-layout-picker" role="group" :aria-label="t('equities.layout')">
             <button v-for="option in layouts" :key="option.id" type="button" :aria-pressed="layout === option.id" :title="option.description" @click="layout = option.id">
               <component :is="option.icon" aria-hidden="true" /><span>{{ option.label }}</span>
             </button>
@@ -18,6 +19,14 @@
         </div>
       </header>
 
+      <nav class="eq-market-tabs" :aria-label="t('equities.title')">
+        <RouterLink v-for="key in modes" :key="key" :to="{ name: 'EquityMarket', query: { ...route.query, view: key === 'catalog' ? undefined : key } }"
+                    :aria-current-value="key === mode ? 'page' : 'false'" :class="{ 'is-current': key === mode }">
+          {{ t('screen.tabs.' + key) }}
+        </RouterLink>
+      </nav>
+
+      <template v-if="mode === 'catalog'">
       <div class="eq-search-row">
         <div class="eq-search">
           <MagnifyingGlassIcon aria-hidden="true" />
@@ -134,6 +143,14 @@
           <p>{{ t('equities.availability') }}</p>
         </div>
       </details>
+      </template>
+      <template v-else>
+        <AppFeedback :message="error" persistent :action-label="t('common.retry')" :action-disabled="loading" @action="load(true)" />
+        <AppLoadingState v-if="!catalog && loading" :label="t('equities.loading')" :rows="7" />
+      </template>
+      <KeepAlive>
+        <EquityTokenScreen v-if="mode !== 'catalog' && catalog" :catalog="catalog" :pine-mode="mode === 'pine'" />
+      </KeepAlive>
     </div>
   </div>
 </template>
@@ -141,7 +158,8 @@
 <script setup lang="ts">
 import AppActionLabel from '@/components/AppActionLabel.vue'
 import AppFeedback from '@/components/AppFeedback.vue'
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { AdjustmentsHorizontalIcon, ArrowPathIcon, ArrowUpRightIcon, MinusIcon, PlusIcon, ChevronLeftIcon, ChevronRightIcon, CircleStackIcon, MagnifyingGlassIcon, TableCellsIcon, ViewColumnsIcon, XMarkIcon } from '@heroicons/vue/24/outline'
 import { apiErrorMessage } from '@/api/request'
@@ -152,10 +170,14 @@ import AppLoadingState from '@/components/AppLoadingState.vue'
 import EquityCompanyLogo from '@/components/market/EquityCompanyLogo.vue'
 import EquityCatalogFilters from '@/components/market/EquityCatalogFilters.vue'
 import EquityProductDetails from '@/components/market/EquityProductDetails.vue'
-import { equityCatalogApi, equitySourceLabel } from '@/modules/market/equityCatalog'
+import { equityAssetTypes, equityCatalogApi, equityPlatforms as platforms, equityPlatformLabel as platformName, equitySourceLabel } from '@/modules/market/equityCatalog'
 import type { EquityCatalogItemResponse, EquityCatalogResponse } from '@/modules/market/contracts'
 import './equityMarket.css'
 
+const EquityTokenScreen = defineAsyncComponent(() => import('@/components/market/EquityTokenScreen.vue'))
+const route = useRoute()
+const modes = ['catalog', 'screener', 'pine'] as const
+const mode = computed(() => route.query.view === 'pine' ? 'pine' : route.query.view === 'screener' ? 'screener' : 'catalog')
 type CatalogLayout = 'split' | 'matrix' | 'directory'
 const layoutStorageKey = 'opentrading:equity-catalog-layout'
 function readLayout(): CatalogLayout {
@@ -172,6 +194,7 @@ const layouts = computed(() => [
 ])
 watch(layout, value => { try { localStorage.setItem(layoutStorageKey, value) } catch {} })
 const catalog = ref<EquityCatalogResponse | null>(null)
+const securitiesCount = computed(() => new Set(catalog.value?.tokens?.map(token => token.ticker)).size)
 const loading = ref(false)
 const error = ref('')
 const search = ref('')
@@ -187,15 +210,13 @@ const pageSize = ref(50)
 const selectedTicker = ref('AAPL')
 const detailOpen = ref(true)
 rememberPreferences('equity-market', { search, platform, tradingType, assetType, sharedOnly, sort, pageSize, selectedTicker, detailOpen, filtersOpen }, {
-  platform: value => ['all', 'binance', 'okx', 'bitget'].includes(value),
+  platform: value => ['all', ...platforms].includes(value),
   tradingType: value => ['all', 'spot', 'perpetual', 'both'].includes(value),
-  assetType: value => ['all', 'stock', 'etf'].includes(value),
+  assetType: value => ['all', ...equityAssetTypes].includes(value),
   sort: value => ['coverage', 'ticker', 'name'].includes(value), pageSize: value => [25, 50, 100].includes(value),
 })
-const platforms = ['binance', 'okx', 'bitget'] as const
 let active = true
 
-const platformName = (value: string) => value === 'binance' ? t('equities.binance') : value === 'okx' ? 'OKX' : 'Bitget'
 const assetName = (kind: string) => t(`equities.${kind}`)
 const platformOfferings = (item: EquityCatalogItemResponse, value: string) => item.offerings.filter(offering => offering.platform === value)
 const offeringCount = (item: EquityCatalogItemResponse, value: string, kind: string) => item.offerings.filter(offering => offering.platform === value && offering.trading_type === kind).length
@@ -230,6 +251,7 @@ function toggleStock(item: EquityCatalogItemResponse) {
 }
 function resetFilters() { search.value = ''; platform.value = 'all'; tradingType.value = 'all'; assetType.value = 'all'; sharedOnly.value = false }
 function searchShortcut(event: KeyboardEvent) {
+  if (mode.value !== 'catalog') return
   const target = event.target as HTMLElement | null
   if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey || target?.closest('input, textarea, select, [contenteditable=true]')) return
   event.preventDefault(); searchInput.value?.focus()

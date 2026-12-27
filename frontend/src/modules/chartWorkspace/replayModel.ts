@@ -1,6 +1,6 @@
 import type { ChartBar } from './generatedContracts'
 import { validCosts, validExecutionFill, hasPriceCosts, executionFill, executionQuote, openingFillCost, type ExecutionFill } from './executionCosts'
-import { validMargin } from './paperMargin'
+import { marginAllowsFees } from './paperMargin'
 import { periodStart, periodEnd, periodDuration } from './intervals.mjs'
 import { type Side, type OrderKind, type ExitTarget, type OrderTarget, isEntryTarget, type ExitKind, type OrderProtection, type ReplayExit, type ReplayOrder, type ReplayEntry } from './replayOrders'
 import { ReplayLedger } from './replayLedger'
@@ -64,7 +64,7 @@ export class ReplayAccount extends ReplayLedger {
     this.lastError = ''
     if(!validCosts(this.costs)||!Number.isFinite(this.pointValue)||this.pointValue<=0)return this.fail('paperInvalidCosts')
     if(this.costs.mode==='book'&&!Number.isFinite(this.executableQuote(side)))return this.fail('paperBookUnavailable')
-    if(!validMargin(this.margin)||this.margin.mode!=='cash'&&this.margin.maintenance+(this.costs.taker??0)>=1/this.margin.leverage)return this.fail('paperInvalidMargin')
+    if(!marginAllowsFees(this.margin, this.costs.taker ?? 0))return this.fail('paperInvalidMargin')
     if (this.draft || ![1, -1].includes(side) || !['market', 'limit', 'stop'].includes(kind)
       || !Number.isFinite(price) || price <= 0 || !Number.isFinite(quantity) || quantity <= 0) return this.fail('replayInvalidOrder')
     if (this.side !== undefined && this.side !== side) return this.fail('paperOppositeSide')

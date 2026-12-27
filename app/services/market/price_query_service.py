@@ -79,14 +79,18 @@ class MarketPriceQueryService:
     async def _quote_payload(self, symbol, timeframe):
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
         source = get_market_symbol_source(symbol)
-        snapshot_symbol = source.storage_symbol if source and source.exchange_id == "binanceusdm" else symbol
-        quote = await self.binance_snapshot_service.get_current_quote(snapshot_symbol) if self.binance_snapshot_service is not None and (source is None or source.exchange_id in {"binance", "binanceusdm"}) else MarketQuote()
+        if source is None:
+            raise InvalidRequestError("无效交易对")
+        quote = MarketQuote(market=source.market)
+        if self.binance_snapshot_service is not None and source.exchange_id in {"binance", "binanceusdm"}:
+            quote = await self.binance_snapshot_service.get_current_quote(source.snapshot_symbol)
         if not quote.fresh(now_ms, settings.MARKET_QUOTE_MAX_AGE_SECONDS):
             # A long-period bar says nothing about when its current close was
             # observed. Only completed minute bars can bound a cached quote age.
-            rows = await run_database(lambda: self.market_data_service.get_history_data(symbol, "1m", now_ms, 2))
+            rows = await run_database(lambda: self.market_data_service.get_history_data(
+                source.request_symbol or source.symbol, "1m", now_ms, 2))
             closed = [row for row in rows if int(row[0]) + 60_000 <= now_ms]
-            cached = MarketQuote(float(closed[-1][4]), int(closed[-1][0]) + 60_000, None, "cached_history") if closed else MarketQuote()
+            cached = MarketQuote(float(closed[-1][4]), int(closed[-1][0]) + 60_000, None, "cached_history", source.market) if closed else MarketQuote(market=source.market)
             if cached.observed_at is not None and (quote.value is None or quote.observed_at is None or cached.observed_at > quote.observed_at):
                 quote = cached
         fresh = quote.fresh(now_ms, settings.MARKET_QUOTE_MAX_AGE_SECONDS)
@@ -96,4 +100,4 @@ class MarketPriceQueryService:
                     current_price=quote.value if fresh else None,source=quote.source,
                     received_at=iso(quote.received_at),queried_at=iso(now_ms),
                     valid_until=iso(quote.observed_at + int(settings.MARKET_QUOTE_MAX_AGE_SECONDS * 1000)) if quote.observed_at else None,
-                    status="fresh" if fresh else "stale" if quote.observed_at else "unavailable",market=quote.market)
+                    status="fresh" if fresh else "stale" if quote.observed_at else "unavailable",market=source.market)

@@ -7,6 +7,7 @@ import logging
 from starlette.responses import JSONResponse
 
 from app.infra.market_requests import run_until_disconnected
+from config import settings
 
 
 LOGGER = logging.getLogger(__name__)
@@ -19,7 +20,8 @@ class MarketReadMiddleware:
 
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "")
-        if (scope["type"] != "http" or scope.get("method") not in {"GET", "HEAD"}
+        tool = scope.get("method") == "POST" and path in {"/api/v1/tools/compare_pairs", "/api/v1/tools/dca_simulate"}
+        if (scope["type"] != "http" or (not tool and scope.get("method") not in {"GET", "HEAD"})
                 or not (path.startswith("/api/") or path in {"/health", "/health/live"})):
             return await self.app(scope, receive, send)
 
@@ -31,7 +33,11 @@ class MarketReadMiddleware:
                 started = True
             await send(message)
 
-        budget = asyncio.timeout(self.timeout_seconds)
+        # Include queue time, body parsing and response generation. Leave a
+        # margin before the browser's 180 s (account) and 660 s (tools) limits.
+        timeout = settings.TOOL_REQUEST_TIMEOUT_SECONDS if tool else (
+            settings.ACCOUNT_HISTORY_TIMEOUT_SECONDS if path == "/api/v1/binance-trades" else self.timeout_seconds)
+        budget = asyncio.timeout(timeout)
         try:
             async with budget:
                 # Own the upstream receive stream. A second concurrent reader
@@ -67,6 +73,6 @@ class MarketReadMiddleware:
         except TimeoutError:
             if not budget.expired():
                 raise
-            LOGGER.warning("market_request_timeout path=%s timeout_seconds=%s", path, self.timeout_seconds)
+            LOGGER.warning("market_request_timeout path=%s timeout_seconds=%s", path, timeout)
             if not started:
                 await JSONResponse({"detail": "行情查询超时，请重试"}, status_code=504)(scope, receive, send)

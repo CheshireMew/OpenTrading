@@ -11,9 +11,11 @@ from urllib.parse import quote
 from app.infra.market_data.equity_catalog import EquityCatalogClient
 
 from app.contracts.dto.equity_catalog import EquityCatalogResponse, EquityCatalogSourceResponse
+from app.domain.market.symbol_catalog import is_binance_perpetual
 from app.infra.cache import optional_cache_aget, optional_cache_aset
 from app.services.market.equity_catalog_normalizers import (
-    canonical_ticker, clean_name, equity_referral_url, make_listing, merge_listings, trade_url,
+    binance_equity_perpetual_ticker, canonical_ticker, clean_name, equity_referral_url,
+    make_listing, merge_listings, token_products, trade_url,
 )
 from utils.logger import logger
 
@@ -84,6 +86,9 @@ class EquityCatalogService:
         self._checked_at = 0.0
         self._last_sources: dict[str, dict] = {}
         self._cached_sources_loaded = False
+        self._bstocks_lock = asyncio.Lock()
+        self._bstock_tickers: dict[str, str] = {}
+        self._bstocks_refresh_at = 0.0
 
     async def aclose(self):
         if self._inflight is not None and not self._inflight.done():
@@ -138,7 +143,7 @@ class EquityCatalogService:
             source.count = sum(any(o.source_id == source.id for o in item.offerings) for item in items)
         snapshot = EquityCatalogResponse(
             updated_at=utc_now(), complete=all(s.status == "ok" for s in source_statuses),
-            items=items, sources=source_statuses,
+            items=items, sources=source_statuses, tokens=token_products(listings, items),
         )
         await optional_cache_aset(self.cache_service, "equity-catalog:sources:v1", self._last_sources,
                                  ttl=86400, default_ttl=86400)
@@ -174,11 +179,32 @@ class EquityCatalogService:
             ))
         return listings, metadata
 
+    async def get_binance_bstock_tickers(self) -> dict[str, str]:
+        """Read just the tagged spot products, without refreshing all equity venues."""
+        async with self._bstocks_lock:
+            if time.monotonic() < self._bstocks_refresh_at:
+                return self._bstock_tickers
+            key = "equity-catalog:binance-bstocks:v1"
+            try:
+                async with asyncio.timeout(3):
+                    await self._load_binance_bstocks()
+            except Exception as exc:
+                if not self._bstock_tickers:
+                    cached = await optional_cache_aget(self.cache_service, key)
+                    if not isinstance(cached, dict) or not cached:
+                        raise
+                    self._bstock_tickers = cached
+                logger.warning("Using cached Binance bStocks after %s", type(exc).__name__)
+                self._bstocks_refresh_at = time.monotonic() + 30
+            else:
+                await optional_cache_aset(self.cache_service, key, self._bstock_tickers, ttl=86400, default_ttl=86400)
+            return self._bstock_tickers
+
     async def _load_binance_bstocks(self):
         payload = await self._get(f"{BINANCE}/bapi/asset/v2/public/asset-service/product/get-products", includeEtf="true")
         listings = []
         for r in rows(payload.get("data")):
-            if "bStocks" not in r.get("tags", []) or r.get("st") not in {"TRADING", "HALT", "BREAK"}:
+            if "bStocks" not in (r.get("tags") or []) or r.get("st") not in {"TRADING", "HALT", "BREAK"}:
                 continue
             base = r.get("b", "")
             if not base.endswith("B"):
@@ -188,6 +214,11 @@ class EquityCatalogService:
                 product="bStocks", symbol=r["s"], quote_currency=r["q"], source_id="binance_bstocks",
                 status=r["st"], url=trade_url("binance", "spot", f"{base}_{r['q']}"),
             ))
+        tickers = {row["offering"]["symbol"]: row["ticker"] for row in listings}
+        if not tickers:
+            raise ValueError("No tagged Binance bStocks in product catalog")
+        self._bstock_tickers = tickers
+        self._bstocks_refresh_at = time.monotonic() + 600
         return listings, []
 
     async def _load_binance_alpha(self):
@@ -206,6 +237,9 @@ class EquityCatalogService:
                 logo_url=r.get("iconUrl") or None,
                 url=f"{BINANCE}/en/alpha/{r['chainId']}/{r['contractAddress']}",
             ))
+            listings[-1].update(
+                chain_id=str(r["chainId"]), address=r["contractAddress"], multiplier=r["rwaInfo"].get("multiplier")
+            )
         return listings, []
 
     async def _load_binance_perpetual(self):
@@ -215,12 +249,9 @@ class EquityCatalogService:
             underlying_type = r.get("underlyingType", "")
             if not ("EQUITY" in underlying_type or underlying_type == "PREMARKET"):
                 continue
-            if r.get("contractType") not in {"TRADIFI_PERPETUAL", "PERPETUAL"} or r.get("status") not in {"TRADING", "HALT", "BREAK"}:
+            if not is_binance_perpetual(r.get("contractType")) or r.get("status") not in {"TRADING", "HALT", "BREAK"}:
                 continue
-            # Binance reserves some crypto tickers, so the stock perpetual can
-            # have a different ticker. Scope aliases here: STXX is also a real
-            # leveraged ETF in the cash-equity catalog.
-            ticker = {"STXX": "STX", "BBX": "BB", "USDEX": "USDE"}.get(r["baseAsset"], r["baseAsset"])
+            ticker = binance_equity_perpetual_ticker(r["baseAsset"])
             market = {"KR_EQUITY": "KR", "HK_EQUITY": "HK", "CN_EQUITY": "CN"}.get(underlying_type, "")
             listings.append(make_listing(
                 ticker=ticker, name=ticker, platform="binance", trading_type="perpetual", product="Futures",

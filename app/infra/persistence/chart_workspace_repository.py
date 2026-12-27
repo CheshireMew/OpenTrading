@@ -102,6 +102,8 @@ class ChartWorkspaceStore:
         old = db.execute("SELECT * FROM documents WHERE kind=? AND id=?", (kind, key)).fetchone()
         if old and old["readonly"]:
             raise WorkspaceConflict("原版脚本只读，请另存副本")
+        if old and old["archived"]:
+            raise WorkspaceConflict("内容已归档，请另存副本")
         if (old["version"] if old else 0) != write.expected_version:
             raise WorkspaceConflict("内容已在另一窗口更新，请重新载入后保存；本地草稿仍保留")
         doc = WorkspaceDocument(id=key, name=write.name, data=write.data,
@@ -140,14 +142,18 @@ class ChartWorkspaceStore:
                     db.execute("UPDATE documents SET data=? WHERE kind='runs' AND id=?", (json.dumps(data, ensure_ascii=False), row["id"]))
             db.execute("PRAGMA user_version=1")
 
-    def archive(self, kind: str, key: str):
+    def archive(self, kind: str, key: str, expected_version: int):
         with self.connect() as db:
-            row = db.execute("SELECT readonly FROM documents WHERE kind=? AND id=?", (kind,key)).fetchone()
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT readonly, version, archived FROM documents WHERE kind=? AND id=?", (kind, key)).fetchone()
             if not row:
                 raise KeyError(key)
-            if row[0]:
+            if row["readonly"]:
                 raise WorkspaceConflict("原版脚本只读")
-            db.execute("UPDATE documents SET archived=1 WHERE kind=? AND id=?", (kind,key))
+            if row["archived"] or row["version"] != expected_version:
+                raise WorkspaceConflict("内容已在另一窗口更新或归档，请重新载入")
+            db.execute("UPDATE documents SET archived=1, version=version+1, updated_at=? WHERE kind=? AND id=?",
+                       (int(time.time() * 1000), kind, key))
 
     def ensure_defaults(self, scripts, watchlist: WorkspaceWrite, *, retired_scripts=()):
         """Insert defaults atomically while retaining all user revisions and archives."""

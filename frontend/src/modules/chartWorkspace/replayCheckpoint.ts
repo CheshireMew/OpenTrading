@@ -2,7 +2,7 @@ import { ref, watch, toRef, type Ref } from 'vue'
 import { rememberPreferences } from '@/composables/rememberPreferences'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { type ChartSymbol } from './api'
-import { velaSymbol, timeframes } from './provider'
+import { velaSymbol, velaTimeframe } from './marketIdentity'
 import type { ReplayAccount } from './replayModel'
 import { cw } from './locale'
 import type { PaperJournal } from './paperJournal'
@@ -63,7 +63,7 @@ export function createReplaySession(deps: {
       const info=deps.symbols.value.find(info=>info.id===saved.symbol)
       if(!cell||!info||!supportsTimeframe(info,saved.timeframe))throw new Error(cw('replayRestoreInvalid'))
       deps.workspace.value?.setActiveCell(cell.id)
-      await cell.chart.setMarket({symbol:velaSymbol(info.id),timeframe:Object.keys(timeframes).find(key=>timeframes[key]===saved.timeframe)??saved.timeframe,data:undefined})
+      await cell.chart.setMarket({symbol:velaSymbol(info.id),timeframe:velaTimeframe(saved.timeframe),data:undefined})
       synchronized.value=saved.synchronized
       await start(saved.time,false,{exact:true})
       if(!active.value||error.value)throw new Error(error.value||cw('replayRestoreInvalid'))

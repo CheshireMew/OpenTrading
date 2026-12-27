@@ -332,17 +332,17 @@ def test_remote_delivery_http_verification_history_pagination_and_retry_are_devi
     from app.public_site import public_route
 
     mail = Mail()
-    runtime = WebPushRuntime(
-        tmp_path, None, subject="mailto:unit@example.test", mail=mail, require_email_verification=True
-    )
 
     class Market:
         async def resolve(self, symbol):
             return SimpleNamespace(symbol="BTCUSDT", exchange="binance", currency="USDT")
 
+    runtime = WebPushRuntime(
+        tmp_path, Market(), subject="mailto:unit@example.test", mail=mail, require_email_verification=True
+    )
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[services] = lambda: SimpleNamespace(push=runtime, market=Market())
+    app.dependency_overrides[services] = lambda: SimpleNamespace(push=runtime)
     path = "/chart-workspace/push/devices/01234567-1234-1234-1234-012345678901"
     device = path.rsplit("/", 1)[1]
     headers = {"Authorization": "Bearer " + "a" * 64}
@@ -460,3 +460,49 @@ async def test_local_technical_once_relay_keeps_the_signal_price_and_identity(tm
         assert event["sourceEvent"]["id"] == "source-signal" and event["sourceEvent"]["bar_time"] == signal.bar_time
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_local_import_persists_ties_and_recovers_late_commits(tmp_path, installed_database_runtime):
+    from datetime import timedelta
+
+    from app.infra.db.schema import ResearchEvent
+    from app.infra.persistence.research_repository import ResearchRepository
+
+    def worker():
+        runtime = WebPushRuntime(tmp_path, None, subject="mailto:unit@example.test")
+        runtime.local_source = ResearchRepository(installed_database_runtime)
+        return runtime
+
+    def insert(ids, when):
+        with installed_database_runtime.session_scope() as session:
+            session.add_all([
+                ResearchEvent(id=identity, entity_type="alert", entity_id="alert", symbol="TEST",
+                              kind="alert_triggered", title="Event", occurred_at=when, created_at=when,
+                              payload={"deliveryDevice": "device", "value": 10, "deliveryPush": False,
+                                       "notificationChannels": ["email"], "delivery": {"email": "reader@example.test"}})
+                for identity in ids
+            ])
+            session.commit()
+
+    runtime = worker()
+    body = body_for_remote(email=False)
+    runtime.repository.save("device", "a" * 64, body.model_copy(update={"rules": []}))
+    stamp = datetime(2026, 1, 10)
+    with runtime.repository.connect() as db:
+        db.execute("INSERT INTO alert_delivery_metadata VALUES('local-cursor',?)", (stamp.isoformat(),))
+    insert([f"x{i:04d}" for i in range(505)], stamp)
+    await runtime.import_local_events()
+    assert runtime.repository.local_cursor()[0] == (stamp, "x0499")
+    runtime = worker()
+    await runtime.import_local_events()
+    assert runtime.repository.local_cursor()[0] == (stamp, "x0504")
+    insert(["a"], stamp)
+    insert(["old"], stamp - timedelta(days=1))
+    insert(["fresh"], stamp + timedelta(seconds=1))
+    for _ in range(8):
+        await worker().import_local_events()
+    assert runtime.repository.local_cursor()[0] == (stamp + timedelta(seconds=1), "fresh")
+    with runtime.repository.connect() as db:
+        assert db.execute("SELECT count(*) FROM alert_source_receipts").fetchone()[0] == 508
+        assert db.execute("SELECT count(*) FROM alert_deliveries").fetchone()[0] == 508

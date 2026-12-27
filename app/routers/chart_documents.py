@@ -33,6 +33,6 @@ async def chart_save_document(kind: Kind, key: str, body: WorkspaceWrite, servic
 
 
 @router.post("/{kind}/{key}/archive", response_model=dict[str, bool])
-async def chart_archive_document(kind: Kind, key: str, service=Depends(services)):
-    await run_workspace(lambda: document_call(lambda: service.store.archive(kind, key)))
+async def chart_archive_document(kind: Kind, key: str, expected_version: int, service=Depends(services)):
+    await run_workspace(lambda: document_call(lambda: service.store.archive(kind, key, expected_version)))
     return {"archived": True}

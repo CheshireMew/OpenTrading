@@ -1,9 +1,9 @@
 import { chartApi, type ChartSymbol, type ChartBar } from './api'
-import { fromVela, timeframes } from './provider'
+import { fromVela, timeframes } from './marketIdentity'
 
 // PineTS request.security expects a venue:ticker identity with a single colon.
 export function pineReplaySymbol(info: ChartSymbol) {
-  return `${info.exchange.toUpperCase()}:${info.symbol}${info.market === 'usdm' ? '.P' : ''}`
+  return `${info.exchange.toUpperCase()}:${info.symbol}${info.market === 'usdm' && !info.metadata?.is_delivery ? '.P' : ''}`
 }
 export function resolveReplaySymbol(value: string, catalog: ChartSymbol[], primary: ChartSymbol) {
   const plain = fromVela(value.split(';')[0]!)

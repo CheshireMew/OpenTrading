@@ -1,6 +1,7 @@
 """Tie Windows worker lifetime to its owner, including an abruptly killed owner."""
 from __future__ import annotations
 
+import asyncio
 import ctypes
 from ctypes import wintypes
 import os
@@ -58,7 +59,7 @@ class WindowsWorkerJob:
             self.handle = None
 
 
-def start_worker(command, *, input_payload: bytes = b"", memory_limit_bytes=None, **kwargs):
+def start_worker(command, *, input_payload: bytes = b"", memory_limit_bytes=None, communicate_input=False, **kwargs):
     job = WindowsWorkerJob(memory_limit_bytes) if os.name == "nt" else None
     process = None
     try:
@@ -67,6 +68,9 @@ def start_worker(command, *, input_payload: bytes = b"", memory_limit_bytes=None
                                    **kwargs)
         if job:
             job.assign(process)
+        if communicate_input:
+            # Caller sends the ownership byte and payload via communicate().
+            return process, job
         # The worker cannot enter strategy/data work before assignment. If the
         # owner dies before assignment, closing this pipe gives the worker EOF.
         process.stdin.write(b"1")
@@ -84,3 +88,61 @@ def start_worker(command, *, input_payload: bytes = b"", memory_limit_bytes=None
         if job:
             job.close()
         raise
+
+
+class WorkerProcess:
+    """Own the OS handles until both creation and cleanup have finished."""
+
+    def __init__(self):
+        self.process = self.job = None
+        self._closing = None
+        self._reader = None
+
+    async def start(self, spawn):
+        from app.infra.async_cleanup import wait_for_completion
+
+        async def acquire():
+            self.process, self.job = await spawn
+
+        # The executor may still be creating a process after its observer
+        # cancels. Keep the assignment inside the protected task.
+        await wait_for_completion(asyncio.create_task(acquire()))
+        return self.process
+
+    def start_reader(self, read, *args):
+        """Keep ownership of the thread using the pipes when its caller cancels."""
+        if self._reader is not None or self.process is None or self._closing is not None:
+            raise RuntimeError("Worker pipes are not available")
+        self._reader = asyncio.create_task(asyncio.to_thread(read, *args))
+        return self._reader
+
+    async def close(self):
+        from app.infra.async_cleanup import wait_for_completion
+
+        if self._closing is None or self._closing.done() and self.process is not None:
+            self._closing = asyncio.create_task(self._stop())
+        await wait_for_completion(self._closing)
+
+    async def _stop(self):
+        process = self.process
+        try:
+            if process is not None:
+                if process.poll() is None:
+                    process.terminate()
+                try:
+                    await asyncio.to_thread(process.wait, timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    await asyncio.to_thread(process.wait)
+        finally:
+            if self.job is not None:
+                self.job.close()
+                self.job = None
+        if process is not None:
+            if self._reader is not None:
+                await asyncio.gather(self._reader, return_exceptions=True)
+                self._reader = None
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+            self.process = None

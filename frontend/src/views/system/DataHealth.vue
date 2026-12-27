@@ -2,7 +2,7 @@
   <div class="app-page"><div class="app-page-inner-wide">
     <header class="app-workspace-header"><div><h1 class="app-title">{{ t('dataHealth.title') }}</h1><p class="app-muted">{{ health ? dateTime(health.checkedAt) : '\u00a0' }}</p></div><div class="flex flex-wrap gap-2"><button type="button" class="app-button-secondary" :disabled="loading || repairing" @click="load"><AppActionLabel :busy="loading" :idle="t('dataHealth.refresh')" :pending="t('dataHealth.loading')" /></button><button type="button" class="app-button-secondary" :disabled="repairing" @click="repair('verify_database')">{{ t('dataHealth.verifyDb') }}</button></div></header>
     <AppFeedback persistent :message="error" :action-label="t('common.retry')" :action-disabled="loading" @action="load" />
-    <AppFeedback :message="feedback" kind="success" />
+    <AppFeedback :message="feedback" :kind="lastRepair?.status === 'completed' ? 'success' : lastRepair?.status === 'partial' ? 'warning' : 'error'" />
     <section v-if="lastRepair?.coverage && !lastRepair.coverage.complete" class="app-inline-note" aria-live="polite">
       <h2 class="font-semibold">{{ t('dataHealth.remainingGaps') }}</h2>
       <ul v-if="repairGaps.length" class="mt-2 space-y-1"><li v-for="gap in repairGaps.slice(0, visibleGaps)" :key="gap">{{ gap }}</li></ul>
@@ -45,6 +45,10 @@ const lastRepair = ref<DataRepairResponse | null>(null), visibleGaps = ref(10)
 const feedback = computed(() => {
   const result = lastRepair.value
   if (!result) return ''
+  if (result.action === 'refresh_binance_snapshot' && result.status !== 'completed') {
+    const failed = Array.isArray(result.result?.failedSources) ? result.result.failedSources : []
+    return t('dataHealth.snapshotIncomplete', { sources: failed.map(key => t('dataHealth.snapshotSources.' + key)).join(', ') })
+  }
   if (result.action === 'hydrate_symbol_history') return t(result.coverage?.complete === false ? 'dataHealth.historyPartial' : 'dataHealth.historyCompleted', {
     symbol: String(result.result?.symbol ?? ''), count: Number(result.result?.pointCount ?? 0),
   })
@@ -57,8 +61,8 @@ const repairGaps = computed(() => [
 const symbol = ref('BTC/USDT'), timeframe = ref('1h'), days = ref(365), pendingAction = ref('')
 rememberPreferences('data-health', { symbol, timeframe, days }, { timeframe: value => ['1h', '4h', '1d'].includes(value), days: value => Number.isInteger(value) && value > 0 && value <= 3650 })
 const historyPanel = ref<HTMLElement | null>(null), symbolField = ref<HTMLInputElement | null>(null)
-const affectedSources = computed(() => (health.value?.sources || []).filter(source => source.status !== 'ready'))
-const readySources = computed(() => (health.value?.sources || []).filter(source => source.status === 'ready'))
+const affectedSources = computed(() => (health.value?.sources || []).filter(source => !['ready', 'running'].includes(source.status)))
+const readySources = computed(() => (health.value?.sources || []).filter(source => ['ready', 'running'].includes(source.status)))
 async function load() {
   if (loading.value) return
   loading.value = true
@@ -88,7 +92,7 @@ async function sourceAction(action: string) {
   }
 }
 const statusLabel = (value: string) => t('dataHealth.status.' + value)
-const statusTone = (value: string) => value === 'ready' || value === 'healthy' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'
+const statusTone = (value: string) => value === 'ready' || value === 'running' || value === 'healthy' ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300'
 // Health timestamps are UTC; this endpoint also returns ISO values without an offset.
 const dateTime = (value?: string | null) => value ? formatDateTime(/(?:Z|[+-]\d{2}:\d{2})$/i.test(value) ? value : value + 'Z') : '—'
 const age = (value: number) => value < 3600 ? Math.round(value / 60) + 'm' : value < 86400 ? (value / 3600).toFixed(1) + 'h' : (value / 86400).toFixed(1) + 'd'

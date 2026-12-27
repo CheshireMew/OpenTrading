@@ -1,5 +1,6 @@
 import type { ChartBars } from '../chartWorkspace/generatedContracts'
 import { nextMarketOrder, recordMarketResponse } from './marketObservation'
+import { reusablePage } from './barCoverage'
 
 type Query = Record<string, string | number>
 type Entry = {
@@ -43,7 +44,7 @@ export function createBarRequests(fetchBars: (query: Query, signal: AbortSignal)
       entries.set(key, current)
       current.pending = fetchBars(query, current.abort.signal).then(result => {
         recordMarketResponse(result, order)
-        if (!current.abort.signal.aborted && options.cacheable?.(query, result) !== false) {
+        if (!current.abort.signal.aborted && reusablePage(result) && options.cacheable?.(query, result) !== false) {
           current.result = result
           current.at = Date.now()
           const changing = latest || Number(query.end ?? current.at) >= current.at || !result.bars.length ||

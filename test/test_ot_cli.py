@@ -260,4 +260,28 @@ def test_pine_cli_uses_local_report_queue_and_real_worker(api):
     key = result["items"][0]["id"]
     assert run("pine.status", {"id": key}, api)["status"] == "completed"
     assert run("pine.records", {"id": key, "kind": "trades", "limit": 1}, api)["total"] == 1
+    for kind in ("orders", "fills"):
+        page = run("pine.records", {"id": key, "kind": kind, "limit": 1}, api)
+        assert page["total"] >= 2 and len(page["items"]) == 1
     assert api.store.list("scripts") == []
+
+
+def test_screen_inclusive_comparisons_and_unavailable_operands(monkeypatch):
+    from scripts.ot import pine
+    api = SimpleNamespace(call=lambda *a, **kw: {
+        "resultItems": [{"symbol": "BTCUSDT", "market": "spot"}], "snapshotAsOf": 1,
+    })
+    point = {"time": BEGIN, "value": 10}
+    monkeypatch.setattr(pine, "compute", lambda *_: {"plots": {"value": [point]}, "last": {"time": BEGIN, "close": 10}})
+    def select(ops, mode="all"):
+        key, args = cli.parse(["screen", "run", "--json", json.dumps({
+            "conditions": [{"op": op} for op in ops], "mode": mode,
+        })])
+        return run(key, args, api)
+    assert select([])["symbols"] == ["binance:spot:BTCUSDT"]
+    assert select(["gte", "lte"])["counts"]["matched"] == 1
+    assert not select(["gt", "gte"])["symbols"]
+    assert select(["gt", "gte", "lt", "lte"], "any")["counts"]["passPerCondition"] == [0, 1, 0, 1]
+    point["value"] = None
+    rejected = select(["lte"])
+    assert not rejected["symbols"] and rejected["issues"]

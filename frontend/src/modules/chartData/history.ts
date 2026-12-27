@@ -34,3 +34,22 @@ export const historyApi = {
   replayBars: replayBars.load,
   minuteHistory: minutePages.load,
 }
+
+// Start the first page while the chart module is loading. The same response
+// supplies both the symbol descriptor and candles to the live provider.
+export function startChartPreview(symbol: string, timeframe: string, limit: number, signal: AbortSignal) {
+  const query = { symbol, timeframe, limit }
+  const cached = historyApi.cachedBars(query)
+  let pending: Promise<ChartBars> | undefined
+  const load = () => pending ??= historyApi.bars({ ...query, end: Date.now() }, signal).then(page => {
+    if (page.symbol.id !== symbol || page.timeframe !== timeframe) throw new Error('Unexpected chart market')
+    return page
+  }).catch(error => {
+    pending = undefined
+    throw error
+  })
+  void load().catch(() => {}) // The chart handles errors and can retry the same selection.
+  return { ...query, cached, load }
+}
+
+export type ChartPreview = ReturnType<typeof startChartPreview>

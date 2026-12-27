@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import logging
 
 from app.infra.db import build_database_runtime
@@ -7,7 +8,9 @@ from app.infra.db.schema_runtime import prepare_db
 from config.settings import settings
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="准备数据库并应用待执行的迁移", allow_abbrev=False)
+    parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     runtime = None
     try:

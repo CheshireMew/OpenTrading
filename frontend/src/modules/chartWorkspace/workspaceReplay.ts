@@ -2,7 +2,7 @@ import { computed, ref, type Ref } from 'vue'
 import type { OHLCV, Vela } from '@luxalgo/vela'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import { chartApi, type ChartBar, type ChartSymbol } from './api'
-import { fromVela, velaSymbol, timeframes } from './provider'
+import { fromVela, velaSymbol, timeframes, velaTimeframe } from './marketIdentity'
 import { periodDuration } from './replayModel'
 import { cw } from './locale'
 import type { PaperJournal } from './paperJournal'
@@ -180,7 +180,7 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
       if (current()) {
         if (committed) {
           history = previous.history;timeframe.value = previous.timeframe
-          const oldValue = Object.keys(timeframes).find(key => timeframes[key] === previous.timeframe) ?? previous.timeframe
+          const oldValue = velaTimeframe(previous.timeframe)
           await chart.setMarket({ timeframe: oldValue })
         }
         if (current()) report(cause)
@@ -274,7 +274,7 @@ export function createWorkspaceReplay(deps: { workspace: Ref<VelaWorkspace | und
         if(target){try{target.renderer.setWallClock(null);target.data.unregisterProvider?.(providerName)}catch{}}
         target=cell.chart;cellId.value=cell.id;target.data.registerProvider(providerName,provider);await target.data.ready()
         target.renderer.setWallClock({onTick:callback=>{pulses.add(callback);callback(now.value);return()=>{pulses.delete(callback)}}})
-        await target.setMarket({symbol:providerName+':'+symbol.value!.id,timeframe:Object.keys(timeframes).find(key=>timeframes[key]===timeframe.value)??timeframe.value,data:undefined})
+        await target.setMarket({symbol:providerName+':'+symbol.value!.id,timeframe:velaTimeframe(timeframe.value),data:undefined})
       }
       await peers.reconcile()
     }catch(cause){synchronized.value=false;await peers.clear();report(cause)}

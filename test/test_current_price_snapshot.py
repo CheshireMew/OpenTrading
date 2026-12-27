@@ -33,6 +33,27 @@ class FakeRealtime:
     pass
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symbol,market,key", [
+    ("BTCUSDT", "spot", "BTC/USDT"),
+    ("BTCUSDT.P", "usdm", "binance:usdm:BTCUSDT"),
+    ("BTC/USDT:USDT", "usdm", "binance:usdm:BTCUSDT"),
+    ("BINANCE:USDM:BTCUSDC", "usdm", "binance:usdm:BTCUSDC"),
+])
+async def test_same_identity_for_live_and_cached_prices(symbol, market, key):
+    from types import SimpleNamespace
+    from app.services.market.symbol_routing import MarketSymbolRouting
+    from app.services.market.binance_market_observations import market_identity
+
+    data = FakeMarketDataService()
+    routing = MarketSymbolRouting(SimpleNamespace(exchange_id="binance"))
+    live = await make_service(FakeSnapshot({key: 10}), data).get_current_price(symbol=symbol, timeframe="1m")
+    cached = await make_service(FakeSnapshot({}), data).get_current_price(symbol=symbol, timeframe="1m")
+    assert (live.current_price, cached.current_price) == (10, 456)
+    assert market_identity(symbol)[1] == live.market == cached.market == market
+    assert routing.storage_symbol(data.history_calls[0]) == key
+
+
 def make_service(snapshot: FakeSnapshot, market_data_service: FakeMarketDataService) -> MarketQueryAppService:
     service = MarketQueryAppService(
         market_data_service=market_data_service,

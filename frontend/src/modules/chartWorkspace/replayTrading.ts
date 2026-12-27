@@ -7,7 +7,7 @@ import { cw } from './locale'
 import type { PaperJournal } from './paperJournal'
 import { readCosts, writeCosts, validCosts, type ExecutionCosts, type FundingRate } from './executionCosts'
 import { loadFundingHistory } from './fundingHistory'
-import { readMargin, writeMargin, validMargin, type MarginSettings } from './paperMargin'
+import { readMargin, writeMargin, marginAllowsFees, type MarginSettings } from './paperMargin'
 
 export function createReplayTrading(deps: {
   journal?: PaperJournal
@@ -26,7 +26,7 @@ export function createReplayTrading(deps: {
   function setMargin(value:MarginSettings){
     error.value=''
     if(account.position||account.pendingOrders.length){error.value=cw('paperCostsLocked');return false}
-    if(!symbol.value||!validMargin(value)||value.mode!=='cash'&&value.maintenance+account.costs.taker>=1/value.leverage){error.value=cw('paperInvalidMargin');return false}
+    if(!symbol.value||!marginAllowsFees(value, account.costs.taker)){error.value=cw('paperInvalidMargin');return false}
     try{writeMargin(symbol.value,value)}catch{error.value=cw('paperCostsSaveFailed');return false}
     account.margin={...value};changed();return true
   }
@@ -34,7 +34,7 @@ export function createReplayTrading(deps: {
   async function setCosts(value: ExecutionCosts) {
     if (account.position || account.pendingOrders.length) { error.value = cw('paperCostsLocked'); return false }
     if (!symbol.value || !validCosts(value)||value.mode==='book') { error.value = cw('paperInvalidCosts'); return false }
-    if(account.margin.mode!=='cash'&&account.margin.maintenance+value.taker>=1/account.margin.leverage){error.value=cw('paperInvalidMargin');return false}
+    if(!marginAllowsFees(account.margin, value.taker)){error.value=cw('paperInvalidMargin');return false}
     const signal = deps.signal, info = symbol.value
     loading.value = true; pause()
     try {

@@ -159,7 +159,7 @@ async def test_chart_and_replay_read_local_candles_and_fill_only_gaps_without_th
     info = ChartSymbol(id="binance:spot:ETHUSDT", symbol="ETHUSDT", name="ETH/USDT",
                        exchange="binance", market="spot", currency="USDT", timeframes=["5m"])
     store = KlineStore(database_runtime=installed_database_runtime)
-    storage = ChartWorkspaceMarket._storage_symbol(info)
+    storage = ChartWorkspaceMarket.storage_symbol(info)
     store.save(storage, "5m", [[start, 100, 110, 90, 101, 10], [start + 2 * step, 100, 110, 90, 103, 10]])
     exchange_calls = []
 
@@ -420,3 +420,42 @@ def test_remote_server_origin_and_interval_configuration():
         with pytest.raises(ValueError):
             AppSettings(_env_file=None, REMOTE_DATA_SERVER_URL=url)
     assert not AppSettings(_env_file=None, PUBLIC_SITE=True, REMOTE_DATA_SERVER_URL="https://shared.example").uses_remote_data
+
+
+@pytest.mark.asyncio
+async def test_request_failure_logs_keep_route_but_exclude_query_and_exception_values(tmp_path, caplog):
+    import logging
+    from fastapi import Request
+    from app.exceptions import unhandled_exception_handler
+
+    secret = "private-search-value"
+    caplog.set_level(logging.INFO)
+    route = SimpleNamespace(name="chart_symbols")
+    path = "/api/v1/chart-workspace/symbols/search"
+    request = Request({"type": "http", "method": "GET", "path": path, "scheme": "https",
+                       "headers": [], "server": ("testserver", 443), "route": route,
+                       "query_string": f"query={secret}".encode()})
+    try:
+        raise RuntimeError(str(request.url))
+    except RuntimeError as exc:
+        response = await unhandled_exception_handler(request, exc)
+        logging.getLogger("uvicorn.error").error("Exception in ASGI application\n", exc_info=exc)
+    logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "test", "GET", f"{path}?q={secret}", "1.1", 500)
+    assert response.status_code == 500
+
+    def upstream(req):
+        assert req.url.params["priority"] == secret
+        return httpx.Response(503)
+
+    gateway = RemoteDataGateway("https://shared.example", RemoteDataCache(tmp_path / "test.db"),
+                                transport=httpx.MockTransport(upstream))
+    try:
+        result = await gateway.read("GET", "/api/v1/binance/market/scores", f"priority={secret}", b"", "market_scores")
+        assert result.status_code == 503
+    finally:
+        await gateway.close()
+    assert "route=chart_symbols error=RuntimeError" in caplog.text
+    assert "route=market_scores error=HTTPStatusError" in caplog.text
+    assert secret not in caplog.text
+    for record in caplog.records:
+        assert secret not in logging.Formatter().format(record)

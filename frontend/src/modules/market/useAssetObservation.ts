@@ -72,8 +72,9 @@ export function useAssetObservation() {
   const discovered = new Map<string, ChartSymbol>()
   function registerSymbols(items: ChartSymbol[]) {
     if (disposed) return
-    for (const item of items) if (item.timeframes.includes('1d')) discovered.set(item.id, item)
-    symbols.value = [...new Map([...symbols.value, ...discovered.values()].map(item => [item.id, item])).values()]
+    const daily = items.filter(item => item.timeframes.includes('1d'))
+    for (const item of daily) if (item.exchange !== 'binance') discovered.set(item.id, item)
+    symbols.value = [...new Map([...symbols.value, ...daily].map(item => [item.id, item])).values()]
   }
   function updateCatalog(items: ChartSymbol[]) {
     symbols.value = [...new Map([...discovered.values(), ...items.filter(item => item.timeframes.includes('1d'))].map(item => [item.id, item])).values()]
@@ -90,7 +91,7 @@ export function useAssetObservation() {
     }
     // The shared market store only covers its configured spot pairs.
     // Other chart symbols keep their own exchange and market via chart bars.
-    if (instrument.market === 'spot') {
+    if (instrument.market === 'spot' && instrument.exchange !== 'hyperliquid') {
       await catalog.loadSymbols().catch(() => undefined)
       const configured = catalog.symbols.value.find(item => item.symbol === instrument.name && item.asset_class === 'crypto' && item.exchange?.toLowerCase() === instrument.exchange)
       if (configured) {
@@ -124,7 +125,7 @@ export function useAssetObservation() {
         updateCatalog(loaded)
         if (!activeSymbolId.value) {
           const initial = symbols.value.find(item => item.id === selected)
-            ?? symbols.value.find(item => item.market !== 'usdm' && (item.symbol === selected || item.name === selected))
+            ?? symbols.value.find(item => item.market !== 'usdm' && item.market !== 'coinm' && (item.symbol === selected || item.name === selected))
             ?? symbols.value.find(item => item.id === DEFAULT_SYMBOL)
             ?? symbols.value[0]
           if (initial || selected.includes(':')) {

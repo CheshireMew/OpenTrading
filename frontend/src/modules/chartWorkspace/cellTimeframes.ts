@@ -3,7 +3,7 @@ import type { ChartCell } from '@luxalgo/vela/workspace'
 import { timeframeLabel } from '@luxalgo/vela/widget'
 import type { ChartSymbol } from './api'
 import { cw, symbolName } from './locale'
-import { fromVela } from './provider'
+import { fromVela } from './marketIdentity'
 import {velaTimeframe,backendTimeframe} from './intervals.mjs'
 import {availablePeriodValues,periodLabel} from './customPeriods'
 

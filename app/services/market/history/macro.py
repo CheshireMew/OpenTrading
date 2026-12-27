@@ -34,7 +34,7 @@ class MacroService:
         self._database = database
         self._history = MacroHistoryRepository(self._database)
         self._transport = transport or HttpxJsonTransport()
-        self._fred = FredObservationClient(config.fred_api_key, self._transport)
+        self._fred = FredObservationClient(config.current_fred_key, self._transport)
         self._artifacts = MacroArtifactStore(self.root, config)
 
     def history(
@@ -156,7 +156,7 @@ class MacroService:
         try:
             return self._fred.fetch_latest(series_id, start, end)
         except Exception as exc:
-            source = "FRED observations API" if self.config.fred_api_key else "FRED public CSV"
+            source = "FRED observations API" if self._fred.api_key else "FRED public CSV"
             raise RuntimeError(f"{source} request failed") from exc
 
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import asyncio
+import threading
 import io
 import time
 import urllib.error
@@ -34,7 +36,7 @@ class BinanceFixture:
         if path == PERMISSIONS:
             return self.permission.copy()
         assert path == MARKETS[market][2]  # No trading, balance or ledger endpoints.
-        if params["symbol"] != "BTCUSDC":
+        if params["symbol"] not in ("BTCUSDC", "龙虾USDT"):
             if self.fail:
                 raise AppError("读取失败", status_code=502)
             return []
@@ -54,6 +56,58 @@ def account_service(tmp_path, monkeypatch):
 
 def configure(service):
     return service.save_config({"apiKey": KEY, "apiSecret": SECRET, "markets": ["usdm"]})
+
+
+@pytest.mark.asyncio
+async def test_history_cancellation_stops_after_current_window_and_keeps_config_responsive(account_service, monkeypatch):
+    service, _ = account_service
+    configure(service)
+    started, release, stopped = threading.Event(), threading.Event(), threading.Event()
+    windows = []
+    original = service.history
+
+    def load(*args):
+        try:
+            return original(*args)
+        finally:
+            stopped.set()
+
+    def read_window(*args):
+        windows.append(args[1])
+        started.set()
+        release.wait(4)
+        return []
+
+    monkeypatch.setattr(service, "history", load)
+    monkeypatch.setattr(service, "_window", read_window)
+    reading = asyncio.create_task(service.history_async("BTCUSDT", 90))
+    try:
+        assert await asyncio.to_thread(started.wait, 2)
+        assert (await asyncio.wait_for(asyncio.to_thread(service.read_config), 1))["readOnly"]
+        reading.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await reading
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    assert await asyncio.to_thread(stopped.wait, 2)
+    assert windows == ["BTCUSDT"]
+    assert not list(service.cache_dir.rglob("*.json"))
+
+
+def test_history_does_not_publish_a_superseded_account(account_service, monkeypatch):
+    service, _ = account_service
+    configure(service)
+
+    def change_account(*args):
+        service.save_config({"apiKey": "", "apiSecret": ""})
+        return []
+
+    monkeypatch.setattr(service, "_window", change_account)
+    with pytest.raises(AppError, match="账户设置已更改"):
+        service.history("BTCUSDT", 90)
+    assert not service.read_config()["configured"]
+    assert not list(service.cache_dir.rglob("*.json"))
 
 
 def test_private_config_and_history_api_roundtrip(api_harness, account_service, caplog):
@@ -80,6 +134,25 @@ def test_private_config_and_history_api_roundtrip(api_harness, account_service, 
     assert KEY not in caplog.text and SECRET not in caplog.text
     for path in service.cache_dir.rglob("*.json"):
         assert KEY not in path.read_text() and SECRET not in path.read_text()
+
+
+def test_chinese_pair_chart_executions(api_harness, account_service):
+    service, transport = account_service
+    configure(service)
+    client = api_harness["client"]
+    client.app.dependency_overrides[get_binance_account_service] = lambda: service
+    response = client.get("/api/v1/binance-trades", params={"symbol": "龙虾USDT", "days": 7})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["symbol"] == "龙虾USDT" and result["complete"]
+    assert result["sources"] == ["usdm:龙虾USDT"]
+    assert [row["id"] for row in result["trades"]] == ["usdm:龙虾USDT:1", "usdm:龙虾USDT:2"]
+    count = len(transport.calls)
+    assert service.history("龙虾/usdt", 7)["trades"] == result["trades"]
+    for invalid in ("龙/虾USDT", "龙虾//USDT", "../龙虾USDT", "龙虾BTC", "龙" * 25 + "USDT"):
+        with pytest.raises(AppError):
+            service.history(invalid)
+    assert len(transport.calls) == count
 
 
 def test_rejects_non_read_only_keys_and_preserves_previous_pair(account_service):

@@ -191,3 +191,72 @@ test('signal page reaches record 201, preserves the displayed range after failur
     assert.equal(result.error, '')
   } finally { await page.close() }
 })
+
+
+test('workbench keeps the original edit version and isolates in-flight notes and alerts', options, async () => {
+  const instance = await browser(), page = await instance.page(await instance.context())
+  try {
+    const result = await page.evaluate(`
+      const {createApp,createRouter,createMemoryHistory,nextTick}=await import('/test/helpers/vuePage.ts');
+      const i18n=(await import('/src/i18n/index.ts')).default;
+      const {researchApi}=await import('/src/modules/research/api.ts');
+      const Page=(await import('/src/views/research/ResearchWorkbench.vue')).default;
+      const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:Page}]});
+      await router.push('/');await router.isReady();
+      let version=1, release;
+      const updates=[], observations=[];
+      researchApi.getWorkbench=async()=>({watchlists:[{id:'w',name:'List'}],items:['BTC','ETH'].map(symbol=>({
+        symbol,id:symbol,displayName:symbol,tags:[],watchlistId:'w',thesis:'server'+version,version
+      })),notes:[],alerts:[],events:[]});
+      researchApi.listNotes=async()=>({items:[],total:0});
+      researchApi.updateItem=async(id,body)=>{updates.push([id,body.expectedVersion,body.thesis]);return {...body,id,version:++version}};
+      researchApi.createNote=researchApi.createAlert=body=>new Promise(resolve=>release=()=>resolve({...body,id:'new'}));
+      const app=createApp(Page).use(i18n).use(router),s=app.mount('#app').$.setupState;
+      await nextTick();await nextTick();await s.load();
+      s.activeItemId='BTC';s.editItem.thesis='mine';version=2;await s.load();await nextTick();
+      observations.push(s.draftConflict,s.editItem.thesis,s.activeItem.thesis);
+      await s.saveActiveItem();observations.push(updates.length);
+      s.resolveDraft(true);await s.saveActiveItem();
+      s.editItem.thesis='another';version=4;await s.load();s.resolveDraft(false);
+      observations.push(s.editItem.thesis,s.draftConflict);
+      s.noteForm.content='BTC text';s.alertForm.name='BTC price';s.alertForm.threshold=100;
+      const note=s.submitNote();observations.push(s.draft.notePending);await s.submitNote();s.activeItemId='ETH';
+      observations.push(s.noteForm.content,s.alertForm.name,s.alertForm.threshold);
+      s.noteForm.content='ETH text';release();await note;
+      observations.push(s.noteForm.content);
+      s.activeItemId='BTC';observations.push(s.noteForm.content,s.alertForm.name,s.alertForm.threshold);
+      const alert=s.submitAlert();observations.push(s.draft.alertPending);await s.submitAlert();s.activeItemId='ETH';s.alertForm.name='ETH price';release();await alert;
+      observations.push(s.alertForm.name);
+      const next=s.submitNote();s.noteForm.content='changed while saving';release();await next;
+      observations.push(s.noteForm.content);
+      researchApi.createNote=researchApi.createAlert=async()=>{throw new Error('save failed')};
+      await s.submitNote();await s.submitAlert();
+      observations.push(s.noteForm.content,s.alertForm.name,s.draft.notePending,s.draft.alertPending);
+      app.unmount();return {updates,observations};
+    `)
+    assert.deepEqual(result, {updates:[['BTC',2,'mine']],observations:[
+      true,'mine','server2',0,'server4',false,true,'','','','ETH text','','BTC price',100,true,'ETH price','changed while saving',
+      'changed while saving','ETH price',false,false,
+    ]})
+  } finally { await page.close() }
+})
+
+test('browser research keeps the committed item when a stale draft is saved', options, async () => {
+  const instance = await browser(), page = await instance.page(await instance.context())
+  try {
+    const result = await page.evaluate(`
+      const {createBrowserResearchApi} = await import('/src/modules/research/browserResearch.ts');
+      const api = createBrowserResearchApi({});
+      const list = await api.createWatchlist({name: "Conflicts"});
+      const item = {watchlistId:list.id, symbol:'BTCUSDT'};
+      const original = await api.createItem(item);
+      const draft = {...item,expectedVersion:original.version};
+      await api.updateItem(original.id,{...draft,thesis:'remote'});
+      let conflict;
+      try { await api.updateItem(original.id,{...draft,thesis:'stale'}) } catch(e) { conflict=e.status }
+      const saved = (await api.getWorkbench()).items.find(row=>row.id===original.id);
+      return [conflict, saved.version, saved.thesis];
+    `)
+    assert.deepEqual(result, [409, 2, 'remote'])
+  } finally { await page.close() }
+})

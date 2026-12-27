@@ -66,7 +66,8 @@ async function migrateExternal(db: IDBDatabase) {
 }
 export async function personalDatabase(): Promise<IDBDatabase> {
   const db = await (pending ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('opentrading-browser-records', 9)
+    // v10 fences out writers that do not invalidate the filtered history cache.
+    const request = indexedDB.open('opentrading-browser-records', 10)
     let abandoned = false
     request.onupgradeneeded = event => {
       const db = request.result, tx = request.transaction!

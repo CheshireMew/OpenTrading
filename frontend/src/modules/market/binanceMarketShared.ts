@@ -1,49 +1,74 @@
 import type {
   BinanceBreakoutMonitorItemResponse,
   BinanceBreakoutMonitorResponse,
-  BinanceContractBoardItemResponse,
+  BinanceMarketPairResponse,
 } from './contracts'
-import { isRecord, readBoolean, readNumber } from '@/composables/pageSnapshot'
+import { isRecord, readBoolean, readEnum, readNumber, readString } from '@/composables/pageSnapshot'
 import { toBaseSymbol } from './symbolCatalog'
 
 export type MonitorMode = 'all' | 'natural' | 'momentum' | 'focus'
 export type MarketFilter = 'all' | 'spot' | 'usdm'
-export type SpotSortField = 'price_change_pct' | 'quote_volume'
-export type ContractSortField = 'price_change_pct' | 'funding_rate_pct' | 'quote_volume' | 'oi_change_24h_pct'
+export type AssetFilter = 'all' | NonNullable<BinanceMarketPairResponse['asset_class']>
+export const matchesAsset = (item: BinanceMarketPairResponse, filter: AssetFilter) =>
+  filter === 'all' || (item.asset_class ?? 'crypto') === filter
+export type MarketSortField = 'price_change_pct' | 'quote_volume' | 'funding_rate_pct' | 'oi_change_24h_pct' | 'correlation' | 'beta'
 export type SortDirection = 'desc' | 'asc'
 
-export type ContractBoardRow = BinanceContractBoardItemResponse
+export const changeThreshold = { min: 1, max: 30, defaultValue: 5 }
+export const validChangeThreshold = (value: number) =>
+  Number.isFinite(value) && value >= changeThreshold.min && value <= changeThreshold.max
 
-export type ContractSortState = {
-  field: ContractSortField
+export type MarketSort = {
+  field: MarketSortField
   direction: SortDirection
 }
 
-export type SpotSortState = {
-  field: SpotSortField
-  direction: SortDirection
+export type BinanceInstrument = Pick<BinanceMarketPairResponse, 'market' | 'symbol'>
+export type BinanceSpread = { spot: number; perpetual: number; percent: number; units: number }
+export type BinanceMarketRow = BinanceMarketPairResponse & {
+  alternate?: BinanceMarketPairResponse
+  spread?: BinanceSpread
+  oi_change_24h_pct?: number | null
+  volumeUsdt?: number
+  monitor?: BinanceBreakoutMonitorItemResponse
+  scoreUnavailable?: boolean
+  scoreEligible?: boolean
+  unverified?: boolean
 }
 
 export type ChartDialogState = {
   open: boolean
   rawSymbol: string
   market: string
+  selectionKey?: string
+}
+
+export const binanceChartPeriods = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const
+export type BinanceChartPeriod = typeof binanceChartPeriods[number]
+export type BinanceChartSnapshot = {
+  symbol: string
+  market: string
+  selectionKey?: string
+  timeframe: BinanceChartPeriod
+  detailsOpen: boolean
+  query: string
+  mode: MonitorMode
+  marketFilter: MarketFilter
+  assetFilter: AssetFilter
+  minRisePct: number
+  riseEnabled: boolean
+  hideIlliquid: boolean
 }
 
 export type BinanceMarketSnapshot = {
-  minRisePct: number
-  mode: MonitorMode
-  marketFilter: MarketFilter
   autoRefresh: boolean
-  spotSortField: SpotSortField
-  spotSortDirection: SortDirection
-  contractSortField: ContractSortField
-  contractSortDirection: SortDirection
+  ranking: MarketSort | null
+  chart: BinanceChartSnapshot | null
 }
 
 export const EMPTY_RESPONSE: BinanceBreakoutMonitorResponse = {
   exchange: 'binance',
-  min_rise_pct: 5,
+  min_rise_pct: changeThreshold.defaultValue,
   quote_asset: 'USDT',
   updated_at: 0,
   summary: {
@@ -59,45 +84,41 @@ export const EMPTY_RESPONSE: BinanceBreakoutMonitorResponse = {
 }
 
 export const createDefaultSnapshot = (): BinanceMarketSnapshot => ({
-  minRisePct: 5,
-  mode: 'focus',
-  marketFilter: 'all',
   autoRefresh: true,
-  spotSortField: 'price_change_pct',
-  spotSortDirection: 'desc',
-  contractSortField: 'price_change_pct',
-  contractSortDirection: 'desc',
+  ranking: null,
+  chart: null,
 })
 
-export const normalizeMode = (value: unknown): MonitorMode => (
-  value === 'all' || value === 'natural' || value === 'momentum' || value === 'focus'
-    ? value
-    : 'focus'
-)
+export const contractOnly = (field: MarketSortField) => field === 'funding_rate_pct' || field === 'oi_change_24h_pct'
 
-export const normalizeMarketFilter = (value: unknown): MarketFilter => (
-  value === 'all' || value === 'spot' || value === 'usdm'
-    ? value
-    : 'all'
-)
+function normalizeSort(value: unknown): MarketSort | null {
+  if (!isRecord(value)) return null
+  const { field, direction } = value
+  if (field !== 'price_change_pct' && field !== 'quote_volume' && field !== 'funding_rate_pct' && field !== 'oi_change_24h_pct'
+    && field !== 'correlation' && field !== 'beta') return null
+  return { field, direction: direction === 'asc' ? 'asc' : 'desc' }
+}
 
-export const normalizeContractSortField = (value: unknown): ContractSortField => (
-  value === 'price_change_pct' || value === 'funding_rate_pct' || value === 'quote_volume' || value === 'oi_change_24h_pct'
-    ? value
-    : 'price_change_pct'
-)
-
-export const normalizeSpotSortField = (value: unknown): SpotSortField => (
-  value === 'price_change_pct' || value === 'quote_volume'
-    ? value
-    : 'price_change_pct'
-)
-
-export const normalizeSortDirection = (value: unknown): SortDirection => (
-  value === 'asc' || value === 'desc'
-    ? value
-    : 'desc'
-)
+function normalizeChart(value: unknown): BinanceChartSnapshot | null {
+  if (!isRecord(value) || (value.market !== 'spot' && value.market !== 'usdm')) return null
+  const symbol = readString(value.symbol, '').trim().toUpperCase()
+  if (!/^[\p{L}\p{N}_-]+USDT$/u.test(symbol)) return null
+  const threshold = readNumber(value.minRisePct, changeThreshold.defaultValue)
+  const selectionKey = readString(value.selectionKey, '')
+  return {
+    symbol, market: value.market,
+    selectionKey: /^(spot|usdm):[\p{L}\p{N}_-]+USDT$/u.test(selectionKey) ? selectionKey : undefined,
+    timeframe: readEnum(value.timeframe, binanceChartPeriods, '5m'),
+    detailsOpen: readBoolean(value.detailsOpen, false),
+    query: readString(value.query, ''),
+    mode: readEnum(value.mode, ['all', 'focus', 'natural', 'momentum'], 'all'),
+    marketFilter: readEnum(value.marketFilter, ['all', 'spot', 'usdm'], 'all'),
+    assetFilter: readEnum(value.assetFilter, ['all', 'crypto', 'tradfi'], 'crypto'),
+    minRisePct: validChangeThreshold(threshold) ? threshold : changeThreshold.defaultValue,
+    riseEnabled: readBoolean(value.riseEnabled, true),
+    hideIlliquid: readBoolean(value.hideIlliquid, true),
+  }
+}
 
 export const normalizeSnapshot = (
   value: unknown,
@@ -106,20 +127,12 @@ export const normalizeSnapshot = (
   const defaults = fallback
   if (!isRecord(value)) return defaults
   return {
-    minRisePct: readNumber(value.minRisePct, defaults.minRisePct),
-    mode: normalizeMode(value.mode),
-    marketFilter: normalizeMarketFilter(value.marketFilter),
     autoRefresh: readBoolean(value.autoRefresh, defaults.autoRefresh),
-    spotSortField: normalizeSpotSortField(value.spotSortField),
-    spotSortDirection: normalizeSortDirection(value.spotSortDirection),
-    contractSortField: normalizeContractSortField(value.contractSortField),
-    contractSortDirection: normalizeSortDirection(value.contractSortDirection),
+    // The old signed sort predates the combined gainers/losers ranking.
+    ranking: normalizeSort(value.ranking),
+    chart: normalizeChart(value.chart),
   }
 }
-
-export const buildBinanceMarketSnapshot = (snapshot: BinanceMarketSnapshot): BinanceMarketSnapshot => (
-  normalizeSnapshot(snapshot)
-)
 
 export const formatScore = (value: number | null | undefined) => {
   if (value === null || value === undefined || Number.isNaN(value)) return '--'
@@ -166,8 +179,49 @@ export const sortDirectionIcon = (active: boolean, direction: SortDirection) => 
 }
 
 export const toItemKey = (
-  item: Pick<BinanceBreakoutMonitorItemResponse, 'market' | 'symbol'> | Pick<ContractBoardRow, 'market' | 'symbol'> | null | undefined,
+  item: { market: string; symbol: string } | null | undefined,
 ) => (item ? `${item.market}:${item.symbol}` : '')
+
+// Use the same mapping as the scoring queue, including contracts like 1000PEPE.
+export function marketAlternates(listings: BinanceMarketPairResponse[], contractBySpot?: Record<string, string>) {
+  const contracts = new Map(listings.filter(item => item.market === 'usdm').map(item => [item.symbol, item]))
+  const alternates = new Map<string, Pick<BinanceMarketRow, 'alternate' | 'spread'>>()
+  for (const spot of listings) {
+    if (spot.market !== 'spot') continue
+    const mapped = contractBySpot?.[spot.symbol]
+    if (!mapped && spot.asset_class === 'tradfi') continue
+    const contract = contracts.get(mapped ?? spot.symbol)
+    if (!contract || (spot.asset_class ?? 'crypto') !== (contract.asset_class ?? 'crypto')) continue
+    const spread = spreadWarning(spot, contract)
+    alternates.set(toItemKey(contract), { alternate: spot, spread })
+    alternates.set(toItemKey(spot), { alternate: contract, spread })
+  }
+  return alternates
+}
+
+export const scoreSource = (item: BinanceMarketRow) =>
+  item.market === 'spot' && item.alternate ? item.alternate : item
+
+// Compare both charts' last trades from one snapshot, never the mark price.
+function spreadWarning(spot: BinanceMarketPairResponse, contract: BinanceMarketPairResponse): BinanceSpread | undefined {
+  if (spot.quote_asset !== contract.quote_asset) return
+  const cash = spot.last_price, future = contract.last_price
+  if (cash == null || future == null || !Number.isFinite(cash) || !Number.isFinite(future) || cash <= 0 || future <= 0) return
+
+  // A mapped bStock has its own ticker. A bundled crypto contract quotes
+  // several tokens, but identical tickers always represent the same unit.
+  let units = 1
+  if (spot.asset_class !== 'tradfi' && contract.symbol !== spot.symbol) {
+    const bundle = /^(1000000|10000|1000|1M)([A-Z].*)$/.exec(contract.symbol)
+    if (!bundle || bundle[2] !== spot.symbol) return
+    units = bundle[1] === '1M' ? 1_000_000 : Number(bundle[1])
+  }
+  const perpetual = future / units
+  // Avoid floating-point noise at the 2% and 5% boundaries.
+  const percent = Number(((perpetual / cash - 1) * 100).toFixed(10))
+  if (!Number.isFinite(percent) || Math.abs(percent) <= 2) return
+  return { spot: cash, perpetual, percent, units }
+}
 
 export const displaySymbol = (value: string | null | undefined) => {
   const symbol = String(value || '').trim().toUpperCase()

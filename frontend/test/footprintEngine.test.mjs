@@ -12,7 +12,7 @@ const ticks=(size,total)=>Array.from({length:Math.ceil(total/size)},(_,index)=>{
 async function wait(check){const until=Date.now()+3000;while(!check()){if(Date.now()>until)throw Error('Footprint engine did not settle');await new Promise(resolve=>setTimeout(resolve,5))}}
 function fixture(bars,{timeframe='60',symbol='opentrading:'+info.id,api={},clock}={}){
   const runtime={paused:false,actions:new Set(),...(clock?{replayTime:clock}:{})},subscriptions=new Set(),channels=new WeakMap()
-  const modules={'./footprint.mjs':math,'./footprintSources.mjs':footprintSources,'./intervals.mjs':intervals,'./tickData.mjs':tickData,'./api':{chartApi:api},'./provider':{fromVela:value=>value.replace(/^opentrading:/,'')},'./volumeProfile':{volumeProfileRuntime:()=>runtime},'./marketStream':{sharedMarketStream:{subscribe(symbol,tf,listener){const item={symbol,tf,listener};subscriptions.add(item);return()=>subscriptions.delete(item)}}}}
+  const modules={'./footprint.mjs':math,'./footprintSources.mjs':footprintSources,'./intervals.mjs':intervals,'./tickData.mjs':tickData,'./api':{chartApi:api},'./marketIdentity':{fromVela:value=>value.replace(/^opentrading:/,'')},'./volumeProfile':{volumeProfileRuntime:()=>runtime},'./marketStream':{sharedMarketStream:{subscribe(symbol,tf,listener){const item={symbol,tf,listener};subscriptions.add(item);return()=>subscriptions.delete(item)}}}}
   const exports = chartLoader(modules)('footprintEngine')
   let current=bars,data
   const engine=new exports.FootprintEngine(),provider={resolve:async()=>info,subscribe(){return()=>{}}},host={symbol,timeframe,live:false,bars:()=>current,data:{providerInstance:()=>provider},pushData:value=>{data=value},pushPending(){}}

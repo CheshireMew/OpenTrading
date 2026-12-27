@@ -40,15 +40,51 @@ def row_range(id, start, end):
     return (start - HOUR, end - 1) if SERIES[id][3] == "open_time" else (start, end)
 
 
-def complete(id, rows, start, end):
-    if id == "funding":
-        return any(end - 8 * HOUR <= (number(row.get("timestamp")) or 0) <= end and number(row.get("rate")) is not None for row in rows)
+def present_hours(id, rows):
     field = {"spot": "taker_buy_quote_volume", "perp": "taker_buy_quote_volume", "premium": "close", "index": "close",
              "oi": "sum_open_interest", "global_ratio": "long_short_ratio", "top_accounts": "long_short_ratio",
              "top_positions": "long_short_ratio", "taker_ratio": "buy_sell_ratio", "basis": "basis_rate"}[id]
+    return {int(row[SERIES[id][3]]) for row in rows if number(row.get(SERIES[id][3])) is not None and number(row.get(field)) is not None}
+
+
+def complete(id, rows, start, end):
+    if id == "funding":
+        return any(end - 8 * HOUR <= (number(row.get("timestamp")) or 0) <= end and number(row.get("rate")) is not None for row in rows)
     left, right = row_range(id, start, end)
-    present = {int(row[SERIES[id][3]]) for row in rows if number(row.get(SERIES[id][3])) is not None and number(row.get(field)) is not None}
+    present = present_hours(id, rows)
     return all(at in present for at in range(left, right + 1, HOUR))
+
+
+def covered_settlements(rows, start, end):
+    # Never assume a fixed settlement interval or extrapolate a lone reading.
+    if not rows or rows[0]["timestamp"] > start:
+        return False
+    for previous, current in zip(rows, rows[1:]):
+        if current["timestamp"] - previous["timestamp"] != (current.get("interval_hours") or 0) * HOUR:
+            return False
+    last = rows[-1]
+    return last["timestamp"] <= end < last["timestamp"] + (last.get("interval_hours") or 0) * HOUR
+
+
+def missing_windows(id, rows, start, end):
+    left, right = row_range(id, start, end)
+    if id == "funding":
+        # Settlement intervals can change. Revalidate the bounded event window
+        # when the complete sequence cannot be established from local evidence.
+        if not covered_settlements(rows, start, end):
+            yield left, right
+        return
+    present = present_hours(id, rows)
+    first = None
+    for stamp in range(left, right + 1, HOUR):
+        if stamp in present:
+            if first is not None:
+                yield first, stamp - 1
+                first = None
+        elif first is None:
+            first = stamp
+    if first is not None:
+        yield first, right
 
 
 class BinanceDerivativesHistory:
@@ -61,11 +97,15 @@ class BinanceDerivativesHistory:
 
     async def read(self, symbol, start, end):
         def load():
-            return {id: self.store.list_items(**scope(id, symbol), start_time=row_range(id, start, end)[0],
+            raw = {id: self.store.list_items(**scope(id, symbol), start_time=row_range(id, start, end)[0],
                        end_time=row_range(id, start, end)[1], limit=1000) for id in SERIES}
+            supplement = getattr(self.store, "supplement_derivatives", None)
+            if supplement:
+                supplement(symbol, start, end, raw)
+            return raw
         return await run_database(load)
 
-    async def live(self, symbol, start, end):
+    async def live(self, symbol, start, end, cached=None):
         lower = int(time.time() * 1000) // HOUR * HOUR - 29 * DAY
         start = max(start, lower)
         if start > end:
@@ -103,11 +143,11 @@ class BinanceDerivativesHistory:
                 return False
         calls = []
         for id in SERIES:
-            left, right = row_range(id, start, end)
-            if id in {"spot", "perp", "premium", "index", "funding"}:
-                calls.append(source(id, left, right))
-            else:
-                calls.extend(source(id, at, min(at + 399 * HOUR, right)) for at in range(left, right + 1, 400 * HOUR))
+            for left, right in missing_windows(id, (cached or {}).get(id, []), start, end):
+                if id in {"spot", "perp", "premium", "index", "funding"}:
+                    calls.append(source(id, left, right))
+                else:
+                    calls.extend(source(id, at, min(at + 399 * HOUR, right)) for at in range(left, right + 1, 400 * HOUR))
         return await asyncio.gather(*calls)
 
     async def _file(self, symbol, dataset, date, monthly, known):
@@ -184,9 +224,9 @@ class BinanceDerivativesHistory:
                                  *(month(*key, days) for key, days in months.items()))
 
     async def load(self, symbol, start, end, *, refresh=True):
-        if refresh:
-            await self.live(symbol, start, end)
         raw = await self.read(symbol, start, end)
+        if refresh and await self.live(symbol, start, end, raw):
+            raw = await self.read(symbol, start, end)
         if any(not complete(id, raw[id], start, end) for id in SERIES if id != "basis"):
             await self.archives(symbol, start, end, raw)
             raw = await self.read(symbol, start, end)

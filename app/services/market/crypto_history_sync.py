@@ -46,9 +46,9 @@ class CryptoHistorySync:
         if exchange in {"binance", "binanceusdm"}:
             start_ms, end_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000)
             for timeframe in ("15m", "1h"):
-                existing = {int(row[0]) for row in self.store.get_range(storage_symbol, timeframe, start_ms, end_ms - 1)}
-                rows = [row for row in self.legacy.read(symbol, timeframe, start_ms, end_ms, now_ms=int(time.time() * 1000))
-                        if int(row[0]) not in existing]
+                # A range read also includes the very snapshots being imported.
+                # Only save_missing can check durable rows and corrections under the write lock.
+                rows = self.legacy.read(symbol, timeframe, start_ms, end_ms, now_ms=int(time.time() * 1000))
                 if rows:
                     legacy_rows += self.store.save_missing(storage_symbol, timeframe, rows)
         result = self.market.load_ohlcv_range(symbol, "15m", start, end - timedelta(milliseconds=1), strict=True)

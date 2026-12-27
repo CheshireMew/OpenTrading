@@ -1,7 +1,8 @@
-import { reactive } from 'vue'
+import { reactive, onScopeDispose } from 'vue'
 
 import { isRecord } from '@/composables/pageSnapshot'
 import { ensureSymbolCatalogLoaded, isIndexSymbol, marketIndexApi, marketInsightApi, marketLiveApi, toBaseSymbol } from '@/modules/market'
+import { useQuoteExpiry } from '@/modules/market/useQuoteExpiry'
 import { resolveSentimentBucket } from '@/modules/market/sentiment'
 import { localIsoDateDaysAgo } from '@/utils/localDate'
 import type { MarketIndexHistoryResponse, RealtimeResponse } from '@/modules/market/contracts'
@@ -57,7 +58,9 @@ export const useDcaMarketContext = ({
   initialValue,
 }: UseDcaMarketContextOptions) => {
   const marketData = reactive(normalizeMarketData(initialValue))
+  const validity = useQuoteExpiry()
   let requestGeneration = 0
+  onScopeDispose(() => { requestGeneration++ })
 
   const sentimentLabel = (value: number) => {
     const key = resolveSentimentBucket(value)
@@ -66,6 +69,7 @@ export const useDcaMarketContext = ({
 
   const fetchMarketIndicators = async () => {
     const generation = ++requestGeneration
+    validity.accept(null)
     Object.assign(marketData, createEmptyMarketData())
     marketData.loading = true
     marketData.error = ''
@@ -100,7 +104,7 @@ export const useDcaMarketContext = ({
         } else {
           const realtimeResponse = marketRes as RealtimeResponse
           const valid = realtimeResponse.status === 'fresh' && Number.isFinite(realtimeResponse.current_price)
-            && (!realtimeResponse.valid_until || Date.parse(realtimeResponse.valid_until) > Date.now())
+            && Number(realtimeResponse.current_price) > 0 && validity.accept(realtimeResponse.valid_until)
           if (valid) {
             marketData.rsi = realtimeResponse.indicators?.rsi?.toFixed(2) || '--'
             marketData.currentPrice = realtimeResponse.current_price
@@ -136,6 +140,7 @@ export const useDcaMarketContext = ({
 
   return {
     marketData,
+    priceStale: validity.expired,
     fetchMarketIndicators,
   }
 }

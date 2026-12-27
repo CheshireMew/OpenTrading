@@ -21,7 +21,7 @@ const load = (path, modules) => {
     const libraryCode=ts.transpileModule(fs.readFileSync(new URL('../src/modules/chartWorkspace/pineLibraryCatalog.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
     new Function('require','exports',libraryCode)(()=>libraryLinker,libraryExports)
   }
-  new Function('require', 'exports', code)(id => id==='./pineLibraryCatalog'?libraryExports:modules[id], exports)
+  new Function('require', 'exports', code)(id => id === './canvasLayer' ? load('canvasLayer.ts', {}) : id === './pineLibraryCatalog' ? libraryExports : modules[id], exports)
   return exports
 }
 
@@ -41,6 +41,21 @@ test('default candle spacing remains about 6px across chart widths and history d
   }
   assert.equal(readableCandleRange([], 800), null)
   assert.equal(readableCandleRange(bars, 0), null)
+})
+
+test('chart layers clear stale high-DPI frames, isolate mounts and clip in logical pixels', () => {
+  const { createCanvasLayer, saveLayerContext } = load('canvasLayer.ts', {})
+  const layer = createCanvasLayer(), events = []
+  const context = { setTransform: (...a) => events.push(a), clearRect: (...a) => events.push(a),
+    save() {}, scale: (...a) => events.push(a), beginPath() {}, rect: (...a) => events.push(a), clip() {} }
+  context.canvas = { width: 800, height: 600, getContext: () => context }
+  layer.mount(context.canvas)
+  const ctx = layer.clear()
+  saveLayerContext(ctx, { dpr: 2, width: 400 }, { top: 10, height: 90 })
+  assert.deepEqual(events, [[1,0,0,1,0,0], [0,0,800,600], [2,2], [0,10,400,90]])
+  layer.clear()
+  assert.deepEqual(events.at(-1), [0,0,800,600])
+  assert.equal(createCanvasLayer().clear(), null)
 })
 
 test('indicator picking follows strokes, gaps, steps and column bounds in the correct pane', () => {
@@ -71,7 +86,7 @@ test('viewport migration binds the native renderer through the cell host, then p
   const { bindWorkspaceRenderer } = load('persistence.ts', {
     '@luxalgo/vela/plugin': { registerStatePersistence(handler) { handlers.set(handler.key, handler) } },
     './pineCompatibility.mjs': {}, './chartPresentation': { DEFAULT_CANDLE_SPACING: 6, WorkspaceRenderer: { forHost: element => element === host ? native : undefined } },
-    './provider': { fromVela: symbol => symbol },
+    './marketIdentity': { fromVela: symbol => symbol },
     './priceChartTypes': { isPriceChart: () => false },
     './intervals.mjs': { isTickTimeframe: () => false },
   })
@@ -111,7 +126,7 @@ test('price scale persistence migrates older manual views and restores automatic
   load('persistence.ts', {
     '@luxalgo/vela/plugin': { registerStatePersistence(handler) { handlers.set(handler.key, handler) } },
     './pineCompatibility.mjs': {}, './chartPresentation': {},
-    './provider': { fromVela: symbol => symbol.replace(/^(?:opentrading|replay\d*):/, '') },
+    './marketIdentity': { fromVela: symbol => symbol.replace(/^(?:opentrading|replay\d*):/, '') },
   })
   const chart = { market: { symbol: 'opentrading:BTC' }, renderer: {
     get: () => scale, set: (feature, value) => { writes.push([feature, value]); scale.onlyPrice = value },

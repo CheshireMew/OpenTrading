@@ -4,22 +4,20 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import OrderedDict
-from datetime import datetime, timezone, timedelta
+from datetime import timedelta
 import numpy as np
 from app.services.shared_requests import SharedRequests
 from app.contracts.chart_workspace import ChartBar, ChartBars, ChartMinuteHistory, ChartSymbol
-from app.domain.market.candles import candle_end_ms, current_candle_open_ms, utc_datetime
+from app.domain.market.candles import candle_end_ms, utc_datetime
 from app.domain.market.constants import timeframe_to_milliseconds
-from app.domain.market.symbol_catalog import build_market_symbol_source
-from app.domain.market.web3_chains import web3_storage_symbol
 from app.infra.executor import run_database, run_external_io
 from app.services.chart_custom_intervals import interval_symbol, custom_source, load_custom_bars, with_session_bounds
-from app.services.market.history_range_coordinator import HistoryRangeCoordinator, merge_ohlcv_rows
+from app.services.chart_crypto_history import ChartCryptoHistory
 from config import settings
-from app.infra.market_data.exchange import normalize_ohlcv
 from app.services.chart_gold_reference import GOLD_REFERENCE_ID
 from app.services.chart_feeds import ChartFeeds
 from app.services.chart_symbol_catalog import SymbolCatalog
+from app.services.market.binance_market_pairs import BINANCE_API_PREFIX
 
 
 def close_boundary(open_time: int, timeframe: str) -> int:
@@ -36,8 +34,10 @@ class ChartBarService:
         self._closed = False
         self.reads = SharedRequests()
         self.bar_cache: OrderedDict[tuple, tuple[float, ChartBars]] = OrderedDict()
-        store = feeds.kline_store
-        self.history_ranges = HistoryRangeCoordinator(store, storage_runner=run_database) if store else None
+        self.crypto = ChartCryptoHistory(feeds, resolve)
+
+    async def token_history(self, key: str, timeframe: str, cutoff: int):
+        return await self.crypto.token_history(key, timeframe, cutoff)
 
     async def close(self):
         self._closed = True
@@ -65,9 +65,15 @@ class ChartBarService:
             changing = (
                 latest or not result.bars or any(not bar.closed or bar.closeTime > now for bar in result.bars)
             )
-            if not changing and result.symbol.market in {"spot", "usdm"}:
+            if not changing and result.symbol.market in BINANCE_API_PREFIX:
                 # A confirmed fragment with holes is still retryable.
                 changing = any(a.closeTime != b.time for a, b in zip(result.bars, result.bars[1:]))
+                history = result.symbol.metadata.get("history") or {}
+                # Forward pages stop at the limit. A backward page is anchored
+                # at the requested end even when the feed returned a full page.
+                needs_tail = start is None or len(result.bars) < limit
+                if history.get("missing") or (needs_tail and result.bars[-1].closeTime <= end):
+                    changing = True
                 if start is not None and result.bars[0].time > start:
                     changing = True
             if not self._closed:
@@ -96,9 +102,9 @@ class ChartBarService:
         async def load():
             async with asyncio.timeout(settings.MARKET_REQUEST_TIMEOUT_SECONDS):
                 info = await self.resolve(key)
-                if info.exchange != "binance" or info.market not in {"spot", "usdm"} or "1m" not in info.timeframes:
+                if info.exchange != "binance" or info.market not in BINANCE_API_PREFIX or "1m" not in info.timeframes:
                     raise ValueError("该品种不支持批量分钟历史")
-                rows = await self._shared_crypto_bars(info, "1m", (end - start) // minute, start, end - 1, now)
+                rows = await self.crypto.shared_bars(info, "1m", (end - start) // minute, start, end - 1, now)
                 return ChartMinuteHistory(
                     symbol=info,
                     rows=[row[:6] for row in rows if getattr(row, "confirmed", None) is not False],
@@ -114,7 +120,7 @@ class ChartBarService:
         reports those gaps and never compares a window spanning one. Empty
         blocks still use the normal acquisition path in the search service.
         """
-        if self.feeds.kline_store is None or info.market not in {"spot", "usdm"}:
+        if self.feeds.kline_store is None or info.exchange == "hyperliquid" or info.market not in {"spot", "usdm"}:
             return None
 
         def load():
@@ -122,7 +128,7 @@ class ChartBarService:
             if base is not None:
                 from app.services.chart_custom_intervals import SourceAggregator
 
-                raw = self.feeds.kline_store.get_range(self._storage_symbol(info), base, start, end - 1)
+                raw = self.feeds.kline_store.get_range(self.crypto.storage_symbol(info), base, start, end - 1)
                 aggregator = SourceAggregator(timeframe)
                 for row in raw or ():
                     close = candle_end_ms(int(row[0]), base)
@@ -148,7 +154,7 @@ class ChartBarService:
                     ],
                     dtype=np.float64,
                 ).reshape(-1, 8)
-            raw = self.feeds.kline_store.get_range(self._storage_symbol(info), timeframe, start, end - 1)
+            raw = self.feeds.kline_store.get_range(self.crypto.storage_symbol(info), timeframe, start, end - 1)
             if not raw:
                 return np.empty((0, 8), dtype=np.float64)
             values = np.asarray(raw, dtype=np.float64)[:, :6]
@@ -176,6 +182,8 @@ class ChartBarService:
             return await self.feeds.gold_reference.bars(timeframe, limit, start, end)
         now = int(time.time() * 1000)
         end = min(end if end is not None else now, now)
+        if info.exchange == "hyperliquid":
+            return await self.feeds.hyperliquid.bars(info, timeframe, limit, start, end, now)
         if info.market == "index":
             result = await self.feeds.indices.bars(info.symbol, timeframe, limit, start, end)
             return await run_external_io(
@@ -226,13 +234,18 @@ class ChartBarService:
             )
             self.directory.catalog[key] = info
         elif info.market == "web3":
-            rows = await self._web3_bars(info, timeframe, limit, start, end, now)
+            rows, truncated = await self.crypto.web3_bars(info, timeframe, limit, start, end, now)
+            if truncated:
+                info = info.model_copy(update={"metadata": {**info.metadata, "truncated_history": timeframe}})
         else:
+            history = {}
             rows = (
-                await self._shared_crypto_bars(info, timeframe, limit, start, end, now)
-                if self.history_ranges is not None
-                else await self._fetch_crypto_rows(info, timeframe, limit, start, end)
+                await self.crypto.shared_bars(info, timeframe, limit, start, end, now, history=history)
+                if self.crypto.history_ranges is not None
+                else await self.crypto.fetch_rows(info, timeframe, limit, start, end)
             )
+            if history:
+                info = info.model_copy(update={"metadata": {**info.metadata, "history": history}})
         unique = {int(r[0]): r for r in rows if r[0] <= end and (start is None or r[0] >= start)}
         ordered = sorted(unique.items())
         selected = ordered[:limit] if start is not None else ordered[-limit:]
@@ -250,120 +263,3 @@ class ChartBarService:
             for t, r in selected
         ]
         return ChartBars(symbol=info, timeframe=timeframe, bars=bars, source=source, observed_at=observed_at)
-
-    async def _web3_bars(self, info, timeframe, limit, start, end, now):
-        # Chain candles can be sparse. A request for the latest N trades must
-        # not become a request for N consecutive periods ending at the clock.
-        storage = self._storage_symbol(info)
-        # N cached rows do not prove completeness for a sparse source. The
-        # upstream client caches exact historical pages, including their gaps.
-        rows = await self.feeds.onchain.history(info, timeframe, limit, start, end)
-        confirmed = [row for row in rows if candle_end_ms(int(row[0]), timeframe) <= now]
-        if confirmed and self.feeds.kline_store is not None:
-            await run_database(lambda: self.feeds.kline_store.save(storage, timeframe, confirmed))
-        return rows
-
-    async def _fetch_crypto_rows(self, info, timeframe, limit, start, end):
-        rows = []
-        if info.market in {"alpha", "web3"}:
-            return await self.feeds.onchain.history(info, timeframe, limit, start, end)
-        if info.exchange == "binance":
-            loader = self.feeds.binance.spot if info.market == "spot" else self.feeds.binance.usdm
-            prefix = "/api/v3" if info.market == "spot" else "/fapi/v1"
-            params = {"symbol": info.symbol, "interval": timeframe, "limit": min(limit, 1000)}
-            if start is not None:
-                params["startTime"] = start
-            if end is not None:
-                params["endTime"] = end
-            # The chart range coordinator already owns persistence. Reading the
-            # raw endpoint avoids a second normalized history copy and prevents
-            # a partial research-store fallback from looking like empty history.
-            changing = end is None or end >= current_candle_open_ms(int(time.time() * 1000), timeframe)
-            rows = normalize_ohlcv(
-                await loader.client.get_json(prefix + "/klines", params=params, use_cache=not changing)
-            )
-        else:
-            rows = await self.feeds.http.okx_history(info.symbol, timeframe, limit, start, end)
-        return rows
-
-    @staticmethod
-    def storage_symbol(info):
-        if info.market == "alpha":
-            return info.id
-        if info.market == "web3":
-            return web3_storage_symbol(info.symbol, info.metadata["platform"])
-        if info.market == "usdm":
-            return f"{info.exchange}:usdm:{info.symbol}"
-        pair = (
-            info.symbol.replace("-", "/")
-            if "-" in info.symbol
-            else f"{info.symbol.removesuffix(info.currency)}/{info.currency}"
-        )
-        return build_market_symbol_source(pair, info.exchange, default_exchange_id=settings.EXCHANGE_ID).storage_symbol
-
-    _storage_symbol = storage_symbol
-
-    async def _shared_crypto_bars(self, info, timeframe, limit, start, end, now):
-        if limit < 1:
-            return []
-        final_open = current_candle_open_ms(end, timeframe)
-        if start is None:
-            if timeframe.endswith("M"):
-                anchor = datetime.fromtimestamp(final_open / 1000, timezone.utc)
-                month = anchor.year * 12 + anchor.month - limit
-                start = int(anchor.replace(year=month // 12, month=month % 12 + 1).timestamp() * 1000)
-            else:
-                start = final_open - (limit - 1) * timeframe_to_milliseconds(timeframe)
-        else:
-            aligned = current_candle_open_ms(start, timeframe)
-            start = aligned if aligned == start else candle_end_ms(aligned, timeframe)
-        if timeframe.endswith("M"):
-            upper = start
-            for _ in range(limit):
-                upper = candle_end_ms(upper, timeframe)
-        else:
-            upper = start + limit * timeframe_to_milliseconds(timeframe)
-        upper = min(upper, candle_end_ms(final_open, timeframe))
-        current_open = current_candle_open_ms(now, timeframe)
-        closed_upper = min(upper, current_open)
-        needs_live = start <= current_open < upper and current_open <= end
-        live = None
-        unconfirmed = {}
-
-        async def fetch_gap(since, until):
-            nonlocal live
-            output = []
-            while since < until:
-                # A cold recent page includes its forming candle in the same
-                # venue request. Only confirmed rows enter shared persistence.
-                include_live = needs_live and until == current_open
-                batch = await self._fetch_crypto_rows(
-                    info, timeframe, min(limit, 1000), since, end if include_live else until - 1
-                )
-                if include_live:
-                    live = [row for row in batch if int(row[0]) == current_open]
-                batch = [row for row in batch if since <= int(row[0]) < until]
-                unconfirmed.update({int(row[0]): row for row in batch if getattr(row, "confirmed", None) is False})
-                if not batch:
-                    break
-                output.extend(batch)
-                following = candle_end_ms(max(int(row[0]) for row in batch), timeframe)
-                if following <= since:
-                    break
-                since = following
-            return output
-
-        if self.history_ranges is None:
-            return merge_ohlcv_rows(await fetch_gap(start, closed_upper))
-        result = await self.history_ranges.load_async(
-            storage_symbol=self._storage_symbol(info),
-            timeframe=timeframe,
-            start_ts=start,
-            end_ts_exclusive=closed_upper,
-            fetch_gap=fetch_gap,
-        )
-        if needs_live and live is None:
-            live = await self._fetch_crypto_rows(info, timeframe, 1, current_open, end)
-        return merge_ohlcv_rows(
-            result.rows, list(unconfirmed.values()), live or [], start_ts=start, end_ts_exclusive=min(upper, end + 1)
-        )

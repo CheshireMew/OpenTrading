@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 import type { ChartBar } from './api'
 import { cw } from './locale'
@@ -7,19 +8,17 @@ import { cw } from './locale'
 registerRendererLayer({
   id: 'opentrading-close-only-history', placement: 'above-data',
   create: () => {
-    let canvas: HTMLCanvasElement, context: CanvasRenderingContext2D | null
+    const layer = createCanvasLayer()
     return {
-      mount(element) { canvas = element; context = element.getContext('2d') },
+      mount: layer.mount,
       render({ bars, coords, bounds, scale, theme, priceStyle }) {
-        if (!context) return
-        const ctx = context
-        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height)
+        const ctx = layer.clear()
+        if (!ctx) return
         if (['line', 'area', 'baseline'].includes(priceStyle)) return
         const range = coords.visibleLogicalRange()
         const first = Math.max(0, Math.floor(range.from)), last = Math.min(bars.length - 1, Math.ceil(range.to))
         let count = 0
-        ctx.save(); ctx.scale(coords.dpr, coords.dpr)
-        ctx.beginPath(); ctx.rect(0, bounds.top, coords.width, bounds.height); ctx.clip()
+        saveLayerContext(ctx, coords, bounds)
         ctx.fillStyle = theme.textColor; ctx.globalAlpha = .7
         for (let i = first; i <= last; i++) {
           const bar = bars[i] as ChartBar | undefined

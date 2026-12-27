@@ -17,12 +17,41 @@ USD_EQUIVALENT_SYMBOLS = (
 )
 
 
+def is_binance_perpetual(contract_type: str | None) -> bool:
+    """Use the same contract family in rankings, chart discovery and the equity catalog."""
+    return contract_type == "PERPETUAL" or (contract_type or "").endswith("_PERPETUAL")
+
+
 @dataclass(frozen=True)
 class MarketSymbolSource:
     symbol: str
     exchange_id: str
     storage_symbol: str
     request_symbol: str | None = None
+
+    @property
+    def market(self) -> str:
+        return "usdm" if self.exchange_id == "binanceusdm" else "spot"
+
+    @property
+    def ticker(self) -> str:
+        return self.symbol.split(":", 1)[0].replace("/", "")
+
+    @property
+    def snapshot_symbol(self) -> str:
+        return self.storage_symbol if self.market == "usdm" else self.symbol
+
+
+def _compact_pair(value: str, *, qualified: bool) -> str | None:
+    # Bare assets (including WBTC or STETH) remain USDT shorthands.
+    # Explicit venue IDs and slash-separated names can select other quotes.
+    quotes = ("FDUSD", "USDT", "USDC", "BUSD", "TUSD", "USDS", "USDP")
+    if qualified:
+        quotes += ("BTC", "ETH", "BNB", "EUR", "TRY", "BRL", "AUD", "GBP", "JPY", "USD")
+    for quote in quotes:
+        if value.endswith(quote) and len(value) > len(quote):
+            return value[:-len(quote)] + "/" + quote
+    return None
 
 
 def parse_market_symbol(value: str, *, default_exchange_id: str) -> MarketSymbolSource | None:
@@ -33,7 +62,7 @@ def parse_market_symbol(value: str, *, default_exchange_id: str) -> MarketSymbol
     """
     value = str(value or "").strip().upper()
     exchange, market, pair = default_exchange_id, "spot", value
-    qualified = re.fullmatch(r"(BINANCE|OKX):(SPOT|USDM):([A-Z0-9._/-]+)", value)
+    qualified = re.fullmatch(r"(BINANCE|OKX):(SPOT|USDM):([\w./-]+)", value)
     if qualified:
         venue, market, pair = qualified.groups()
         market = market.lower()
@@ -42,21 +71,23 @@ def parse_market_symbol(value: str, *, default_exchange_id: str) -> MarketSymbol
         exchange = "binanceusdm" if market == "usdm" else venue.lower()
         pair = pair.replace("-", "/") if venue == "OKX" else pair
         if "/" not in pair:
-            quote = next((q for q in ("USDT", "USDC", "FDUSD", "BTC", "ETH") if pair.endswith(q) and len(pair) > len(q)), None)
-            if quote is None:
+            parsed = _compact_pair(pair, qualified=True)
+            if parsed is None:
                 return None
-            pair = pair[:-len(quote)] + "/" + quote
-    elif value.endswith(":PERPETUAL"):
-        pair, market, exchange = value.removesuffix(":PERPETUAL"), "usdm", "binanceusdm"
+            pair = parsed
+    elif value.endswith((":PERPETUAL", ".P")):
+        pair, market, exchange = value.removesuffix(":PERPETUAL").removesuffix(".P"), "usdm", "binanceusdm"
+        if "/" not in pair:
+            pair = _compact_pair(pair, qualified=True) or pair + "/USDT"
     elif ":" in value:
         # A settlement-qualified perpetual identity must not become a spot key.
         pair, quote = value.rsplit(":", 1)
         if pair.rsplit("/", 1)[-1] != quote:
             return None
         market, exchange = "usdm", "binanceusdm"
-    elif re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,39}", pair):
-        pair += "/USDT"
-    if not re.fullmatch(r"[A-Z0-9][A-Z0-9._-]{0,39}/[A-Z0-9]{2,12}", pair):
+    elif "/" not in pair:
+        pair = _compact_pair(pair, qualified=False) or pair + "/USDT"
+    if not re.fullmatch(r"[^\W_][\w.-]{0,39}/[A-Z0-9]{2,12}", pair):
         return None
     base, quote = pair.split("/")
     if market == "usdm" or exchange == "binanceusdm":
@@ -88,6 +119,14 @@ def build_market_symbol_source(
         exchange_id=exchange_id,
         storage_symbol=storage_symbol,
     )
+
+
+def crypto_storage_symbol(exchange: str, market: str, symbol: str, currency: str, *, default_exchange_id: str) -> str:
+    """Keep spot, USDⓈ-M and COIN-M chart history separate."""
+    if market in {"usdm", "coinm"}:
+        return f"{exchange}:{market}:{symbol}"
+    pair = symbol.replace("-", "/") if "-" in symbol else f"{symbol.removesuffix(currency)}/{currency}"
+    return build_market_symbol_source(pair, exchange, default_exchange_id=default_exchange_id).storage_symbol
 
 
 def build_market_symbol_catalog(

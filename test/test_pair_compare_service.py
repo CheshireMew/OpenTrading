@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
@@ -9,6 +10,7 @@ from app.services.tools.pair_compare_service import PairCompareService
 from app.services.tools.app_service import ToolsAppService
 from app.contracts.tools import ComparePairsCommand
 from app.application.errors import InvalidRequestError
+from app.market_http import MarketReadMiddleware
 from app.services.market.history_range_coordinator import OhlcvRangeResult
 
 
@@ -182,3 +184,79 @@ def test_ratio_sampling_stays_bounded_for_long_api_windows():
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     assert PairCompareService._ratio_sample_timeframe(start, start + timedelta(days=90), "1d") == "1m"
     assert PairCompareService._ratio_sample_timeframe(start, start + timedelta(days=3650), "1d") == "1h"
+    with pytest.raises(ValueError, match="150000"):
+        PairCompareService._ratio_sample_timeframe(start, start + timedelta(days=3650), "5m")
+
+
+@pytest.mark.asyncio
+async def test_compare_rejects_excessive_history_before_submitting_work():
+    compare = MagicMock()
+    service = ToolsAppService(object(), compare)
+    with pytest.raises(InvalidRequestError, match="150000"):
+        await service.compare_pairs(ComparePairsCommand(days=3650, timeframe="5m"))
+    compare.compare_pairs.assert_not_called()
+    assert service._validate_compare(ComparePairsCommand(days=3650, timeframe="1h")) == ("BTC", "ETH")
+
+
+@pytest.mark.asyncio
+async def test_tool_queue_rejects_excess_work_and_releases_timed_out_slots(monkeypatch):
+    from app.exceptions import AppError
+    from config import settings
+
+    monkeypatch.setattr(settings, "BLOCKING_TOOL_MAX_WORKERS", 1)
+    monkeypatch.setattr(settings, "TOOL_REQUEST_TIMEOUT_SECONDS", 0.15)
+    service = ToolsAppService(object(), object())
+    started = asyncio.Queue()
+    stopped = []
+
+    async def work():
+        started.put_nowait(True)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.append(True)
+
+    pending = [asyncio.create_task(service._shared_request(key, work)) for key in ("a", "b")]
+    for _ in pending:
+        await asyncio.wait_for(started.get(), 1)
+    with pytest.raises(AppError) as busy:
+        await service._shared_request("c", work)
+    assert busy.value.status_code == 429
+    errors = await asyncio.gather(*pending, return_exceptions=True)
+    assert [error.status_code for error in errors] == [504, 504]
+    assert stopped == [True, True]
+    assert await service._shared_request("c", lambda: asyncio.sleep(0, result={"ok": True})) == {"ok": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["compare_pairs", "dca_simulate"])
+async def test_tool_post_disconnect_stops_last_reader(endpoint):
+    service = ToolsAppService(object(), object())
+    started, stopped = asyncio.Event(), asyncio.Event()
+    request = {"type": "http.request", "body": b"{}"}
+    body = [request]
+
+    async def receive():
+        if body:
+            return body.pop()
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    async def work():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def handler(scope, read, send):
+        assert await read() == request
+        await service._shared_request("pending", work)
+
+    async def send(message):
+        pytest.fail(f"unexpected response after disconnect: {message}")
+
+    scope = {"type": "http", "method": "POST", "path": f"/api/v1/tools/{endpoint}"}
+    await asyncio.wait_for(MarketReadMiddleware(handler, 30)(scope, receive, send), 2)
+    await asyncio.wait_for(stopped.wait(), 1)
+    assert not service._reads.tasks

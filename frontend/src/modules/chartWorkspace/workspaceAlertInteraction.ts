@@ -1,14 +1,15 @@
 import { ref, shallowRef, watch, type Ref } from 'vue'
-import { registerWidgetAction } from '@luxalgo/vela/plugin'
+import { registerWidgetAction, type WidgetContext } from '@luxalgo/vela/plugin'
 import type { VelaWorkspace } from '@luxalgo/vela/workspace'
 import type { ResearchAlertResponse } from '@/modules/research/contracts'
 import { WorkspaceRenderer } from './chartPresentation'
-import { fromVela } from './provider'
+import { fromVela } from './marketIdentity'
 import { cw, formatNumber } from './locale'
 import type { PriceAlertGeometry } from './priceAlertLayer'
 import { finishedPriceAlert } from './priceAlertRules'
 
 type AlertPoint = { symbolId: string; price: number }
+let nextMenuId = 0
 export function createWorkspaceAlertInteraction(deps: {
   workspace: Ref<VelaWorkspace | undefined>; rulesForCell: (id: string) => ResearchAlertResponse[]
   roundPrice: (price: number, id: string) => number; busy: () => boolean; invalidate: () => void; attached: () => void
@@ -116,8 +117,11 @@ export function createWorkspaceAlertInteraction(deps: {
     else if (event.key === 'Enter' && target.tagName !== 'BUTTON') { event.preventDefault(); deps.editId(selectedId.value) }
   }
   function capture(event: MouseEvent) {
-    pending = undefined; pendingAlert = hit(event)?.alert.id
+    pending = undefined; pendingAlert = undefined
+    if (paused || disposed || deps.busy()) return
+    pendingAlert = hit(event)?.alert.id
     for (const cell of deps.workspace.value?.cells() ?? []) {
+      if (!cell.host.contains(event.target as Node)) continue
       const renderer = WorkspaceRenderer.forHost(cell.host)
       const price = renderer?.priceAtClient(event.clientX, event.clientY)
       if (price != null) { const symbolId = fromVela(cell.symbol); pending = { symbolId, price: deps.roundPrice(price, symbolId) }; deps.workspace.value?.setActiveCell(cell.id); break }
@@ -134,16 +138,21 @@ export function createWorkspaceAlertInteraction(deps: {
     window.addEventListener('pointerup', pointerUp, { capture: true })
     window.addEventListener('pointercancel', pointerCancel, { capture: true })
     window.addEventListener('keydown', keydown, { capture: true })
-    offMenu = ['context:body', 'context:price-axis'].map((target, index) => registerWidgetAction({
-      id: 'opentrading-price-alert-' + index, target: target as 'context:body' | 'context:price-axis',
+    // Vela registers actions globally. Cached workspaces must not overwrite
+    // each other's actions or reuse the last price clicked in another chart.
+    const menuId = ++nextMenuId
+    const available = (ctx: WidgetContext) => !disposed && !paused && !deps.busy() && ctx.host === host &&
+      !!pending && fromVela(ctx.symbol) === pending.symbolId
+    offMenu = (['context:body', 'context:price-axis'] as const).map((target, index) => registerWidgetAction({
+      id: `opentrading-price-alert-${menuId}-${index}`, target,
       get label() { return pending ? cw('addPriceAlertAt', { price: formatNumber(pending.price, 10) }) : cw('addPriceAlert') },
-      when: () => !!pending && !pendingAlert,
-      run: () => { void deps.add(pending) },
+      when: ctx => available(ctx) && !pendingAlert,
+      run: ctx => { if (available(ctx) && !pendingAlert) void deps.add(pending) },
     }))
     for (const target of ['context:body', 'context:price-axis'] as const) for (const action of ['edit', 'delete'] as const) {
-      offMenu.push(registerWidgetAction({ id: `opentrading-alert-${target}-${action}`, target,
-        get label() { return cw(action === 'edit' ? 'alertEdit' : 'alertDelete') }, when: () => !!pendingAlert,
-        run: () => { if (pendingAlert) action === 'edit' ? deps.editId(pendingAlert) : deps.removeId(pendingAlert) },
+      offMenu.push(registerWidgetAction({ id: `opentrading-alert-${menuId}-${target}-${action}`, target,
+        get label() { return cw(action === 'edit' ? 'alertEdit' : 'alertDelete') }, when: ctx => available(ctx) && !!pendingAlert,
+        run: ctx => { if (available(ctx) && pendingAlert) action === 'edit' ? deps.editId(pendingAlert) : deps.removeId(pendingAlert) },
       }))
     }
     offs.push(workspace.on('state:changed', project), workspace.on('cell:created', project))
@@ -156,7 +165,7 @@ export function createWorkspaceAlertInteraction(deps: {
     if (drag?.alert.id === id) cancelDrag()
     project()
   }
-  function pause() { paused = true; cancelDrag() }
+  function pause() { paused = true; pending = undefined; pendingAlert = undefined; cancelDrag() }
   function resume() { paused = false; project() }
   function dispose() {
     disposed = true; stop(); releaseDrag(); overlays.value = []

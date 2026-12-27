@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { registerRendererLayer } from '@luxalgo/vela/plugin'
 import { buildVolumeProfile, profileBarEnd, volumeProfileWindow, VOLUME_PROFILE_DEFAULTS, type VolumeProfile, type VolumeProfileSource } from './volumeProfile'
 import { periodDuration } from './replayModel'
@@ -12,12 +13,13 @@ registerRendererLayer({
   id: VOLUME_PROFILE_LAYER,
   placement: 'below-data',
   create: () => {
-    let canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D | null, memoKey = '', memoSource: VolumeProfileSource | undefined, profile: VolumeProfile | undefined
+    const layer = createCanvasLayer()
+    let memoKey = '', memoSource: VolumeProfileSource | undefined, profile: VolumeProfile | undefined
     return {
-      mount(element) { canvas = element; ctx = element.getContext('2d') },
+      mount: layer.mount,
       render({ data, bars, coords, scale, bounds, theme }) {
+        const ctx = layer.clear()
         if (!ctx) return
-        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height)
         const source = data as VolumeProfileSource | null
         if (!source || bounds.height <= 0 || !bars.length) { memoKey = ''; profile = undefined; return }
         const viewport = coords.visibleTimeRange()
@@ -28,7 +30,7 @@ registerRendererLayer({
         const inputs = { ...VOLUME_PROFILE_DEFAULTS, ...source.inputs }
         const rows = Math.max(2, Math.min(400, Number(inputs.rows) || VOLUME_PROFILE_DEFAULTS.rows))
         const actual=inputs.profileSource==='trades'
-        const drawNote=(message:string)=>{if(!ctx)return;ctx.save();ctx.scale(coords.dpr,coords.dpr);ctx.font=`11px ${theme.fontFamily}`;ctx.fillStyle=theme.textColor;ctx.fillText(message,8,bounds.top+bounds.height-8);ctx.restore()}
+        const drawNote=(message:string)=>{saveLayerContext(ctx, coords);ctx.font=`11px ${theme.fontFamily}`;ctx.fillStyle=theme.textColor;ctx.fillText(message,8,bounds.top+bounds.height-8);ctx.restore()}
         if(actual){
           const selected=tick?source.bars.slice(Math.max(0,Math.ceil(logical.from)),Math.floor(logical.to)+1):source.bars.filter(bar=>bar.time>=range.from&&bar.time<range.to)
           if(!selected.length){source.profileFor?.([]);drawNote(cw('profileTradesempty'));return}
@@ -44,8 +46,7 @@ registerRendererLayer({
         if (!profile || profile.maxVolume <= 0) return
         const dpr = coords.dpr, left = 8, maxWidth = Math.max(0, coords.width - left) * Math.max(.05, Math.min(.9, Number(inputs.widthPct) / 100))
         const pixel = (value: number) => Math.round(value * dpr) / dpr
-        ctx.save(); ctx.scale(dpr, dpr)
-        ctx.beginPath(); ctx.rect(0, bounds.top, coords.width, bounds.height); ctx.clip()
+        saveLayerContext(ctx, coords, bounds)
         for (const [index, row] of profile.rows.entries()) {
           const total = row.up + row.down
           if (total <= 0) continue

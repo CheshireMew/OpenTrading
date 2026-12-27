@@ -5,10 +5,10 @@
         <header><strong>{{ cw(title) }}</strong><button class="app-icon-button" type="button" :aria-label="cw('close')" @click="open = false"><XMarkIcon class="h-4 w-4" /></button></header>
         <input ref="searchInput" v-model="query" class="app-control" type="search" maxlength="128" :aria-label="cw('searchSymbolHint')" :placeholder="cw('searchSymbolHint')" @keydown.enter="selectFirst" />
         <div class="symbol-filters">
-          <button v-for="filter in filters" :key="filter.value" type="button" class="app-segment-button" :class="{ 'is-active': market === filter.value }" :aria-pressed="market === filter.value" @click="market = filter.value">{{ cw(filter.label) }}</button>
+          <button v-for="filter in filters" :key="filter.value" type="button" class="app-segment-button" :class="{ 'is-active': market === filter.value }" :aria-pressed="market === filter.value" @click="market = filter.value">{{ filter.value === 'hyperliquid' ? 'Hyperliquid' : cw(filter.label) }}</button>
         </div>
-        <div class="symbol-results">
-          <button v-for="item in results" :key="item.id" type="button" @pointerenter="emit('preload',item.id)" @focus="emit('preload',item.id)" @click="pick(item.id)">
+        <div ref="resultList" class="symbol-results" @scroll.passive="revealMore">
+          <button v-for="(item, index) in results" :key="item.id" type="button" @pointerenter="emit('preload',item.id)" @focus="focusResult(item.id, index)" @click="pick(item.id)">
             <strong>{{ symbolName(item) }}</strong><small>{{ workspaceMarketLabel(item.id) }}</small>
           </button>
           <p v-if="!results.length && !searching && !searchError">{{ cw('noSymbols') }}</p>
@@ -28,14 +28,22 @@ import { readPreferences, rememberPreferences } from '@/composables/rememberPref
 import type { ChartSymbol } from '@/modules/chartWorkspace/api'
 import { chartApi } from '@/modules/chartWorkspace/api'
 import { cw, workspaceMarketLabel, symbolName } from '@/modules/chartWorkspace/locale'
-import { isOnchainAddressQuery, searchChartSymbols } from '@/modules/chartWorkspace/symbolSearch'
+import { isOnchainAddressQuery, matchesSymbolMarket, searchChartSymbols } from '@/modules/chartWorkspace/symbolSearch'
 
 const props = defineProps<{ symbols: ChartSymbol[]; title: 'addWatch' | 'switchSymbol' | 'addComparison'; initialQuery?: string }>()
 const open = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ select: [id: string]; preload: [id: string]; discovered: [symbols: ChartSymbol[]] }>()
 const query = ref('')
 const market = ref('all')
-rememberPreferences('symbol-picker', { market }, { market: value => ['all', 'spot', 'usdm', 'stock', 'etf', 'alpha', 'web3', 'index', 'fx', 'commodity'].includes(value) })
+const filters = [
+  { value: 'all', label: 'all' }, { value: 'spot', label: 'spot' }, { value: 'usdm', label: 'perpetual' },
+  { value: 'delivery', label: 'delivery' },
+  { value: 'hyperliquid', label: 'Hyperliquid' }, { value: 'stock', label: 'stock' }, { value: 'etf', label: 'etf' },
+  { value: 'alpha', label: 'alpha' }, { value: 'web3', label: 'web3' }, { value: 'index', label: 'index' },
+  { value: 'fx', label: 'fx' }, { value: 'commodity', label: 'commodity' },
+]
+const validFilter = (value: unknown) => filters.some(filter => filter.value === value)
+rememberPreferences('symbol-picker', { market }, { market: validFilter })
 const searchInput = ref<HTMLInputElement>()
 const remote = ref<ChartSymbol[]>([]), searching = ref(false), searchError = ref(false)
 const searchAttempt = ref(0)
@@ -43,18 +51,36 @@ watch(() => [open.value, props.initialQuery] as const, ([visible, seed], previou
   if (!visible) return
   if (!previous?.[0]) {
     const saved = readPreferences('symbol-picker').market
-    if (typeof saved === 'string' && ['all', 'spot', 'usdm', 'stock', 'etf', 'alpha', 'web3', 'index', 'fx', 'commodity'].includes(saved)) market.value = saved
+    if (typeof saved === 'string' && validFilter(saved)) market.value = saved
     query.value = seed ?? ''
   }
   else if (seed !== undefined) query.value = seed
 }, { immediate: true })
-const filters = [{ value: 'all', label: 'all' }, { value: 'spot', label: 'spot' }, { value: 'usdm', label: 'perpetual' }, { value: 'stock', label: 'stock' }, { value: 'etf', label: 'etf' }, { value: 'alpha', label: 'alpha' }, { value: 'web3', label: 'web3' }, { value: 'index', label: 'index' }, { value: 'fx', label: 'fx' }, { value: 'commodity', label: 'commodity' }]
-const results = computed(() => searchChartSymbols(props.symbols, query.value, item => workspaceMarketLabel(item.id), remote.value)
-  .filter(item => market.value === 'all' || item.market === market.value).slice(0, 100))
+const resultList = ref<HTMLDivElement>()
+const pageSize = 100
+const visibleCount = ref(pageSize)
+watch([open, query, market], () => {
+  visibleCount.value = pageSize
+  if (resultList.value) resultList.value.scrollTop = 0
+})
+const matches = computed(() => {
+  const ranked = searchChartSymbols(props.symbols, query.value, item => workspaceMarketLabel(item.id), remote.value)
+  return ranked.filter(item => matchesSymbolMarket(item, market.value))
+})
+const results = computed(() => market.value === 'hyperliquid' ? matches.value : matches.value.slice(0, visibleCount.value))
+function revealMore() {
+  const list = resultList.value
+  if (list && results.value.length < matches.value.length && list.scrollHeight - list.scrollTop - list.clientHeight < 160)
+    visibleCount.value += pageSize
+}
+function focusResult(id: string, index: number) {
+  if (index === results.value.length - 1 && results.value.length < matches.value.length) visibleCount.value += pageSize
+  emit('preload', id)
+}
 const { dialogRef } = useModalDialog(open, () => { open.value = false }, searchInput)
 watch([open, query, market, searchAttempt], ([isOpen, text, category], _, cleanup) => {
   remote.value = []; searching.value = false; searchError.value = false
-  if (!isOpen || !text.trim() || !(isOnchainAddressQuery(text)||['all','stock','etf'].includes(category)&&!/^0x/i.test(text.trim()))) return
+  if (!isOpen || !text.trim() || category === 'hyperliquid' || !(isOnchainAddressQuery(text)||['all','stock','etf'].includes(category)&&!/^0x/i.test(text.trim()))) return
   const abort = new AbortController()
   searching.value = true
   const timer = setTimeout(() => {

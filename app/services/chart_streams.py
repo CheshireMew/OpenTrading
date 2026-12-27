@@ -12,6 +12,12 @@ from app.services.chart_gold_reference import GOLD_REFERENCE_ID
 from app.services.market.stream_metrics import StreamMetrics
 from app.services.chart_feeds import ChartFeeds
 
+BINANCE_STREAMS = {
+    "spot": "wss://stream.binance.com:9443/ws",
+    "usdm": "wss://fstream.binance.com/market/ws",
+    "coinm": "wss://dstream.binance.com/ws",
+}
+
 
 class MarketStreamManager:
     def __init__(self, feeds: ChartFeeds, ticks, resolve, bars):
@@ -92,13 +98,32 @@ class MarketStreamManager:
                     )
                     last_status = status
             dropped = 0
+            waiting = []
             for q in list(listeners):
                 if q.full():
+                    if q in self.alert_queues:
+                        waiting.append(q)
+                        continue
                     q.get_nowait()
                     dropped += 1
                 q.put_nowait(message)
             if kind == "bar" and payload.get("live") and payload.get("observed_at"):
                 metrics.observe(received_at - payload["observed_at"], dropped=dropped)
+            return waiting, message
+
+        async def publish(kind, **payload):
+            # Charts may coalesce. Price alerts need every crossing, in order.
+            # Pause the source when a consumer falls behind, without spawning
+            # an unbounded task per tick. Unsubscribing releases a stalled feed.
+            waiting, message = emit(kind, **payload)
+            for queue in waiting:
+                while queue in listeners:
+                    try:
+                        async with asyncio.timeout(1):
+                            await queue.put(message)
+                        break
+                    except TimeoutError:
+                        continue
 
         while True:
             try:
@@ -107,20 +132,18 @@ class MarketStreamManager:
                     await self.ticks.pump(key, timeframe, emit)
                     return
                 if custom_source(info, timeframe) is not None:
-                    await pump_custom_bars(self, info, timeframe, emit)
+                    await pump_custom_bars(self, info, timeframe, publish)
                     return
                 if info.market in {"alpha", "web3"}:
                     stream_url = self.feeds.onchain.stream_url(info, timeframe)
-                elif info.exchange == "binance" and info.market in {"spot", "usdm"}:
-                    host = (
-                        "wss://stream.binance.com:9443/ws"
-                        if info.market == "spot"
-                        else "wss://fstream.binance.com/market/ws"
-                    )
+                elif info.exchange == "hyperliquid":
+                    stream_url = self.feeds.hyperliquid.stream_url
+                elif info.exchange == "binance" and info.market in BINANCE_STREAMS:
+                    host = BINANCE_STREAMS[info.market]
                     stream_url = f"{host}/{info.symbol.lower()}@kline_{timeframe}"
                 else:
                     stream_url = None
-                emit(
+                await publish(
                     "status",
                     status="connecting"
                     if stream_url
@@ -145,7 +168,7 @@ class MarketStreamManager:
                                 else data.observed_at
                             )
                         )
-                        emit("bar", live=polling_quote, observed_at=observed_at, bar=bar.model_dump())
+                        await publish("bar", live=polling_quote, observed_at=observed_at, bar=bar.model_dump())
                         last_open = bar.time
                     if not cursor or len(data.bars) < 1000:
                         break
@@ -162,6 +185,16 @@ class MarketStreamManager:
                 # Binance moved USD-M klines to /market in April 2026. The old
                 # socket can accept the connection without delivering any bars.
                 async with self.feeds.http.websocket(stream_url) as stream:
+                    if info.exchange == "hyperliquid":
+                        live = False
+                        async for bar, observed_at in self.feeds.hyperliquid.candles(stream, info, timeframe):
+                            if not live:
+                                await publish("status", status="live")
+                                live = True
+                            if bar is not None and (last_open is None or bar.time >= last_open):
+                                last_open = bar.time
+                                await publish("bar", live=True, observed_at=observed_at, bar=bar.model_dump())
+                        continue
                     if info.market in {"alpha", "web3"}:
                         await stream.send(
                             json.dumps(
@@ -171,10 +204,10 @@ class MarketStreamManager:
                     # A quiet pair can go longer than 30 seconds without a
                     # trade. Transport ping/pong detects broken connections;
                     # silence alone must not force another REST/bootstrap loop.
-                    binance_klines = info.exchange == "binance" and info.market in {"spot", "usdm"}
+                    binance_klines = info.exchange == "binance" and info.market in BINANCE_STREAMS
                     live = binance_klines
                     if live:
-                        emit("status", status="live")
+                        await publish("status", status="live")
                     while True:
                         raw = (
                             await stream.recv() if binance_klines else await asyncio.wait_for(stream.recv(), timeout=30)
@@ -184,12 +217,12 @@ class MarketStreamManager:
                         row = event.get("k")
                         if row:
                             if not live:
-                                emit("status", status="live")
+                                await publish("status", status="live")
                                 live = True
                             last_open = int(row["ot"] if "ot" in row else row["t"])
                             close_time = int(row["ct"]) if "ct" in row else int(row["T"]) + 1
                             observed_at = int(event.get("E") or time.time() * 1000)
-                            emit(
+                            await publish(
                                 "bar",
                                 live=True,
                                 observed_at=observed_at,
@@ -211,10 +244,10 @@ class MarketStreamManager:
                 logger.warning(
                     "market_stream_reconnect symbol=%s timeframe=%s cause=%s", key, timeframe, type(exc).__name__
                 )
-                emit("status", status="polling", error=str(exc))
+                await publish("status", status="polling", error=str(exc))
                 try:
                     for bar in (await self.bars(key, timeframe, limit=2)).bars:
-                        emit("bar", bar=bar.model_dump())
+                        await publish("bar", bar=bar.model_dump())
                 except Exception:
-                    emit("status", status="offline")
+                    await publish("status", status="offline")
                 await asyncio.sleep(5)

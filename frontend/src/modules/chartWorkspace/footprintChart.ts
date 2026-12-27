@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import { profileSummary } from './profileEngine'
 import {registerChartType,registerRendererLayer,registerNativeIndicator,type SettingsRowDescriptor} from '@luxalgo/vela/plugin'
 import {FootprintEngine,footprintChannel,type FootprintData} from './footprintEngine'
@@ -52,13 +53,12 @@ registerNativeIndicator({type:FOOTPRINT_STATS,get title(){return label('Table')}
   return profileSummary(footprintChannel, true)
 }})
 registerRendererLayer({id:FOOTPRINT_STATS,placement:'above-data',create:()=>{
-  let canvas:HTMLCanvasElement,ctx:CanvasRenderingContext2D|null
-  return {mount(element){canvas=element;ctx=element.getContext('2d')},render({data,bars,coords,bounds,theme}){
-    if(!ctx)return
-    const c=ctx;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,canvas.width,canvas.height)
+  const layer = createCanvasLayer()
+  return {mount: layer.mount,render({data,bars,coords,bounds,theme}){
+    const c = layer.clear(); if (!c) return
     const source=data as FootprintData|undefined;if(!source?.active||source.settings.summary!=='table')return
     const metrics=footprintMetrics(source.settings.tableMetrics==='extended'),height=Math.max(9,bounds.height/metrics.length),fontSize=Math.max(8,Math.min(11,height-2)),header=133,view=coords.visibleLogicalRange(),first=Math.max(0,Math.floor(view.from)-1),last=Math.min(bars.length-1,Math.ceil(view.to)+1),pitch=coords.pxPerBar()
-    c.save();c.scale(coords.dpr,coords.dpr);c.beginPath();c.rect(0,bounds.top,coords.width,bounds.height);c.clip();c.font=`${fontSize}px Arial,"Microsoft YaHei",sans-serif`;c.textBaseline='middle'
+    saveLayerContext(c, coords, bounds);c.font=`${fontSize}px Arial,"Microsoft YaHei",sans-serif`;c.textBaseline='middle'
     c.fillStyle=theme.background;c.globalAlpha=.98;c.fillRect(0,bounds.top,coords.width,bounds.height)
     for(const [index,metric] of metrics.entries()){
       const top=bounds.top+index*height,y=top+height/2;c.globalAlpha=.5;c.strokeStyle=theme.borderColor;c.lineWidth=1;c.beginPath();c.moveTo(0,top);c.lineTo(coords.width,top);c.stroke()
@@ -75,20 +75,19 @@ registerRendererLayer({id:FOOTPRINT_STATS,placement:'above-data',create:()=>{
   }}
 }})
 registerRendererLayer({id:'footprint',placement:'above-data',repaintOnCursor:true,create:()=>{
-  let canvas:HTMLCanvasElement,ctx:CanvasRenderingContext2D|null
+  const layer = createCanvasLayer()
   let zoneBars:readonly unknown[]|undefined,zoneRevision=-1,zoneTail='',zones:ReturnType<typeof footprintZones>=[]
   const extrema=new WeakMap<Footprint,{minBuy:number;maxBuy:number;minSell:number;maxSell:number;minDelta:number;maxDelta:number;minTotal:number;maxTotal:number}>()
-  return {mount(element){canvas=element;ctx=element.getContext('2d')},
+  return {mount: layer.mount,
     modulateBase({priceStyle}){return priceStyle==='footprint'?{candleBodyScale:.09,candleBodyAlpha:.75}:null},
     render({bars,data,coords,scale,bounds,priceStyle,theme,cursor}){
-      if(!ctx)return
-      const c=ctx;c.setTransform(1,0,0,1,0,0);c.clearRect(0,0,canvas.width,canvas.height)
+      const c = layer.clear(); if (!c) return
       if(priceStyle!=='footprint')return
       const source=data as FootprintData|undefined
       if(!source?.active)return
       const visible=coords.visibleLogicalRange();source.onFrame(bars,visible.from,visible.to)
       const first=Math.max(0,Math.floor(visible.from)-1),last=Math.min(bars.length-1,Math.ceil(visible.to)+1),pitch=coords.pxPerBar(),half=Math.max(.5,pitch*.43),gap=Math.min(3,pitch*.08),options=source.settings
-      c.save();c.scale(coords.dpr,coords.dpr);c.beginPath();c.rect(0,bounds.top,coords.width,bounds.height);c.clip();c.font=`${options.fontSize}px Arial,"Microsoft YaHei",sans-serif`;c.textBaseline='middle'
+      saveLayerContext(c, coords, bounds);c.font=`${options.fontSize}px Arial,"Microsoft YaHei",sans-serif`;c.textBaseline='middle'
       const y=(price:number)=>coords.priceToY(price,scale,bounds)
       if(options.showStacked&&pitch>=8){
         const tail=bars[bars.length-1],tailKey=`${bars.length}:${tail?.time}:${tail?.high}:${tail?.low}`

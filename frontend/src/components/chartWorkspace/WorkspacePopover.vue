@@ -8,6 +8,7 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onBeforeUnmount, onDeactivated, ref } from 'vue'
 import IconDots from '@tabler/icons-vue/icons/IconDots'
+import { placeControlPopover } from '@/modules/chartWorkspace/controlPopover'
 defineProps<{ label: string }>()
 const surface = ref<HTMLDetailsElement>()
 const expanded = ref(false)
@@ -23,11 +24,7 @@ defineExpose({ close })
 function place() {
   const trigger = surface.value?.querySelector('summary')?.getBoundingClientRect()
   if (!surface.value?.open || !trigger || !panel) return
-  const width = panel.offsetWidth, height = panel.offsetHeight
-  const below = window.innerHeight - trigger.bottom - 8, above = trigger.top - 8
-  const top = height > below && above > below ? trigger.top - height - 5 : trigger.bottom + 5
-  panel.style.left = Math.max(8, Math.min(trigger.left, window.innerWidth - width - 8)) + 'px'
-  panel.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px'
+  placeControlPopover(panel, trigger)
 }
 async function toggled() {
   expanded.value = !!surface.value?.open

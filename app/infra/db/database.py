@@ -13,8 +13,11 @@ from config.settings import AppSettings
 
 class DatabaseRuntime:
     def __init__(self, *, database_url: str, source: str, connect_timeout: int = 3,
-                 archive_root: Path | None = None) -> None:
+                 archive_root: Path | None = None, runtime_root: Path | None = None,
+                 default_exchange: str = "binance") -> None:
         self.database_url = database_url
+        self.runtime_root = runtime_root
+        self.default_exchange = default_exchange
         self.source = source
         sqlite_file = make_url(database_url).database if database_url.startswith("sqlite") else None
         self.archive_root = archive_root or (
@@ -102,6 +105,8 @@ def build_database_runtime(app_settings: AppSettings) -> DatabaseRuntime:
         database_url=database_url,
         source=source,
         connect_timeout=app_settings.DATABASE_CONNECT_TIMEOUT,
+        runtime_root=app_settings.RUNTIME_ROOT_DIR,
+        default_exchange=app_settings.EXCHANGE_ID,
         archive_root=(app_settings.KLINE_ARCHIVE_DIR if not database_url.startswith("sqlite")
                       or "KLINE_ARCHIVE_DIR" in app_settings.model_fields_set else None),
     )

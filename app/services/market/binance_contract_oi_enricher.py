@@ -9,6 +9,7 @@ from app.domain.market.math import percentage_change
 from config import settings
 
 from .binance_numbers import safe_float
+from .binance_market_normalizers import normalize_open_interest_stats
 from app.infra.ttl_cache import TtlMemoryCache
 
 if TYPE_CHECKING:
@@ -31,6 +32,41 @@ class BinanceContractOpenInterestEnricher:
 
     async def load_changes(self, rows: list[dict[str, Any]]) -> dict[str, dict[str, float | None]]:
         return await self.load_symbols(self.candidate_symbols(rows))
+
+    async def monitor_change(self, symbol: str) -> float | None:
+        """Use the board's validated hourly series without its ranking cutoff."""
+        cached = self._cache.get(symbol)
+        if cached and cached.get("oi_change_24h_pct") is not None:
+            return cached["oi_change_24h_pct"]
+        raw = await self.usdm.client.get_json(
+            "/futures/data/openInterestHist", params={"symbol": symbol, "period": "1h", "limit": 25}, ttl=60,
+        )
+        items = normalize_open_interest_stats("usdm", raw)["items"]
+        if not self._fresh(items):
+            return None
+        summary = self._summarize_open_interest_change(items)
+        if summary:
+            self._cache.set(symbol, summary)
+        return summary.get("oi_change_24h_pct")
+
+    async def monitor_intrahour_change(self, symbol: str) -> float | None:
+        """A sparse hourly series may still have a recent exact 24h pair."""
+        raw = await self.usdm.client.get_json(
+            "/futures/data/openInterestHist", params={"symbol": symbol, "period": "5m", "limit": 301},
+            use_cache=False,
+        )
+        items = normalize_open_interest_stats("usdm", raw)["items"]
+        by_time = {row["timestamp"]: row for row in items if row.get("timestamp")}
+        for stamp in sorted(by_time, reverse=True):
+            latest = by_time[stamp]
+            if not self._fresh([latest]):
+                continue
+            earlier = by_time.get(stamp - 86_400_000)
+            if earlier:
+                change = self._change_pct([earlier, latest], 24)
+                if change is not None:
+                    return change
+        return None
 
     async def load_symbols(self, symbols: list[str]) -> dict[str, dict[str, float | None]]:
         """Explicit candidates must not inherit leaderboard limits."""

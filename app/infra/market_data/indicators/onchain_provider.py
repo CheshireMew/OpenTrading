@@ -93,20 +93,8 @@ class OnchainProvider(BaseIndicatorProvider):
         return results
 
     async def fetch_data(self) -> List[Dict[str, Any]]:
-        results = []
-        
-        # 算力, 难度, 稳定币市值
-        tasks = [
-            self._fetch_mempool_data(),
-            self._fetch_defillama_stablecoins()
-        ]
-        
-        res = await asyncio.gather(*tasks, return_exceptions=True)
-        for r in res:
-            if isinstance(r, list):
-                results.extend(r)
-                
-        return results
+        return await self.collect(self._fetch_mempool_data(), self._fetch_defillama_stablecoins())
+
 
 if __name__ == "__main__":
     async def main():

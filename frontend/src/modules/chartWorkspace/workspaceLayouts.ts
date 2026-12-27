@@ -19,6 +19,30 @@ export function createWorkspaceLayouts(deps: {
   const layouts = ref<WorkspaceDocument[]>([]), layoutId = ref('default'), saveStatus = ref('saved')
   const managing = ref(false)
   let restoring = false, disposed = false, ready = false, selectionEpoch = 0
+  let initialView: LayoutData | undefined
+  // Capture once, before the first interactive frame. Keep this baseline
+  // through failed reads and retries, including debounced chart gestures.
+  function beginRestore() {
+    if (!ready && !disposed && !initialView) initialView = copy(deps.snapshot() ?? {})
+  }
+  // A new chart has no viewport until its first bars arrive. That automatic
+  // range must not overwrite the saved market or count as a pan/zoom.
+  let viewportTouched = false
+  function alignInitialViewport(live: LayoutData) {
+    const charts = initialView?.state?.charts as LayoutData[] | undefined
+    if (!charts || viewportTouched) return
+    for (const cell of live.state?.charts ?? []) {
+      const base = charts.find(item => item.id === cell.id)
+      if (base?.ext && cell.ext && base.symbol === cell.symbol && base.timeframe === cell.timeframe) {
+        base.ext['opentrading.viewport'] = cell.ext['opentrading.viewport']
+      }
+    }
+  }
+  function beginViewportEdit() {
+    if (ready || disposed || !initialView || viewportTouched) return
+    alignInitialViewport(copy(deps.snapshot() ?? {}))
+    viewportTouched = true
+  }
   let writes = Promise.resolve()
   const pending = new Map<string, LayoutData>(), observed = new Map<string, LayoutData>()
   const bases = new Map<string, WorkspaceDocument | undefined>()
@@ -125,20 +149,29 @@ export function createWorkspaceLayouts(deps: {
     }
     await enqueue(layoutId.value)
   }
+  async function recoverDraft(id: string, selected?: WorkspaceDocument) {
+    const local = await readDraft<LayoutDraft>('layout:' + id)
+    if (!local?.pending) return
+    const base = local.base ?? (local.version === selected?.version ? selected.data : local.version > 0
+      ? (await chartApi.document('layouts', id, local.version)).data : {})
+    return mergeLayout(base, local.data, selected?.data ?? {})
+  }
   async function switchLayout(id: string) {
     const epoch = ++selectionEpoch
     await saveNow()
     try {
       const documents = await chartApi.documents('layouts'), selected = documents.find(item => item.id === id)
       if (!selected || disposed || epoch !== selectionEpoch) return
+      const recovered = pending.has(id) ? undefined : await recoverDraft(id, selected)
+      if (disposed || epoch !== selectionEpoch) return
       finishViewport()
       const local = pending.get(id)
-      const merged = local ? mergeLayout(baseDocument(id)?.data ?? {}, local, selected.data) : selected.data
+      const merged = local ? mergeLayout(baseDocument(id)?.data ?? {}, local, selected.data) : recovered ?? selected.data
       layouts.value = documents
       layoutId.value = id
       restore(merged)
-      if (local) { pending.set(id, merged); bases.set(id, selected); schedule(id) }
-      saveStatus.value = local ? 'saving' : 'saved'
+      if (local || recovered) { pending.set(id, copy(merged)); bases.set(id, selected); schedule(id) }
+      saveStatus.value = local || recovered ? 'saving' : 'saved'
       await writeDraft('last-layout', id)
     } catch (error) { if (!disposed && epoch === selectionEpoch) deps.onError(error) }
   }
@@ -168,26 +201,31 @@ export function createWorkspaceLayouts(deps: {
     if (disposed) return
     const selected = layouts.value.find(item => item.id === last) ?? layouts.value[0]
     layoutId.value = selected?.id ?? 'default'
-    const id = layoutId.value, local = await readDraft<LayoutDraft>('layout:' + id)
+    const id = layoutId.value, recovered = await recoverDraft(id, selected)
     if (disposed) return
-    let data = selected?.data
-    if (local?.pending) {
-      const base = local.base ?? (local.version === selected?.version ? selected.data : local.version > 0
-        ? (await chartApi.document('layouts', id, local.version)).data : {})
-      if (disposed) return
-      data = mergeLayout(base, local.data, data ?? {})
-    }
-    if (data) restore(data)
-    else observed.set(id, copy(deps.snapshot() ?? {}))
+    let data = recovered ?? selected?.data
     // A first launch/import can select a fallback without switchLayout(). That
     // selection must survive other layouts being updated before the next launch.
     await writeDraft('last-layout', id)
     if (disposed) return
+    // Read after the last await. Applying the layout and enabling capture
+    // must be atomic with respect to edits made while storage was busy.
+    const live = copy(deps.snapshot() ?? {})
+    alignInitialViewport(live)
+    const edited = initialView && !sameLayout(initialView, live)
+    if (edited) {
+      data = data ? mergeLayout(initialView, live, migrateWorkspaceState(copy(data))) : live
+    }
+    if (data && !sameLayout(live, data)) restore(data)
+    else observed.set(id, live)
+    initialView = undefined
     ready = true
-    if (local?.pending && data) {
-      pending.set(id, copy(data))
+    if ((recovered || edited) && data) {
+      const merged = copy(observed.get(id) ?? data)
+      pending.set(id, merged)
       bases.set(id, selected)
       saveStatus.value = 'saving'
+      await draft(id, merged, true).catch(deps.onError)
       await enqueue(id)
     }
   }
@@ -275,5 +313,5 @@ export function createWorkspaceLayouts(deps: {
     // new revision or overwrite another window's more recent preferences.
     for (const id of pending.keys()) void enqueue(id)
   }
-  return { layouts, layoutId, saveStatus, managing, renameLayout, deleteLayout, dirty, viewportDirty, saveNow, saveAsLayout, switchLayout, initialize, refreshSynced, dispose }
+  return { layouts, layoutId, saveStatus, managing, renameLayout, deleteLayout, dirty, viewportDirty, saveNow, saveAsLayout, switchLayout, beginRestore, beginViewportEdit, initialize, refreshSynced, dispose }
 }

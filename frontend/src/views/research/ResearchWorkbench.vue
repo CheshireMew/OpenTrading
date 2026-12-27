@@ -160,7 +160,14 @@
                   <label class="block min-w-0"><span class="label">{{ t('research.invalidationPrice') }}</span><input v-model="editItem.invalidationPrice" class="app-control" inputmode="decimal" :aria-label="t('research.invalidationPrice')" :placeholder="t('research.invalidationPrice')" /></label>
                   <label class="block min-w-0"><span class="label">{{ t('research.tags') }}</span><input v-model.trim="editItem.tags" class="app-control" :aria-label="t('research.tagsPlaceholder')" :placeholder="t('research.tagsPlaceholder')" /></label>
                 </div>
-                <button type="submit" class="app-button-primary" :disabled="saving"><AppActionLabel :busy="saving" :idle="t('research.saveThesis')" :pending="t('research.saving')" /></button>
+                <div v-if="draftConflict" role="alert" class="space-y-2">
+                  <strong>{{ t('research.newRevision') }}</strong>
+                  <p class="whitespace-pre-wrap break-words">{{ activeItem.thesis }}</p>
+                  <p>{{ t('research.targetPrice') }} {{ activeItem.targetPrice ?? '—' }} · {{ t('research.invalidationPrice') }} {{ activeItem.invalidationPrice ?? '—' }} · {{ (activeItem.tags || []).join(', ') }}</p>
+                  <button type="button" class="app-button-secondary" @click="resolveDraft(false)">{{ t('research.useLatest') }}</button>
+                  <button type="button" class="app-button-secondary" @click="resolveDraft(true)">{{ t('research.keepDraft') }}</button>
+                </div>
+                <button type="submit" class="app-button-primary" :disabled="saving || draftConflict"><AppActionLabel :busy="saving" :idle="t('research.saveThesis')" :pending="t('research.saving')" /></button>
               </form>
             </div>
 
@@ -183,7 +190,7 @@
                   <label class="block min-w-0"><span class="label">{{ t('research.noteTitle') }}</span><input v-model.trim="noteForm.title" class="app-control" :aria-label="t('research.noteTitle')" :placeholder="t('research.noteTitle')" maxlength="240" /></label>
                 </div>
                 <label class="block min-w-0"><span class="label">{{ t('ui.noteBody') }}</span><textarea v-model.trim="noteForm.content" class="app-control min-h-28 w-full" :aria-label="t('research.noteContent')" :placeholder="t('research.noteContent')" maxlength="100000" /></label>
-                <button type="submit" class="app-button-primary" :disabled="saving || !noteForm.title">{{ t('research.addNote') }}</button>
+                <button type="submit" class="app-button-primary" :disabled="saving || draft.notePending || !noteForm.title">{{ t('research.addNote') }}</button>
               </form>
               <article v-for="note in itemNotes" :key="note.id" class="border p-4 dark:border-slate-700" style="border-color:var(--app-border)">
                 <div class="flex items-start justify-between gap-3">
@@ -230,7 +237,7 @@
                   <label class="flex items-center gap-2"><input v-model="alertForm.windows" type="checkbox" /> {{ t('research.windowsNotification') }}</label>
                   <label class="flex items-center gap-2">{{ t('research.cooldown') }} <input v-model.number="alertForm.cooldownMinutes" type="number" min="0" max="43200" class="app-control w-24" /></label>
                 </div>
-                <button type="submit" class="app-button-primary" :disabled="saving || !alertForm.name || alertForm.threshold === ''">{{ t('research.addAlert') }}</button>
+                <button type="submit" class="app-button-primary" :disabled="saving || draft.alertPending || !alertForm.name || alertForm.threshold === ''">{{ t('research.addAlert') }}</button>
               </form>
               <article v-for="alert in itemAlerts" :key="alert.id" class="border p-4 dark:border-slate-700" style="border-color:var(--app-border)">
                 <div class="flex items-start justify-between gap-3">
@@ -317,15 +324,51 @@ const tabs = ['journal', 'alerts', 'timeline'] as const
 
 const emptyItemForm = () => ({ symbol: '', assetClass: 'crypto' as 'crypto' | 'index', displayName: '', thesis: '', targetPrice: '', invalidationPrice: '', tags: '' })
 const itemForm = reactive(emptyItemForm())
-const editItem = reactive({ thesis: '', targetPrice: '', invalidationPrice: '', tags: '' })
-const noteForm = reactive({ kind: 'update' as 'thesis' | 'update' | 'review' | 'decision', title: '', content: '' })
+const noteDefaults = reactive({ kind: 'update' as 'thesis' | 'update' | 'review' | 'decision', title: '', content: '' })
 const alertMetrics = ['price', 'price_change_24h', 'breakout_score', 'funding_rate_pct', 'oi_change_1h_pct', 'rsi'] as const
 const alertOperators = ['gt', 'gte', 'lt', 'lte', 'crosses_above', 'crosses_below', 'between', 'outside'] as const
-const alertForm = reactive({ name: '', metric: 'price', operator: 'crosses_above', threshold: '' as string | number, secondaryThreshold: '' as string | number, cooldownMinutes: 60, windows: false })
-rememberPreferences('research-workbench', { activeTab, noteKind: toRef(noteForm, 'kind'), alertMetric: toRef(alertForm, 'metric'), alertOperator: toRef(alertForm, 'operator'), alertCooldown: toRef(alertForm, 'cooldownMinutes'), alertWindows: toRef(alertForm, 'windows') }, {
+const alertDefaults = reactive({ name: '', metric: 'price', operator: 'crosses_above', threshold: '' as string | number, secondaryThreshold: '' as string | number, cooldownMinutes: 60, windows: false })
+rememberPreferences('research-workbench', { activeTab, noteKind: toRef(noteDefaults, 'kind'), alertMetric: toRef(alertDefaults, 'metric'), alertOperator: toRef(alertDefaults, 'operator'), alertCooldown: toRef(alertDefaults, 'cooldownMinutes'), alertWindows: toRef(alertDefaults, 'windows') }, {
   activeTab: value => tabs.includes(value), noteKind: value => ['thesis', 'update', 'review', 'decision'].includes(value),
   alertMetric: value => (alertMetrics as readonly string[]).includes(value), alertOperator: value => (alertOperators as readonly string[]).includes(value),
   alertCooldown: value => value >= 0 && value <= 10080,
+})
+
+const thesisFields = (row?: ResearchWatchItemResponse | null) => ({
+  thesis: row?.thesis || '',
+  targetPrice: row?.targetPrice == null ? '' : String(row.targetPrice),
+  invalidationPrice: row?.invalidationPrice == null ? '' : String(row.invalidationPrice),
+  tags: (row?.tags || []).join(', '),
+})
+const makeDraft = (row: ResearchWatchItemResponse | null) => reactive({
+  base: row, edit: thesisFields(row), notePending: false, alertPending: false, note: { ...noteDefaults }, alert: { ...alertDefaults },
+})
+const drafts = new Map<string, ReturnType<typeof makeDraft>>()
+const draft = ref(makeDraft(null))
+const editItem = computed(() => draft.value.edit)
+const noteForm = computed(() => draft.value.note)
+const alertForm = computed(() => draft.value.alert)
+const draftConflict = computed(() => activeItem.value?.version !== draft.value.base?.version)
+const resolveDraft = (keep: boolean) => {
+  if (!keep) draft.value.edit = thesisFields(activeItem.value)
+  draft.value.base = activeItem.value
+}
+watch(activeItem, row => {
+  if (!row) { draft.value = makeDraft(null); return }
+  const current = drafts.get(row.id) ?? makeDraft(row)
+  drafts.set(row.id, current)
+  draft.value = current
+  // A refresh may replace the row, never the base version of an unsaved edit.
+  if (JSON.stringify(current.edit) === JSON.stringify(thesisFields(current.base))) resolveDraft(false)
+}, { immediate: true, flush: 'sync' })
+watch(() => noteForm.value.kind, kind => { noteDefaults.kind = kind }, { flush: 'sync' })
+watch(alertForm, ({ metric, operator, cooldownMinutes, windows }) => {
+  Object.assign(alertDefaults, { metric, operator, cooldownMinutes, windows })
+}, { deep: true, flush: 'sync' })
+watch(() => workbench.value.items, items => {
+  if (!items) return
+  const present = new Set(items.map(row => row.id))
+  for (const key of drafts.keys()) if (!present.has(key)) drafts.delete(key)
 })
 
 const filteredEvents = computed(() => (workbench.value.events || []).filter((event) => (
@@ -382,59 +425,72 @@ const submitItem = async () => {
 }
 
 const saveActiveItem = async () => {
-  if (!activeItem.value) return
-  const result = await saveItem(activeItem.value, {
+  const current = draft.value
+  if (!activeItem.value || !current.base || draftConflict.value || saving.value) return
+  const submitted = JSON.stringify(current.edit)
+  const result = await saveItem(current.base, {
     watchlistId: activeItem.value.watchlistId,
     symbol: activeItem.value.symbol,
     assetClass: activeItem.value.assetClass,
     displayName: activeItem.value.displayName,
-    thesis: editItem.thesis,
-    targetPrice: numberOrNull(editItem.targetPrice),
-    invalidationPrice: numberOrNull(editItem.invalidationPrice),
-    tags: editItem.tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
+    thesis: current.edit.thesis,
+    targetPrice: numberOrNull(current.edit.targetPrice),
+    invalidationPrice: numberOrNull(current.edit.invalidationPrice),
+    tags: current.edit.tags.split(/[,，]/).map((tag) => tag.trim()).filter(Boolean),
     sourceContext: activeItem.value.sourceContext || {},
   })
-  if (result) setFeedback(t('research.feedback.thesisSaved'))
+  if (!result) return
+  current.base = result
+  if (JSON.stringify(current.edit) === submitted) current.edit = thesisFields(result)
+  if (draft.value === current) setFeedback(t('research.feedback.thesisSaved'))
 }
 
 const submitNote = async () => {
-  if (!activeItem.value) return
+  const current = draft.value
+  if (!activeItem.value || current.notePending) return
+  const note = current.note
+  current.notePending = true
+  const submitted = JSON.stringify(note)
   const result = await createNote({
     watchItemId: activeItem.value.id,
     symbol: activeItem.value.symbol,
-    kind: noteForm.kind,
-    title: noteForm.title,
-    content: noteForm.content,
+    kind: note.kind,
+    title: note.title,
+    content: note.content,
     snapshot: {},
-  })
-  if (!result) return
-  noteForm.title = ''
-  noteForm.content = ''
-  setFeedback(t('research.feedback.noteAdded'))
+  }).finally(() => { current.notePending = false })
+  if (!result || JSON.stringify(note) !== submitted) return
+  note.title = ''
+  note.content = ''
+  if (noteForm.value === note) setFeedback(t('research.feedback.noteAdded'))
 }
 
 const submitAlert = async () => {
-  if (!activeItem.value) return
-  const threshold = Number(alertForm.threshold)
-  const secondary = alertForm.secondaryThreshold === '' ? null : Number(alertForm.secondaryThreshold)
+  const current = draft.value
+  if (!activeItem.value || current.alertPending) return
+  const alert = current.alert
+  current.alertPending = true
+  const submitted = JSON.stringify(alert)
+  const threshold = Number(alert.threshold)
+  const secondary = alert.secondaryThreshold === '' ? null : Number(alert.secondaryThreshold)
   const result = await createAlert({
     watchItemId: activeItem.value.id,
     symbol: activeItem.value.symbol,
-    name: alertForm.name,
-    metric: alertForm.metric,
-    operator: alertForm.operator as typeof alertOperators[number],
+    name: alert.name,
+    metric: alert.metric,
+    operator: alert.operator as typeof alertOperators[number],
     threshold,
     secondaryThreshold: secondary,
     enabled: true,
-    cooldownMinutes: alertForm.cooldownMinutes,
-    notificationChannels: alertForm.windows ? ['in_app', 'windows'] : ['in_app'],
+    cooldownMinutes: alert.cooldownMinutes,
+    notificationChannels: alert.windows ? ['in_app', 'windows'] : ['in_app'],
     configuration: {},
-  })
-  if (!result) return
-  alertForm.name = ''
-  alertForm.threshold = ''
-  alertForm.secondaryThreshold = ''
-  setFeedback(t('research.feedback.alertAdded'))
+  }).finally(() => { current.alertPending = false })
+  if (!result || JSON.stringify(alert) !== submitted) return
+  alert.name = ''
+  alert.threshold = ''
+  alert.secondaryThreshold = ''
+  if (alertForm.value === alert) setFeedback(t('research.feedback.alertAdded'))
 }
 
 const enableDesktopNotifications = async () => {
@@ -451,19 +507,6 @@ const evaluateNow = async () => {
     unavailable: result.unavailableCount,
   }))
 }
-
-watch(activeItem, (item, previous) => {
-  if (previous && item?.id === previous.id && (
-    editItem.thesis !== (previous.thesis || '')
-    || editItem.targetPrice !== (previous.targetPrice == null ? '' : String(previous.targetPrice))
-    || editItem.invalidationPrice !== (previous.invalidationPrice == null ? '' : String(previous.invalidationPrice))
-    || editItem.tags !== (previous.tags || []).join(', ')
-  )) return
-  editItem.thesis = item?.thesis || ''
-  editItem.targetPrice = item?.targetPrice == null ? '' : String(item.targetPrice)
-  editItem.invalidationPrice = item?.invalidationPrice == null ? '' : String(item.invalidationPrice)
-  editItem.tags = (item?.tags || []).join(', ')
-}, { immediate: true })
 
 onMounted(load)
 onActivated(load)

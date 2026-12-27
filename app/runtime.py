@@ -145,6 +145,10 @@ class AppRuntimeServices:
     api: ApiRuntimeServices | None = None
     background: BackgroundRuntimeServices | None = None
     _cleanup: AsyncCleanup | None = field(default=None, init=False, repr=False)
+    _monitors: list = field(default_factory=list, init=False, repr=False)
+
+    def monitor_health(self):
+        return {name: state for monitor in self._monitors for name, state in monitor().items()}
 
     def require_api(self) -> ApiRuntimeServices:
         if self.api is None:
@@ -189,6 +193,10 @@ class AppRuntimeServices:
                 await self.api.research_alerts.start(chart_market=self.api.chart_workspace.market,chart_technical=getattr(self.api.chart_workspace,'technical',None))
             if self.api.trade_signal_evaluations is not None and not settings.PUBLIC_SITE:
                 await self.api.trade_signal_evaluations.start()
+            owners = [self.api.strategy_comparison, self.api.chart_workspace.push]
+            if not settings.PUBLIC_SITE:
+                owners.extend((self.api.research_alerts, self.api.trade_signal_evaluations))
+            self._monitors = [owner.monitor_health for owner in owners if hasattr(owner, "monitor_health")]
 
     async def shutdown(self) -> None:
         if self._cleanup is None:
@@ -282,6 +290,7 @@ def build_app_runtime_services(role: RuntimeRole | None = None) -> AppRuntimeSer
         from app.services.llm_config_service import LlmConfigService
         from app.infra.market_data.binance_api import BinanceApiSupport
         from app.services.market.binance_market_intel_service import BinanceMarketIntelService
+        from app.infra.persistence.market.binance_window_store import BinanceWindowStore
         from app.services.market.binance_web3_heat_rank_service import BinanceWeb3HeatRankService
         from app.services.market.binance_web3_rank_gateway import BinanceWeb3RankGateway
         from app.services.market.binance_web3_tokens import BinanceWeb3TokenService
@@ -320,9 +329,13 @@ def build_app_runtime_services(role: RuntimeRole | None = None) -> AppRuntimeSer
         binance_account = BinanceAccountService()
         llm_clients = LLMClientFactory(llm_config)
         binance_research_store = BinanceMarketResearchStore(database_runtime=database_runtime)
+        equity_catalog = EquityCatalogService(cache_service=cache_service)
         binance_intel = BinanceMarketIntelService(
             research_store=binance_research_store,
+            equity_catalog=equity_catalog,
             cache_service=cache_service,
+            window_store=BinanceWindowStore(settings.RUNTIME_ROOT_DIR / "market-cache" / "binance-windows-v1.sqlite3",
+                                           read_history=kline_store.read_existing),
         )
         binance_snapshot = binance_intel.snapshot_service
         market_query = MarketQueryAppService(
@@ -440,7 +453,7 @@ def build_app_runtime_services(role: RuntimeRole | None = None) -> AppRuntimeSer
                 sentiment_client=sentiment_client,
                 sentiment_repository=sentiment_repository,
                 sentiment=sentiment,
-                equity_catalog=EquityCatalogService(cache_service=cache_service),
+                equity_catalog=equity_catalog,
             ),
             tools=ToolRuntimeServices(
                 dca=dca,

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import List, Dict, Any
 
@@ -27,3 +28,9 @@ class BaseIndicatorProvider:
         ]
         """
         raise NotImplementedError("子类必须实现此方法以供定时任务调用")
+
+    @staticmethod
+    async def collect(*sources) -> List[Dict[str, Any]]:
+        """Keep partial results in source order when one provider is unavailable."""
+        batches = await asyncio.gather(*sources, return_exceptions=True)
+        return [item for batch in batches if isinstance(batch, list) for item in batch]

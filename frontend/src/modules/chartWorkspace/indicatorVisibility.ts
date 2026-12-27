@@ -1,7 +1,7 @@
 import type { IndicatorHandle, Vela } from '@luxalgo/vela'
 import type { IndicatorSettingsDetail } from './movingAverageSettings'
 import { cw } from './locale'
-import { timeframes, velaTimeframe } from './provider'
+import { timeframes, velaTimeframe } from './marketIdentity'
 import {periodSettings,periodLabel} from './customPeriods'
 
 export const INDICATOR_VISIBILITY_KEY = '__opentrading_visibility'

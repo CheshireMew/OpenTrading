@@ -1,15 +1,59 @@
 from __future__ import annotations
 
 from typing import Any
+import math
+import time
 
 from app.infra.db.database import DatabaseRuntime
 from app.infra.db.schema import BinanceMarketResearchSeries
+from app.domain.market.symbol_catalog import parse_market_symbol
+from app.infra.persistence.market import alphapilot
+from app.infra.persistence.market.kline_store import KlineStore
 from utils.time import utc_now_naive
 
 
 class BinanceMarketResearchStore:
     def __init__(self, *, database_runtime: DatabaseRuntime) -> None:
         self.database_runtime = database_runtime
+        self.candles = KlineStore(database_runtime=database_runtime)
+
+    def supplement_derivatives(self, symbol, start, end, raw):
+        """Enrich only compatible price and settlement fields. Never infer taker volume."""
+        hour = 3_600_000
+        runtime = self.database_runtime
+        for key, market in (("spot", "spot"), ("perp", "usdm")):
+            code = f"binance:{market}:{symbol}"
+            if key == "spot":
+                parsed = parse_market_symbol(code, default_exchange_id=runtime.default_exchange)
+                if not parsed:
+                    continue
+                code = parsed.storage_symbol
+            by_time = {row["open_time"]: row for row in raw[key]}
+            result = self.candles.read_with_sources(code, "1h", start - hour, end - 1, audit=False)
+            for at, o, h, low, c, volume in result.rows:
+                old = by_time.get(at, {})
+                by_time[at] = {**old, "open_time": at, "close_time": at + hour - 1,
+                               "open": o, "high": h, "low": low, "close": c, "volume": volume,
+                               "price_source": result.origins[at]}
+            raw[key] = [by_time[t] for t in sorted(by_time)]
+        if not runtime.runtime_root:
+            return
+        key = "funding/1h/binance"
+        events = {row["timestamp"]: row for row in raw["funding"]}
+        try:
+            entry = alphapilot.datasets(runtime.runtime_root).get(key)
+            if not entry:
+                return
+            stop = min(end + 1, int(time.time() * 1000), alphapilot.milliseconds(entry[1]["synced_until"]))
+            for item in alphapilot.binance_series(runtime.runtime_root, key, symbol, start - 8 * hour, stop, set()):
+                at = alphapilot.milliseconds(item["datetime"])
+                rate, interval = item["funding_rate"], item["interval_hours"]
+                if at % hour == 0 and rate is not None and math.isfinite(rate) and interval in (1, 2, 4, 8):
+                    events.setdefault(at, {"timestamp": at, "rate": rate, "interval_hours": interval,
+                                           "source": "alphapilot.binance"})
+        except (ValueError, KeyError, TypeError, OSError, ImportError):
+            return
+        raw["funding"] = [events[t] for t in sorted(events)]
 
     def save_items(
         self,

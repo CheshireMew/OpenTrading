@@ -7,6 +7,10 @@
 .equities-page .eq-title-block { min-width: 0; }
 .equities-page .eq-title-block > p { margin-top: 8px; font-size: 12px; color: var(--ui-muted); }
 .equities-page .eq-title-block strong { font-weight: 600; color: var(--ui-text); }
+.equities-page .eq-market-tabs { display: flex; align-items: center; gap: 24px; margin: -5px 0 18px; border-bottom: 1px solid var(--ui-border); overflow-x: auto; }
+.equities-page .eq-market-tabs a { flex-shrink: 0; padding: 8px 0 11px; font-size: 14px; font-weight: 550; color: var(--ui-muted); text-decoration: none; border-bottom: 2px solid transparent; }
+.equities-page .eq-market-tabs a:hover { color: var(--ui-title); }
+.equities-page .eq-market-tabs .is-current { color: var(--ui-accent); border-color: currentColor; }
 .equities-page .eq-meta-separator { margin-inline: 10px; }
 .equities-page .eq-header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .equities-page .eq-layout-picker { display: inline-flex; border: 1px solid var(--ui-borderStrong); border-radius: 6px; padding: 3px; gap: 2px; }

@@ -4,6 +4,15 @@ from typing import Literal
 from pydantic import BaseModel, Field, SecretStr
 
 
+class FredConfigResponse(BaseModel):
+    configured: bool
+    managedByEnvironment: bool
+
+
+class FredConfigUpdateRequest(BaseModel):
+    apiKey: SecretStr
+
+
 class BinanceAccountConfigResponse(BaseModel):
     configured: bool
     apiKeyPreview: str = ""

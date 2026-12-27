@@ -11,6 +11,7 @@ from config import settings
 from app.services.chart_gold_reference import GOLD_REFERENCE_ID
 from app.services.chart_feeds import ChartFeeds
 from app.services.chart_symbol_catalog import SymbolCatalog
+from app.services.market.binance_market_pairs import BINANCE_API_PREFIX
 
 
 class ChartQuoteService:
@@ -30,7 +31,7 @@ class ChartQuoteService:
 
     async def funding(self, key: str, start: int, end: int):
         info = await self.resolve(key)
-        if info.exchange != "binance" or info.market != "usdm":
+        if info.exchange != "binance" or info.market != "usdm" or info.metadata.get("is_delivery"):
             raise ValueError("只有 Binance U 本位合约提供资金费结算记录")
         payload = await self.feeds.binance.usdm.client.get_json(
             "/fapi/v1/fundingRate",
@@ -57,9 +58,10 @@ class ChartQuoteService:
 
     async def quotes(self, keys: list[str]) -> list[ChartQuote]:
         now = int(time.time() * 1000)
-        await self.symbols()
+        if any(not key.startswith("hyperliquid:") for key in keys):
+            await self.symbols()
         batches = {}
-        if settings.PUBLIC_SITE:
+        if settings.PUBLIC_SITE and any(key.startswith(("binance:spot:", "binance:usdm:")) for key in keys):
             # Reuse the shared live market feed, independent of each visitor's
             # watchlist. Do not issue another exchange request per watchlist.
             snapshot = await self.feeds.binance.snapshot_service.get_market_page_snapshot_data()
@@ -76,8 +78,15 @@ class ChartQuoteService:
                 }
 
         async def batch(market):
-            if settings.PUBLIC_SITE:
+            if market in batches:
                 return
+            # A different venue may have published the initial snapshot first.
+            # Wait only for the requested market before constructing its batch.
+            venue = f"binance:{market}"
+            if not any(k.startswith(venue + ":") for k in keys):
+                return
+            if any(k.startswith(venue + ":") and k not in self.directory.catalog for k in keys):
+                await self.directory.wait_for_listing(venue)
             requested = [
                 self.directory.catalog[k].symbol
                 for k in keys
@@ -85,16 +94,16 @@ class ChartQuoteService:
             ]
             if not requested:
                 return
-            loader = self.feeds.binance.spot if market == "spot" else self.feeds.binance.usdm
-            prefix = "/api/v3" if market == "spot" else "/fapi/v1"
+            client = self.feeds.binance_client(market)
+            prefix = BINANCE_API_PREFIX[market]
             try:
-                params = {"symbols": json.dumps(requested, separators=(",", ":"))} if market == "spot" else {}
-                payload = await loader.client.get_json(prefix + "/ticker/24hr", params=params, ttl=5)
+                params = {"symbols": json.dumps(requested, separators=(",", ":"), ensure_ascii=False)} if market == "spot" else {}
+                payload = await client.get_json(prefix + "/ticker/24hr", params=params, ttl=5)
                 batches[market] = {r["symbol"]: r for r in payload}
             except Exception as exc:
                 batches[market] = exc
 
-        await asyncio.gather(batch("spot"), batch("usdm"))
+        await asyncio.gather(*(batch(market) for market in BINANCE_API_PREFIX))
 
         async def quote(key):
             try:
@@ -109,6 +118,8 @@ class ChartQuoteService:
                     return await self.feeds.cross_assets.quote(info)
                 if info.market in {"alpha", "web3"}:
                     return await self.feeds.onchain.quote(info)
+                if info.exchange == "hyperliquid":
+                    return await self.feeds.hyperliquid.quote(info)
                 if info.exchange == "binance":
                     rows = batches[info.market]
                     if isinstance(rows, Exception):
@@ -157,7 +168,7 @@ class ChartQuoteService:
         fast, slow = {}, {}
         for key in keys:
             info = self.directory.catalog.get(key)
-            if info is not None and info.exchange == "binance" and info.market in {"spot", "usdm"}:
+            if info is not None and info.exchange == "binance" and info.market in BINANCE_API_PREFIX:
                 fast[key] = asyncio.create_task(timed_quote(key))
                 continue
             cached = self.quote_cache.get(key)

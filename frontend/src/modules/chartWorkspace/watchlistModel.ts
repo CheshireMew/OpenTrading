@@ -28,19 +28,40 @@ function tokens(text: string): string[] {
   return result
 }
 export function resolveWatchSymbol(token: string, catalog: ChartSymbol[]): ChartSymbol | undefined {
-  const exact = catalog.find(symbol => symbol.id === token || 'opentrading:' + symbol.id === token)
+  token = token.replace(/^(?:opentrading|heimdall):/i, '')
+  const exact = catalog.find(symbol => symbol.id === token)
   if (exact) return exact
+  // Keep the builder prefix when a saved contract is missing from the catalog.
+  // Its trailing symbol can also be an unrelated stock ticker.
+  const hyperliquid = /^hyperliquid:(.+)$/i.exec(token)
+  if (hyperliquid) {
+    const ticker = hyperliquid[1]!.toUpperCase()
+    const matches = catalog.filter(item => item.exchange === 'hyperliquid' && (
+      item.id.toUpperCase() === 'HYPERLIQUID:' + ticker ||
+      item.symbol.toUpperCase() + (item.market === 'usdm' ? '.P' : '') === ticker
+    ))
+    return matches.length === 1 ? matches[0] : undefined
+  }
   if(token.includes(':')||/\.(?:US|SH|SS|SZ|HK)$/i.test(token)){
     const aliases=catalog.filter(symbol=>['stock','etf'].includes(symbol.market)&&symbol.aliases?.some(alias=>alias.toUpperCase()===token.toUpperCase()))
     if(aliases.length===1)return aliases[0]
     if(aliases.length>1)return undefined
   }
-  const parts = token.toUpperCase().split(':'), exchange = parts.length === 2 ? parts[0] : undefined
+  const code = token.toUpperCase(), parts = code.split(':')
+  // A saved venue:market:symbol is not a ticker shorthand. A missing
+  // contract must never silently become spot or switch exchanges.
+  if (parts.length > 2) {
+    if (['BINANCE', 'OKX'].includes(parts[0]!)) return catalog.find(item => item.id.toUpperCase() === code)
+    return undefined
+  }
+  const exchange = parts.length === 2 ? parts[0] : undefined
   const perpetual = parts[parts.length - 1]!.endsWith('.P')
   const query = parts[parts.length - 1]!.replace(/\.P$/, '').replace(/[-/_]/g, '')
   let matches = catalog.filter(symbol => (!exchange || symbol.exchange.toUpperCase() === exchange)
-    && [symbol.symbol, symbol.metadata?.display_symbol].some(value => typeof value === 'string' && value.toUpperCase().replace(/[-/_]/g, '') === query)
-    && (perpetual ? symbol.market === 'usdm' : symbol.market !== 'usdm'))
+    && [symbol.symbol, symbol.metadata?.display_symbol, ...(symbol.market === 'coinm' && perpetual ? [symbol.name] : [])]
+      .some(value => typeof value === 'string' && value.toUpperCase().replace(/[-/_]/g, '') === query)
+    && (perpetual ? ['usdm', 'coinm'].includes(symbol.market) && !symbol.metadata?.is_delivery
+      : symbol.market !== 'usdm' || symbol.metadata?.is_delivery))
   if (matches.some(symbol => symbol.market === 'spot')) matches = matches.filter(symbol => symbol.market === 'spot')
   return matches.length === 1 ? matches[0] : undefined
 }
@@ -77,8 +98,8 @@ export function watchlistText(data: Record<string, any>, catalog: ChartSymbol[])
   const quote = (value: string) => /[",\r\n]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value
   const token = (id: string) => {
     const symbol = catalog.find(item => item.id === id)
-    return symbol && symbol.exchange === 'binance' && ['spot','usdm'].includes(symbol.market)
-      ? `BINANCE:${symbol.symbol}${symbol.market === 'usdm' ? '.P' : ''}` : id
+    return symbol && symbol.exchange === 'binance' && ['spot','usdm','coinm'].includes(symbol.market)
+      ? `BINANCE:${symbol.symbol}${symbol.market === 'usdm' && !symbol.metadata?.is_delivery ? '.P' : ''}` : id
   }
   const rows = symbols.filter(id => !settings.symbolGroups[id]).map(token)
   for (const group of settings.groups) rows.push('###' + group.name, ...symbols.filter(id => settings.symbolGroups[id] === group.id).map(token))

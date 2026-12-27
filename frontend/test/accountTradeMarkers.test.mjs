@@ -7,7 +7,12 @@ test('account executions match corresponding Binance pairs and preserve market i
   assert.equal(accountTradeSymbol('binance:spot:BTCUSDT'), 'BTCUSDT')
   assert.equal(accountTradeSymbol('binance:usdm:BTCUSDC'), 'BTCUSDC')
   assert.equal(accountTradeSymbol('binance:BTC/USDT'), 'BTCUSDT')
-  for (const symbol of ['okx:BTCUSDT', 'binance:alpha:BTCUSDT', 'yahoo:stock:USDT', 'binance:spot:BTCBTC']) assert.equal(accountTradeSymbol(symbol), null)
+  assert.equal(accountTradeSymbol('binance:usdm:龙虾USDT'), '龙虾USDT')
+  assert.equal(accountTradeSymbol('binance:spot:龙虾/usdc'), '龙虾USDC')
+  for (const symbol of ['okx:BTCUSDT', 'binance:alpha:BTCUSDT', 'yahoo:stock:USDT', 'binance:spot:BTCBTC',
+    'binance:usdm:龙/虾USDT', 'binance:usdm:龙虾//USDT', 'binance:usdm:龙虾BTC', 'binance:usdm:' + '龙'.repeat(25) + 'USDT']) {
+    assert.equal(accountTradeSymbol(symbol), null)
+  }
   assert.equal(tradeAction({ market: 'usdm', positionSide: 'LONG', side: 'SELL' }), 'tradeCloseLong')
   assert.equal(tradeAction({ market: 'usdm', positionSide: 'SHORT', side: 'BUY' }), 'tradeCloseShort')
   assert.equal(tradeAction({ market: 'spot', side: 'BUY' }), 'tradeBuy')

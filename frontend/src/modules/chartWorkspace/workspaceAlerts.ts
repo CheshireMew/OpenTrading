@@ -15,7 +15,10 @@ import { freshAlertQuote } from './quoteFreshness'
 import {armTechnicalSpec} from './technicalAlertRules'
 import type {TechnicalSpec} from './technicalConditions.mjs'
 
-export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | undefined>; symbols: Ref<ChartSymbol[]>; activeCell?: Ref<string>; replay?: WorkspaceReplay }) {
+export function createWorkspaceAlerts(deps: {
+  workspace: Ref<VelaWorkspace | undefined>; symbols: Ref<ChartSymbol[]>; activeCell?: Ref<string>; replay?: WorkspaceReplay
+  preview?: { loading: Ref<boolean> }
+}) {
   const open = ref(false), editing = ref(false), settingsOpen = ref(false), saving = ref(false), formSession = ref(''), error = ref('')
   let defaults = readPriceAlertDefaults()
   const settingsForm = reactive({ ...defaults })
@@ -55,6 +58,8 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
     if (saving.value || paused || disposed) return
     const current = request ?? interaction?.currentPoint()
     if (!current) return
+    // Another cached chart may have changed the quick-add preferences.
+    defaults = readPriceAlertDefaults()
     const draft = { id: '', version: 0, symbolId: current.symbolId,
       price: String(roundedPrice(current.price, current.symbolId)), ...defaults, expiresAt:'',remote:'',deliveryDevice:'',deliveryPush:false, session: currentReplay()?.sessionId.value ?? '' }
     if (!await saveRule(draft, true) && error.value && !disposed) {
@@ -203,8 +208,9 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
     }catch(cause){fail(cause);return false}finally{saving.value=false}
   }
   interaction = createWorkspaceAlertInteraction({ workspace: deps.workspace, rulesForCell, roundPrice: roundedPrice,
-    busy: () => saving.value, invalidate: live.invalidate, attached: () => { if (!paused) live.start() }, add, edit, editId, removeId, movePrice })
-  window.addEventListener('opentrading:open-alerts', show)
+    busy: () => saving.value || !!deps.preview?.loading.value, invalidate: live.invalidate, attached: () => { if (!paused) live.start() }, add, edit, editId, removeId, movePrice })
+  // The full workspace owns the global manager. Previews edit individual lines.
+  if (!deps.preview) window.addEventListener('opentrading:open-alerts', show)
   function pause() { paused = true; live.pause(); replayRules.pause(); interaction?.pause() }
   function resume() { if (disposed || !paused) return; paused = false; interaction?.resume(); replayRules.resume(); live.start() }
   function dispose() {
@@ -212,7 +218,7 @@ export function createWorkspaceAlerts(deps: { workspace: Ref<VelaWorkspace | und
     window.removeEventListener('opentrading:open-alerts', show)
   }
   const { overlays, selectedId, draggingId } = interaction
-  return { alerts: visibleAlerts, technicalAlerts, saveTechnical, workspace:deps.workspace, symbols:deps.symbols, replayMode, overlays, selectedId, draggingId, remove, editId, removeId, open, editing, settingsOpen, settingsForm, showSettings, saveSettings,
+  return { alerts: visibleAlerts, technicalAlerts, saveTechnical, workspace:deps.workspace, symbols:deps.symbols, replayMode, overlays, selectedId, draggingId, project, remove, editId, removeId, open, editing, settingsOpen, settingsForm, showSettings, saveSettings,
     live, roundedPrice, quoteBaseline, saving, error, form, selectedSymbol, refresh, add, edit, save, change, show, pause, resume, dispose }
 }
 function localExpiry(value:unknown){const time=Date.parse(String(value??''));return Number.isFinite(time)?new Date(time-new Date(time).getTimezoneOffset()*60000).toISOString().slice(0,16):''}

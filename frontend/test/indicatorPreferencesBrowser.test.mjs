@@ -83,6 +83,68 @@ test('personal settings for native and Pine indicators survive other charts, old
   } finally { await page.close(); await browser.close() }
 })
 
+test('Binance previews use workspace studies across saved symbols, shortcut toggles and accepted edits', {
+  timeout: 45_000, skip: !process.env.OPENTRADING_TEST_BROWSER || process.env.OPENTRADING_TEST_COLLECT === '1',
+}, async () => {
+  const browser=await browserSession(), page=await browser.page(await browser.context(),{evaluateTimeout:30_000})
+  try {
+    assert.deepEqual(await mountWorkspace(page),[])
+    const result=await page.evaluate(`
+      const {createApp,h,reactive,createRouter,createMemoryHistory}=await import('/test/helpers/vuePage.ts');
+      const i18n=(await import('/src/i18n/index.ts')).default;
+      const Dialog=(await import('/src/components/market/BinanceSymbolChartDialog.vue')).default;
+      const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+      const {INDICATOR_PREFERENCES_PREFIX}=await import('/src/modules/chartWorkspace/indicatorPreferences.ts');
+      const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',name:'Dashboard',component:{render:()=>null}}]});
+      await router.push('/');await router.isReady();
+      const root=document.body.appendChild(document.createElement('div'));
+      const props=reactive({open:true,market:'spot',marketLabel:'现货',title:'BTC/USDT',symbol:'BTCUSDT'});
+      const previewApp=createApp({render:()=>h(Dialog,props)}).use(i18n).use(router);
+      previewApp.config.errorHandler=error=>errors.push(String(error));previewApp.mount(root);
+      const preview=()=>root.querySelector('.market-chart')?.__vueParentComponent.exposed;
+      await waitFor(()=>preview()?.isReady());await settle();
+      const chart=preview().chart.value, main=workspace.active.chart;
+      const button=label=>[...root.querySelectorAll('.cw-indicator-shortcuts button')].find(b=>b.textContent===label);
+      const toggle=async label=>{button(label).click();await settle()};
+      const study=type=>chart.indicators().find(h=>h.nativeType===type);
+      const ema=()=>study('ema').inputValues();
+      await toggle('EMA');
+      const old=preview().workspace.value.getState();
+      localStorage.setItem('opentrading:preferences:market-chart:live:binance:spot:ETHUSDT',JSON.stringify({state:old}));
+      await toggle('EMA');await toggle('EMA');await toggle('EMA');
+      const noDefault=!localStorage.getItem(INDICATOR_PREFERENCES_PREFIX+'native:ema');
+      const additionalLines=JSON.stringify([{id:'slow',length:60,color:'#9b6dff',width:4,offset:0,visible:true}]);
+      const primary=main.addNativeIndicator('ema',{inputs:{length:18,color:'#f5a623',width:2,additionalLines}});
+      main.addNativeIndicator('rsi',{inputs:{length:9}});
+      main.addNativeIndicator('rsi',{inputs:{length:21}});
+      await toggle('EMA');await toggle('RSI');
+      const renderer=WorkspaceRenderer.forHost(preview().workspace.value.active.host);
+      const widths=()=>renderer.readFeature('opentrading.indicatorPicking').geometry(study('ema').id).map(line=>line.width);
+      const first=[ema().length,ema().color,ema().additionalLines===additionalLines,widths(),
+        chart.indicators().filter(h=>h.nativeType==='rsi').map(h=>h.inputValues().length)];
+      await toggle('EMA');primary.setInput('length',27);await settle();await toggle('EMA');
+      const reopened=[ema().length,primary.inputValues().length,ema().additionalLines===additionalLines];
+      props.symbol='ETHUSDT';props.title='ETH/USDT';await settle();
+      await waitFor(()=>preview().isReady()&&chart.market.symbol.endsWith('ETHUSDT'));await settle();
+      const restored=[ema().length,ema().additionalLines===additionalLines,widths(),!study('volume')];
+      const edit=async (value,index)=>{
+        button('EMA').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2}));
+        await waitFor(()=>root.querySelector('.cw-ma-settings'));
+        const input=root.querySelector('.cw-ma-row [data-field=length]');
+        input.value=String(value);input.dispatchEvent(new Event('change',{bubbles:true}));await settle();
+        const before=primary.inputValues().length;
+        root.querySelectorAll('.vela-ind-dialog .vela-dialog-footer button')[index].click();await settle();
+        return [before,ema().length,primary.inputValues().length];
+      };
+      const cancelled=await edit(31,1),accepted=await edit(35,2);
+      previewApp.unmount();
+      return {noDefault,first,reopened,restored,cancelled,accepted,errors};
+    `)
+    assert.deepEqual(result,{noDefault:true,first:[18,'#f5a623',true,[2,4],[9,21]],reopened:[27,27,true],
+      restored:[27,true,[2,4],true],cancelled:[27,27,27],accepted:[27,35,35],errors:[]})
+  } finally {await page.close();await browser.close()}
+})
+
 test('old settings migrate from the active chart, repeated indicators keep their separate periods and source-only Pine shares exact source', {
   timeout: 45_000, skip: !process.env.OPENTRADING_TEST_BROWSER || process.env.OPENTRADING_TEST_COLLECT === '1',
 }, async () => {

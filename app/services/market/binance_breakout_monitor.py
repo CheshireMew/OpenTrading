@@ -9,7 +9,7 @@ from config import settings
 from app.domain.market.constants import timeframe_to_milliseconds
 
 from .binance_breakout_candidates import collect_derivatives_candidates, collect_spot_candidates
-from .binance_breakout_scoring import resolve_follow_status, resolve_verdict, score_breakout_candidate
+from .binance_breakout_scoring import directional_snapshot, resolve_follow_status, resolve_verdict, score_breakout_candidate
 from .binance_breakout_snapshot import build_breakout_snapshot
 
 
@@ -117,8 +117,13 @@ class BinanceBreakoutMonitor:
             item.setdefault("reasons", ["短周期数据暂时不足"])
             return
 
+        self.apply_klines(item, kline_15m, kline_1h)
+
+    @staticmethod
+    def apply_klines(item: dict[str, Any], short_klines: dict[str, Any], kline_1h: dict[str, Any],
+                     *, interval: str = "15m") -> None:
         now = int(time.time() * 1000)
-        for response, timeframe in ((kline_15m, "15m"), (kline_1h, "1h")):
+        for response, timeframe in ((short_klines, interval), (kline_1h, "1h")):
             rows = response.get("items", [])
             period = timeframe_to_milliseconds(timeframe)
             stamps = [int(row.get("open_time", 0)) for row in rows]
@@ -129,25 +134,31 @@ class BinanceBreakoutMonitor:
                 item.update(follow_status="数据不足", verdict="只做观察", reasons=["短周期行情过期或存在缺口"],
                             structure_ok=False, momentum_ok=False, natural_score=0, momentum_score=0)
                 return
-        snapshot_15m = build_breakout_snapshot(kline_15m.get("items", []), recent_window=16, green_window=12, window_bars=4)
+        short_snapshot = build_breakout_snapshot(short_klines.get("items", []), recent_window=16, green_window=12, window_bars=4)
         snapshot_1h = build_breakout_snapshot(kline_1h.get("items", []), recent_window=12, green_window=8, window_bars=4)
-        score = score_breakout_candidate(item, snapshot_15m, snapshot_1h)
-        item["change_15m_pct"] = snapshot_15m.get("bar_change_pct")
+        if not short_snapshot or not snapshot_1h:
+            item.update(follow_status="数据不足", verdict="只做观察", reasons=["短周期数据暂时不足"])
+            return
+        falling = (item.get("price_change_pct") or 0) < 0
+        short_trend = directional_snapshot(short_snapshot, falling)
+        trend_1h = directional_snapshot(snapshot_1h, falling)
+        score = score_breakout_candidate(item, short_trend, trend_1h, interval=interval)
+        item[f"change_{interval}_pct"] = short_snapshot.get("bar_change_pct")
         item["change_1h_pct"] = snapshot_1h.get("bar_change_pct")
         item["change_4h_pct"] = snapshot_1h.get("window_change_pct")
-        item["pullback_from_high_pct"] = snapshot_15m.get("pullback_from_high_pct")
-        item["range_position_pct"] = snapshot_15m.get("range_position_pct")
-        item["ema20_gap_15m_pct"] = snapshot_15m.get("ema20_gap_pct")
+        item["pullback_from_high_pct"] = short_snapshot.get("pullback_from_high_pct")
+        item["range_position_pct"] = short_snapshot.get("range_position_pct")
+        item[f"ema20_gap_{interval}_pct"] = short_snapshot.get("ema20_gap_pct")
         item["ema20_gap_1h_pct"] = snapshot_1h.get("ema20_gap_pct")
-        item["rsi_15m"] = snapshot_15m.get("rsi")
+        item[f"rsi_{interval}"] = short_snapshot.get("rsi")
         item["rsi_1h"] = snapshot_1h.get("rsi")
-        item["macd_hist_15m"] = snapshot_15m.get("macd_hist")
-        item["green_ratio_15m_pct"] = snapshot_15m.get("green_ratio_pct")
+        item[f"macd_hist_{interval}"] = short_snapshot.get("macd_hist")
+        item[f"green_ratio_{interval}_pct"] = short_snapshot.get("green_ratio_pct")
         item["natural_score"] = score.natural
         item["momentum_score"] = score.momentum
         item["structure_ok"] = score.natural >= 65
         item["momentum_ok"] = score.momentum >= 65
-        item["follow_status"] = resolve_follow_status(snapshot_15m, snapshot_1h)
+        item["follow_status"] = resolve_follow_status(short_trend, trend_1h, falling=falling)
         item["verdict"] = resolve_verdict(
             structure_ok=item["structure_ok"],
             momentum_ok=item["momentum_ok"],

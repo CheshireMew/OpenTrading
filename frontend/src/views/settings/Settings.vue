@@ -2,7 +2,14 @@
   <div class="app-page">
     <div class="app-page-inner-wide settings-page-inner">
       <header class="app-workspace-header"><h1 class="app-title">{{ $t('settings.title') }}</h1></header>
-      <nav class="settings-section-nav" :aria-label="$t('settings.title')"><a href="#settings-preferences">{{ $t('workspaceViews.preferences') }}</a><a href="#settings-browser-data">{{ $t('chartWorkspace.browserDataTitle') }}</a><a v-if="!PUBLIC_SITE" href="#settings-binance">{{ $t('settings.binanceAccount') }}</a><a v-if="!PUBLIC_SITE" href="#settings-model">{{ $t('workspaceViews.model') }}</a><a href="#settings-runtime">{{ $t('ui.runtime') }}</a></nav>
+      <nav class="settings-section-nav" :aria-label="$t('settings.title')">
+        <a href="#settings-preferences">{{ $t('workspaceViews.preferences') }}</a>
+        <a href="#settings-browser-data">{{ $t('chartWorkspace.browserDataTitle') }}</a>
+        <a v-if="!PUBLIC_SITE" href="#settings-binance">{{ $t('settings.binanceAccount') }}</a>
+        <a v-if="!PUBLIC_SITE" href="#settings-fred">{{ $t('settings.fredSource') }}</a>
+        <a v-if="!PUBLIC_SITE" href="#settings-model">{{ $t('workspaceViews.model') }}</a>
+        <a href="#settings-runtime">{{ $t('ui.runtime') }}</a>
+      </nav>
 
       <section id="settings-preferences" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('ui.preferences') }}</h2></div><div>
         <div class="grid gap-4 md:grid-cols-3">
@@ -26,17 +33,18 @@
 
       <BrowserDataSettings />
       <BinanceAccountSettings v-if="!PUBLIC_SITE" />
+      <FredSettings v-if="!PUBLIC_SITE" />
 
       <section v-if="!PUBLIC_SITE" id="settings-model" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('settings.llmProvider') }}</h2></div><div>
         <span v-if="llmLoading" role="status" aria-live="polite" class="sr-only">{{ $t('settings.loading') }}</span>
-        <AppFeedback :message="llmLoadError" :action-label="$t('common.retry')" @action="loadLlmConfig" />
-        <div :inert="llmLoading" :aria-busy="llmLoading">
+        <AppFeedback persistent :message="llmLoadError" :action-label="$t('common.retry')" @action="loadLlmConfig" />
+        <div :inert="llmLoading || !!llmLoadError" :aria-busy="llmLoading">
         <div class="mb-5 flex items-center justify-end gap-4">
           <span
             class="px-3 py-1 text-xs font-semibold"
-            :class="llmLoading ? 'app-muted' : form.apiKeySet ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'"
+            :class="llmLoading || llmLoadError ? 'app-muted' : form.apiKeySet ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300'"
           >
-            {{ llmLoading ? '—' : form.apiKeySet ? $t('settings.apiKeySet') : $t('settings.apiKeyUnset') }}
+            {{ llmLoading || llmLoadError ? '—' : form.apiKeySet ? $t('settings.apiKeySet') : $t('settings.apiKeyUnset') }}
           </span>
         </div>
 
@@ -112,7 +120,7 @@
 
       <section id="settings-runtime" class="app-settings-section"><div><h2 class="app-section-title">{{ $t('ui.runtime') }}</h2></div><div>
         <span v-if="systemLoading" role="status" aria-live="polite" class="sr-only">{{ $t('settings.loading') }}</span>
-        <AppFeedback :message="systemLoadError" :action-label="$t('common.retry')" @action="loadSystemConfig" />
+        <AppFeedback persistent :message="systemLoadError" :action-label="$t('common.retry')" @action="loadSystemConfig" />
         <div class="grid gap-3 text-sm text-stone-600 dark:text-gray-400 md:grid-cols-2" :aria-busy="systemLoading">
           <div>{{ $t('settings.version') }}: {{ systemConfig?.version || '-' }} (Vue + FastAPI)</div>
           <div>{{ $t('settings.db') }}: {{ systemConfig?.runtime?.database_engine || '-' }}</div>
@@ -132,6 +140,7 @@ import AppCurrencySelect from '@/components/AppCurrencySelect.vue'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import BrowserDataSettings from '@/components/chartWorkspace/BrowserDataSettings.vue'
 import BinanceAccountSettings from '@/components/settings/BinanceAccountSettings.vue'
+import FredSettings from '@/components/settings/FredSettings.vue'
 import AppLanguageSelect from '@/components/AppLanguageSelect.vue'
 import AppTimezoneSelect from '@/components/AppTimezoneSelect.vue'
 import { useDateTime } from '@/composables/useDateTime'

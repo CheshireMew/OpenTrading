@@ -123,6 +123,9 @@ export function createPaperJournal() {
           if (!revisions.has(saved.id)) revisions.set(saved.id, saved.revision)
           const updated = paperCopy(saved)
           updated.funding = [...(updated.funding ?? []), payment]; updated.revision++; updated.updatedAt = recordedAt
+          if (updated.position?.bookId === payment.bookId && account.position?.bookId === payment.bookId) {
+            updated.position = paperCopy(account.position)
+          }
           updated.events.push({ type: 'funding', time: change.time, recordedAt, fills: [], funding: payment })
           if (current?.id === updated.id) current = updated
           enqueue(updated)

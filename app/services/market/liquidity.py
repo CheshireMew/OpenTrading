@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
+import logging
 import math
 from threading import Condition, Lock
 from typing import Any, Callable, Protocol
+from urllib.error import HTTPError
 
 from config.market_data import MarketDataConfig
 from app.infra.market_data.fred_client import FredObservationClient
-from app.infra.market_data.http import HttpPolicy, HttpTransport, HttpxJsonTransport
+from app.infra.market_data.http import HttpPolicy, HttpTransport, HttpxJsonTransport, UrllibJsonTransport
+from app.infra.structured_data import StructuredDataError
 from app.infra.persistence.market.history.snapshots import RawSnapshotStore
 from app.infra.persistence.market.history import MarketHistoryDatabase
 from app.infra.persistence.market.history.macro_repository import IndicatorRepository
@@ -32,6 +36,7 @@ from app.domain.market.liquidity_assessment import LiquidityAssessment
 from app.domain.market.liquidity_freshness import freshness_days, release_dates
 
 
+_LOGGER = logging.getLogger(__name__)
 _SYNC_LOCK = Lock()
 _BUILD_CONDITION = Condition()
 _BUILD_CACHE: dict[tuple[str, str, int, int, str], dict[str, Any]] = {}
@@ -44,6 +49,10 @@ class LiquidityDataClient(Protocol):
     def fetch_tga(self, start: date, end: date) -> list[dict[str, Any]]: ...
 
 
+def _failure_reason(exc: Exception) -> str:
+    return f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
+
+
 class PublicLiquidityClient:
     """Fetch latest-revised monitoring series from public official endpoints."""
 
@@ -52,14 +61,32 @@ class PublicLiquidityClient:
         "accounting/dts/operating_cash_balance"
     )
 
-    def __init__(self, transport: HttpTransport | None = None) -> None:
-        self.transport = transport or HttpxJsonTransport(
-            HttpPolicy(timeout_seconds=15.0, attempts=2),
+    def __init__(self, transport: HttpTransport | None = None, *, fred_api_key: str = "") -> None:
+        # This job reports failures once per batch, including the affected series.
+        policy = HttpPolicy(timeout_seconds=15, attempts=2, log_errors=False)
+        self.transport = transport or HttpxJsonTransport(policy)
+        self._csv = FredObservationClient.public_csv(transport, log_errors=False)
+        self._fred = (
+            FredObservationClient(fred_api_key, transport or UrllibJsonTransport(policy))
+            if fred_api_key else self._csv
         )
-        self._fred = FredObservationClient.public_csv(transport)
+        self.api_failures: dict[str, str] = {}
 
     def fetch_fred(self, provider_series_id: str, start: date, end: date) -> list[dict[str, Any]]:
-        payload, _transport_name = self._fred.fetch_latest(provider_series_id, start, end)
+        if self._fred.api_key:
+            self.api_failures.pop(provider_series_id, None)
+            try:
+                return self._fetch_rows(self._fred, provider_series_id, start, end)
+            except (OSError, ValueError, StructuredDataError) as exc:
+                self.api_failures[provider_series_id] = _failure_reason(exc)
+        return self._fetch_rows(self._csv, provider_series_id, start, end)
+
+    def used_api(self, series_id: str) -> bool:
+        return bool(self._fred.api_key) and series_id not in self.api_failures
+
+    @staticmethod
+    def _fetch_rows(client: FredObservationClient, provider_series_id: str, start: date, end: date) -> list[dict[str, Any]]:
+        payload, _ = client.fetch_latest(provider_series_id, start, end)
         rows = []
         for item in payload["observations"]:
             observation = item.get("date") or item.get("observation_date")
@@ -70,7 +97,7 @@ class PublicLiquidityClient:
             if math.isfinite(value):
                 rows.append({"observation_date": date.fromisoformat(observation[:10]), "value": value})
         if not rows:
-            raise ValueError(f"FRED public CSV returned no usable rows for {provider_series_id}")
+            raise ValueError(f"FRED returned no usable rows for {provider_series_id}")
         return rows
 
     def fetch_tga(self, start: date, end: date) -> list[dict[str, Any]]:
@@ -151,7 +178,7 @@ def _sync_liquidity_data(
     end: date | None = None,
     retrieved_at: datetime | None = None,
 ) -> dict[str, Any]:
-    client = client or PublicLiquidityClient()
+    client = client or PublicLiquidityClient(fred_api_key=config.current_fred_key())
     end = end or date.today()
     start = start or date(end.year - 10, end.month, min(end.day, 28))
     retrieved_at = (retrieved_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -167,8 +194,9 @@ def _sync_liquidity_data(
             if definition.provider_series_id is None:
                 return None
             rows = client.fetch_fred(definition.provider_series_id, start, end)
-            resource = f"fredgraph-{definition.provider_series_id}"
-            provider = "fred-public"
+            via_api = isinstance(client, PublicLiquidityClient) and client.used_api(definition.provider_series_id)
+            resource = ("observations-" if via_api else "fredgraph-") + definition.provider_series_id
+            provider = "fred-api" if via_api else "fred-public"
         raw_payload = {
             "indicator_id": definition.indicator_id,
             "provider_series_id": definition.provider_series_id,
@@ -213,14 +241,25 @@ def _sync_liquidity_data(
                     results.append(persist(result))
             except Exception as exc:
                 errors.append(dict(indicator_id=definition.indicator_id, error_type=type(exc).__name__,
-                                   message=f"{definition.indicator_id}: {type(exc).__name__}"))
+                                   message=f"{definition.indicator_id}: {_failure_reason(exc)}"))
     results.sort(key=lambda item: SOURCE_IDS.index(item["indicator_id"]))
     errors.sort(key=lambda item: item["indicator_id"])
+    failures = client.api_failures if isinstance(client, PublicLiquidityClient) else {}
+    if failures or errors:
+        notes = []
+        if failures:
+            reasons = "、".join(f"{cause} × {count}" for cause, count in Counter(failures.values()).items())
+            notes.append(f"FRED API 请求失败，已尝试 CSV（{reasons}）")
+        if errors:
+            notes.append("未更新 " + "、".join(item["message"] for item in errors))
+        _LOGGER.warning("美元流动性刷新 %s/%s 成功。%s", len(results), len(SOURCE_DEFINITIONS), "。".join(notes))
     return {
         "retrieved_at": retrieved_at.isoformat(),
         "series_count": len(results),
         "row_count": sum(item["row_count"] for item in results),
         "series": results,
+        "sources": dict(Counter(item["provider"] for item in results)),
+        "fred_api_failures": dict(sorted(failures.items())),
         "errors": errors,
         "status": "error" if not results else "warning" if errors else "success",
     }

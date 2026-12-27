@@ -89,6 +89,9 @@ def compute(api, a):
     }
 
 
+COMPARISONS = {"gt": operator.gt, "gte": operator.ge, "lt": operator.lt, "lte": operator.le}
+
+
 def screen(api, a):
     from app.contracts.research import MarketScreenerFilters
 
@@ -113,7 +116,7 @@ def screen(api, a):
                 indicator = latest["value"]
                 lhs = indicator if condition["left"] == "indicator" else value["last"]["close"]
                 rhs = condition.get("value", indicator)
-                passed = getattr(operator, condition["op"])(lhs, rhs)
+                passed = COMPARISONS[condition["op"]](lhs, rhs)
                 counts[i] += int(passed)
                 checks.append({"time": latest["time"], "left": lhs, "right": rhs, "pass": passed})
             except (Failure, ValueError, KeyError, IndexError) as exc:

@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections import Counter
+from functools import cache
 from typing import Any
 from urllib.parse import urlencode
 
@@ -15,6 +17,20 @@ from utils.logger import logger
 from app.infra.cache import CacheService, optional_cache_aget, optional_cache_aset
 
 
+class BinanceRateLimited(MarketDataError):
+    def __init__(self, status_code: int, retry_after: str):
+        super().__init__("币安行情请求被限流，请稍后重试")
+        self.status_code = status_code
+        self.retry_after = retry_after
+
+
+@cache
+def _binance_tls_context():
+    # Reuse HTTPX's normal certificate verification and environment settings
+    # across the spot and futures connection pools, including proxy transports.
+    return httpx.create_ssl_context()
+
+
 class BinanceApiSupport:
     def __init__(
         self,
@@ -23,6 +39,7 @@ class BinanceApiSupport:
         cache_namespace: str,
         user_agent: str | None = None,
         cache_service: CacheService | None = None,
+        reserve_quotes: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.cache_namespace = cache_namespace
@@ -33,6 +50,11 @@ class BinanceApiSupport:
         self.max_retries = settings.BINANCE_PUBLIC_MAX_RETRIES
         self.retry_delay = settings.BINANCE_PUBLIC_RETRY_DELAY
         self._client: httpx.AsyncClient | None = None
+        self._quotes: httpx.AsyncClient | None = None
+        capacity = max(1, int(settings.BINANCE_PUBLIC_MAX_CONNECTIONS))
+        self._reserved = min(4, capacity // 2) if reserve_quotes else 0
+        self._capacity = capacity - self._reserved
+        self._active: Counter[httpx.AsyncClient] = Counter()
         self._client_lock = asyncio.Lock()
         self._inflight_lock = asyncio.Lock()
         self._inflight: dict[str, asyncio.Task[Any]] = {}
@@ -61,22 +83,54 @@ class BinanceApiSupport:
         digest = hashlib.md5(raw.encode("utf-8")).hexdigest()
         return f"{self.cache_namespace}:{digest}"
 
-    async def _get_client(self) -> httpx.AsyncClient:
-        if self._client is not None:
-            return self._client
+    async def _get_client(self, quotes: bool = False) -> httpx.AsyncClient:
+        current = self._quotes if quotes else self._client
+        if current is not None:
+            return current
         async with self._client_lock:
-            if self._client is None:
-                self._client = httpx.AsyncClient(
-                    timeout=self.timeout,
+            current = self._quotes if quotes else self._client
+            if current is None:
+                capacity = self._reserved if quotes else self._capacity
+                timeout = min(self.timeout, 8.0) if quotes else self.timeout
+                current = httpx.AsyncClient(
+                    verify=_binance_tls_context(),
+                    timeout=httpx.Timeout(timeout, pool=min(timeout, 2.0)),
                     headers=self._headers(),
                     limits=httpx.Limits(
-                        max_connections=max(int(settings.BINANCE_PUBLIC_MAX_CONNECTIONS), 1),
-                        max_keepalive_connections=max(
-                            int(settings.BINANCE_PUBLIC_MAX_KEEPALIVE_CONNECTIONS), 1
-                        ),
+                        max_connections=capacity,
+                        max_keepalive_connections=min(capacity, max(int(settings.BINANCE_PUBLIC_MAX_KEEPALIVE_CONNECTIONS), 1)),
                     ),
                 )
-        return self._client
+                if quotes:
+                    self._quotes = current
+                else:
+                    self._client = current
+        return current
+
+    async def _send(self, method: str, path: str, **kwargs) -> httpx.Response:
+        quotes = bool(self._reserved) and path.endswith(("/exchangeInfo", "/ticker/24hr", "/premiumIndex"))
+        client = await self._get_client(quotes)
+        self._active[client] += 1
+        try:
+            return await client.request(method=method, url=f"{self.base_url}{path}", **kwargs)
+        except httpx.PoolTimeout:
+            # Interrupted proxy handshakes can leave a pool with no usable
+            # slots. Rotate it only once, and let existing requests finish.
+            capacity = self._reserved if quotes else self._capacity
+            if self._active[client] <= capacity and (self._quotes if quotes else self._client) is client:
+                if quotes:
+                    self._quotes = None
+                else:
+                    self._client = None
+                logger.warning("Binance %s %s pool timed out, renewing connections", self.cache_namespace,
+                               "quotes" if quotes else "data")
+            raise
+        finally:
+            self._active[client] -= 1
+            if not self._active[client]:
+                del self._active[client]
+                if client is not self._client and client is not self._quotes and not client.is_closed:
+                    await client.aclose()
 
     async def _request_json(
         self,
@@ -161,14 +215,11 @@ class BinanceApiSupport:
         cache_key: str,
         use_cache: bool,
     ) -> Any:
-        client = await self._get_client()
-
         last_error: Exception | None = None
         for attempt in range(1, self.max_retries + 1):
             try:
-                response = await client.request(
-                    method=method,
-                    url=f"{self.base_url}{path}",
+                response = await self._send(
+                    method, path,
                     params=params,
                     json=body,
                     headers=self._headers(extra_headers),
@@ -190,7 +241,7 @@ class BinanceApiSupport:
             except httpx.HTTPStatusError as exc:
                 last_error = exc
                 status_code = exc.response.status_code
-                if (status_code == 429 or status_code >= 500) and attempt < self.max_retries:
+                if status_code >= 500 and attempt < self.max_retries:
                     await asyncio.sleep(self.retry_delay * attempt)
                     continue
                 logger.warning(f"Binance API request failed: {method} {path} status={status_code}")
@@ -198,9 +249,10 @@ class BinanceApiSupport:
             except httpx.RequestError as exc:
                 last_error = exc
                 if attempt < self.max_retries:
-                    await asyncio.sleep(self.retry_delay * attempt)
+                    if not isinstance(exc, httpx.PoolTimeout):
+                        await asyncio.sleep(self.retry_delay * attempt)
                     continue
-                logger.warning(f"Binance API request error: {method} {path} error={exc}")
+                logger.warning("Binance API request error: %s %s %s: %s", method, path, type(exc).__name__, exc)
                 break
             except MarketDataError as exc:
                 last_error = exc
@@ -209,6 +261,12 @@ class BinanceApiSupport:
                     continue
                 break
 
+        if isinstance(last_error, httpx.HTTPStatusError):
+            response = last_error.response
+            if response.status_code in (418, 429):
+                raise BinanceRateLimited(response.status_code, response.headers.get("Retry-After", "")) from last_error
+        if isinstance(last_error, httpx.HTTPError):
+            raise MarketDataError("币安行情请求失败，请稍后重试") from last_error
         if last_error is not None:
             raise last_error
         raise RuntimeError(f"Binance API request failed: {method} {path}")
@@ -222,10 +280,9 @@ class BinanceApiSupport:
                 task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
-        client = self._client
-        self._client = None
-        if client is not None:
-            await client.aclose()
+        clients = [client for client in (self._client, self._quotes) if client is not None]
+        self._client = self._quotes = None
+        await asyncio.gather(*(client.aclose() for client in clients))
 
     async def get_json(
         self,

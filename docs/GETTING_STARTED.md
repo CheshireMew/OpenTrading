@@ -48,13 +48,23 @@ REMOTE_DATA_REFRESH_SECONDS=1800
 
 更新配置后重新启动本地应用即可生效。清空 `REMOTE_DATA_SERVER_URL` 后恢复原来的本地数据模式。公开服务器不需要改动，也应保持这个配置为空。
 
+## AlphaPilot 本地数据
+
+在本机 `.env` 中设置 `ALPHAPILOT_SYNC_ON_OPEN=true` 后，启动本地 API 或重新打开网页时，会在后台核对 [AlphaPilot 数据清单](https://www.alphapilot.tech/zh-CN/data)。同一时间只运行一次同步。新安装默认关闭，公开站不启用。
+
+文件保存在 `RUNTIME_ROOT_DIR/alphapilot/`，默认是项目下的 `.opentrading_runtime/alphapilot/`。首次下载整个目录约需 8.2 GB（2026 年 12 月）。之后按文件核对版本，下载新增、修订或本地缺损的文件。校验通过后才替换旧文件，中途退出可在下次打开时继续。目录中的 `index.json` 是最近一次完整同步的清单，`sync.json` 记录同步进度和失败文件。
+
+只查询最近一次写入的同步记录时，运行 `.\venv\Scripts\python.exe -m scripts.sync_alphapilot --status`，不会联网。`unfinished` 表示没有完成记录，不能据此判断进程是否仍在运行。需要手动补齐时，在项目根目录运行 `.\venv\Scripts\python.exe -m scripts.sync_alphapilot`。本地 Parquet 可直接用于研究。图表和回测经过本地 K 线读取服务时，也会用其中的币安 U 本位永续 1 小时行情补缺。只匹配同一交易所、市场和合约的已收盘记录。小时线可在子周期齐全时合成受支持的更大周期，不能补分钟线或现货。综合市场、其他交易所和股票数据也不会代替币安永续。
+
+主库、归档及用完整低周期合成的已有记录优先。对应周期仍缺失时，按币安看板、币安研究表、AlphaPilot、历史快照、远程图表缓存的顺序补齐，再尝试用齐全的更小周期合成剩余缺口。用 `ot data read candles --symbol BTCUSDT.P --tf 1h --from 2026-12-01 --to 2026-12-02` 查看逐根来源，`ot market coverage BTCUSDT.P --tf 1h --from 2026-12-01 --to 2026-12-02` 查看来源计数、冲突和缺口。图表历史响应中的 `symbol.metadata.history` 记录当页实际来源。缓存会滚动，事后重新查询可能得到不同的来源，详见[本地数据说明](OT_CLI.md)。
+
 ## Windows 启动器
 
 ```powershell
 .\dev_start.bat
 ```
 
-默认启动不运行 API 文件轮询。编辑代码时需要自动重载，可使用 `dev_start.bat --reload`；它优先使用可用的文件事件监听，未安装相应库时按每秒一次检查改动。
+本地启动默认开启 API 热重载。修改 `app/`、`config/` 或 `utils/` 下的 Python 文件后，启动器会自动重启 API 工作进程，期间接口会短暂中断。前端由 Vite 热更新，后台采集进程继续运行。修改后台任务或 `.env` 后需要重新启动本地服务。若要关闭 API 热重载，运行 `dev_start.bat --no-reload`。
 
 启动器在一个终端中汇总 API、后台任务与前端日志。API 存活后会启动其余组件，等待首次采集与行情连接完成后显示完整就绪状态。完整日志位于 `.opentrading_runtime/launcher/`；覆盖运行根目录时随之迁移。
 

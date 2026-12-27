@@ -29,6 +29,14 @@ Data-health history repair splits its supported date range into non-overlapping 
 Migration `021_confirmed_candle_history` preserves old OHLCV rows as unconfirmed. Reads hydrate only requested windows to confirm final closes; they never treat a cached open bar as final merely because time passed. Live observations stay separate from finalized history. Index coverage uses XNYS, XSHG and XHKG calendars and exposes missing sessions and verified non-trading dates. Unknown calendar ranges fail closed. Signal evaluations require continuous, closed history inside the entry/expiry window, and horizon returns use candle close times.
 
 
+## Request and monitoring limits
+
+Account history uses a dedicated two-thread executor. A settings revision fences each sync so that a stale response cannot overwrite a different account. Identical account and tool reads share one task. The final observer leaving cancels the task. Blocking work checks cancellation between network requests and before persistence. The default deadlines are 165 seconds for account history and 600 seconds for comparison and DCA requests. Pair comparisons allow up to 150,000 candles per series, including the finer ratio samples.
+
+Technical alerts have a separate concurrency limit from backtests. The defaults are two computations and a 90-second deadline covering queueing, loading and evaluation. The latest-candle lookup has its own timeout. Workers use the configured Pine input, candle and memory limits. Simple finite-window conditions resume with their required lookback. Recursive indicators keep their original input history.
+
+The readiness endpoint `/health` reports only monitors started in this process, including their last successful cycle, failure counts and backlog where available. A stopped or overdue monitor or three consecutive cycle failures produces HTTP 503. Individual rule and feed errors are reported as degraded with HTTP 200. The process liveness endpoint `/health/live` stays independent.
+
 ## Responsibility owners after the cohesion refactor
 
 Historical source, strategy versions, design drafts and verification material are retained only in ignored `archived/`. `.runtime/` owns tests, tool caches and task artifacts; `.opentrading_runtime/` owns current application data and runtime state. Required Pine regression fixtures live in `frontend/test/fixtures/pine-runtime/` and do not depend on local archives.

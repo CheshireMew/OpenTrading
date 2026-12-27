@@ -1,5 +1,5 @@
 import { parseAlertState } from './alertState'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { PUBLIC_SITE } from '@/app/publicSite'
 import { ApiRequestError } from '@/api/request'
 import { request } from '@/api/workspaceRequest'
@@ -261,8 +261,12 @@ export function startWebPush(received: () => void) {
   const message=(event: MessageEvent)=>{if (event.data?.type==='opentrading:push')check()}
   const rules=(event:Event)=>{if((event as CustomEvent).detail?.source!=='background-sync')check()}
   void read().then(device=>{if(stopped)return;status(device);if(device?.enabled)lastSync=Date.now();check()}).catch(()=>{})
-  const timer=setInterval(()=>{if(backgroundMonitoringEnabled.value)check()},30000)
+  const stopMonitoring = watch(backgroundMonitoringEnabled, (enabled, _, onCleanup) => {
+    if (!enabled) return
+    const timer = window.setInterval(check, 30_000)
+    onCleanup(() => window.clearInterval(timer))
+  }, { immediate: true, flush: 'sync' })
   navigator.serviceWorker?.addEventListener('message',message)
   window.addEventListener('opentrading:alerts-changed',rules);window.addEventListener('online',rules)
-  return ()=>{stopped=true;clearInterval(timer);navigator.serviceWorker?.removeEventListener('message',message);window.removeEventListener('opentrading:alerts-changed',rules);window.removeEventListener('online',rules)}
+  return ()=>{stopped=true;stopMonitoring();navigator.serviceWorker?.removeEventListener('message',message);window.removeEventListener('opentrading:alerts-changed',rules);window.removeEventListener('online',rules)}
 }

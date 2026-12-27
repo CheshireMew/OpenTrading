@@ -1,10 +1,34 @@
 import { drawingTypes, registerDrawingType, type DrawingStyle } from '@luxalgo/vela'
+import { getLocalStorage } from '@/utils/storage'
 import { registerWorkspaceDrawingExtensions } from './drawingExtensions'
 
 const LINE_GROUPS = new Set(['lines', 'channels', 'pitchforks'])
 const SHAPES = new Set(['arrow', 'box', 'ellipse', 'triangle', 'polyline', 'freehand', 'circle', 'rotatedrect', 'path', 'arc', 'curve'])
 const DRAWING_GRAY = '#787878'
+const RECTANGLE_COLORS = 'opentrading.chart.rectangle-colors'
 let measurementRegistered = false
+
+// Keep the original gray defaults for Reset. Only new rectangles and their
+// placement previews use these colors, including the picker's alpha channel.
+const rectangleColors = {
+  read() {
+    try {
+      const saved = JSON.parse(getLocalStorage()?.getItem(RECTANGLE_COLORS) ?? 'null')
+      if (typeof saved?.lineColor === 'string' && typeof saved.fillColor === 'string' &&
+          CSS.supports('color', saved.lineColor) && CSS.supports('color', saved.fillColor)) {
+        return { lineColor: saved.lineColor, fillColor: saved.fillColor }
+      }
+    } catch { /* Vela still keeps the current chart's last style in memory. */ }
+  },
+  save({ lineColor, fillColor = 'transparent' }: DrawingStyle, previous?: DrawingStyle) {
+    if (previous?.lineColor === lineColor && previous.fillColor === fillColor) return
+    try {
+      const storage = getLocalStorage()
+      const value = JSON.stringify({ lineColor, fillColor })
+      if (storage && storage.getItem(RECTANGLE_COLORS) !== value) storage.setItem(RECTANGLE_COLORS, value)
+    } catch { /* Storage can be read-only. */ }
+  },
+}
 
 export function registerWorkspaceDrawingDefaults() {
   for (const definition of drawingTypes()) {
@@ -39,7 +63,7 @@ export function registerWorkspaceDrawingDefaults() {
     // Seed the factory, including placement previews and "Reset settings".
     // The SDK still merges the user's last-used style and explicit overrides
     // over this seed, and deserializes existing drawings with their own styles.
-    registerDrawingType({ ...definition, defaultStyle })
+    registerDrawingType({ ...definition, defaultStyle, ...(definition.type === 'box' ? { workspaceColors: rectangleColors } : {}) })
   }
   registerWorkspaceDrawingExtensions()
 }

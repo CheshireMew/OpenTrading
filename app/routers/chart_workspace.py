@@ -112,7 +112,7 @@ async def chart_stream(websocket: WebSocket):
             if message.get("type") == "subscribe":
                 from config import settings
 
-                if len(subscriptions) >= (8 if settings.PUBLIC_SITE else 32) and (key, tf) not in subscriptions:
+                if len(subscriptions) >= 32 and (key, tf) not in subscriptions:
                     await websocket.send_json(
                         {
                             "type": "status",
@@ -120,7 +120,8 @@ async def chart_stream(websocket: WebSocket):
                             "timeframe": tf,
                             "status": "error",
                             "error": "当前页面的实时图表已达上限，请关闭不用的图表",
-                            "retryable": True,
+                            "code": "subscription_limit",
+                            "retryable": False,
                             "generation": message.get("generation", 0),
                         }
                     )

@@ -34,7 +34,8 @@ class ChartOnchainMarket:
         catalog = {}
         for row in markets:
             token = names.get(row.get("baseAsset"))
-            if not token or row.get("status") != "TRADING" or row.get("quoteAsset") != "USDT":
+            quote = row.get("quoteAsset")
+            if not token or row.get("status") != "TRADING" or not quote:
                 continue
             filters = {f["filterType"]: f for f in row.get("filters", [])}
             tick = float(filters["PRICE_FILTER"]["tickSize"])
@@ -43,8 +44,8 @@ class ChartOnchainMarket:
                 continue
             key = f"binance:alpha:{row['symbol']}"
             chain = WEB3_CHAIN_BY_ID.get(str(token.get("chainId")))
-            catalog[key] = ChartSymbol(id=key, symbol=row["symbol"], name=f"{token['symbol']}/USDT",
-                exchange="binance", market="alpha", currency="USDT", timeframes=ONCHAIN_TIMEFRAMES,
+            catalog[key] = ChartSymbol(id=key, symbol=row["symbol"], name=f"{token['symbol']}/{quote}",
+                exchange="binance", market="alpha", currency=quote, timeframes=ONCHAIN_TIMEFRAMES,
                 aliases=[token.get("name", token["symbol"]), token["symbol"], token["contractAddress"],
                          token["alphaId"], chain.label if chain else str(token.get("chainId", ""))],
                 metadata={"mintick": tick, "minmove": 1, "pricescale": round(1 / tick), "pointvalue": 1,
@@ -67,6 +68,7 @@ class ChartOnchainMarket:
             metadata={"mintick": 1e-12, "minmove": 1, "pricescale": 10**12, "pointvalue": 1,
                       "mincontract": 1e-8, "basecurrency": ticker, "price_basis": "onchain",
                       "chain_id": chain.chain_id, "platform": platform, "contract_address": address,
+                      **({"stock_token": True} if token.get("stockState") else {}),
                       "icon_url": token.get("iconUrl"), "asset_name": token.get("name", ticker)})
 
     async def web3_catalog(self):
@@ -133,12 +135,8 @@ class ChartOnchainMarket:
             raise RuntimeError("链上行情暂时无法读取，请稍后重试") from errors[0]
         return found
 
-    async def history(self, info, timeframe, limit, start, end):
-        if start is not None:
-            boundary = start
-            for _ in range(limit):
-                boundary = candle_end_ms(boundary, timeframe)
-            end = min(end, boundary - 1)
+    async def history_rows(self, info, timeframe, limit, start, end):
+        """Decode the wire format before applying the caller's OHLC validation."""
         try:
             if info.market == "alpha":
                 payload = await self.client.alpha_history(info.symbol, timeframe, limit, start, end)
@@ -150,10 +148,23 @@ class ChartOnchainMarket:
                 raise ValueError("incomplete candle")
         except (IndexError, TypeError, ValueError) as exc:
             raise ValueError("链上 K 线格式异常") from exc
+        return rows
+
+    async def history(self, info, timeframe, limit, start, end):
+        if start is not None:
+            boundary = start
+            for _ in range(limit):
+                boundary = candle_end_ms(boundary, timeframe)
+            end = min(end, boundary - 1)
+        rows = await self.history_rows(info, timeframe, limit, start, end)
+        # Sparse Web3 responses can contain older candles despite a "from"
+        # bound. A bad price outside the requested window cannot invalidate
+        # an incremental refresh. Validate every in-window record as before.
+        rows = [row for row in rows if row[0] <= end and (start is None or row[0] >= start)]
         if any(not all(math.isfinite(value) for value in row) or row[3] > min(row[1], row[4])
                or max(row[1], row[4]) > row[2] or row[5] < 0 for row in rows):
             raise ValueError("链上 K 线包含无效数据")
-        return sorted({row[0]: row for row in rows if row[0] <= end and (start is None or row[0] >= start)}.values())
+        return sorted({row[0]: row for row in rows}.values())
 
     async def quote(self, info):
         now = int(time.time() * 1000)

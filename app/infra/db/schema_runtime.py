@@ -96,13 +96,18 @@ def _is_ignored_schema_diff(diff: object, database_runtime: DatabaseRuntime) -> 
     )
 
 
+def configure_alembic_url(config, database_url: str) -> None:
+    # ConfigParser interprets percent escapes before SQLAlchemy sees the URL.
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    config.attributes["use_configured_database_url"] = True
+
+
 def _alembic_config(database_url: str):
     from alembic.config import Config
 
     config = Config(str(BASE_DIR / "alembic.ini"))
-    config.set_main_option("script_location", str(BASE_DIR / "alembic"))
-    config.set_main_option("sqlalchemy.url", database_url)
-    config.attributes["use_configured_database_url"] = True
+    config.set_main_option("script_location", str(BASE_DIR / "alembic").replace("%", "%%"))
+    configure_alembic_url(config, database_url)
     # Embedded migration must preserve the launcher's handlers and application loggers.
     config.attributes["configure_logger"] = False
     return config

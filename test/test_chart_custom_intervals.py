@@ -87,8 +87,8 @@ async def test_only_binance_spot_advertises_native_seconds_from_its_actual_catal
     loader = SimpleNamespace(client=SimpleNamespace(get_json=exchange_info))
     market = ChartWorkspaceMarket(SimpleNamespace(spot=loader, usdm=loader), object())
     try:
-        await market._load_catalog("binance:spot")
-        await market._load_catalog("binance:usdm")
+        await market.directory._load_catalog("binance:spot")
+        await market.directory._load_catalog("binance:usdm")
         spot = interval_symbol(market.catalog["binance:spot:TESTUSDT"])
         futures = interval_symbol(market.catalog["binance:usdm:TESTUSDT"])
         assert "1s" in spot.timeframes and spot.metadata["custom_timeframes"]["s"] == 299
@@ -132,7 +132,7 @@ async def test_second_history_cache_advances_on_each_new_source_second(monkeypat
         calls.append(args)
         return ChartBars(symbol=info, timeframe="1s", source="fixture", bars=[candle(clock[0] // 1000 * 1000, 1000)])
 
-    market._load_bars = load
+    market.history._load_bars = load
     try:
         first = await market.bars(info.id, "1s", 2)
         assert await market.bars(info.id, "1s", 2) is first
@@ -178,14 +178,14 @@ async def test_custom_rest_and_replay_preserve_true_ohlcv_and_hide_an_unclosed_t
     start = stamp("2025-01-01")
     source = Source(crypto(), [candle(start + i * 60000, price=100 + i) for i in range(6)])
     market = ChartWorkspaceMarket(SimpleNamespace(usdm=object()), object())
-    market._refresh_catalogs = lambda: None
+    market.directory._refresh_catalogs = lambda: None
     market.catalog = {source.info.id: source.info}
 
     async def raw(info, timeframe, limit, start, end):
         page = await source.bars(info.id, timeframe, limit, start, end)
         return [[bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume] for bar in page.bars]
 
-    market._fetch_crypto_rows = raw
+    market.history.crypto.fetch_rows = raw
     try:
         data = await market.bars(source.info.id, "2m", 3, start, start + 5 * 60000)
         assert [(bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume) for bar in data.bars] == [
@@ -197,7 +197,7 @@ async def test_custom_rest_and_replay_preserve_true_ohlcv_and_hide_an_unclosed_t
         assert len(replay.bars) == 2 and all(bar.closeTime <= start + 5 * 60000 for bar in replay.bars)
         assert data.symbol.metadata["custom_timeframes"]["m"] == 1440
         source.rows.pop(2)
-        market.bar_cache.clear()
+        market.history.bar_cache.clear()
         with pytest.raises(ValueError, match="缺口"):
             await market.bars(source.info.id, "2m", 3, start, start + 5 * 60000)
     finally:
@@ -212,7 +212,7 @@ async def test_custom_sessions_keep_lunch_and_the_short_last_candle():
     rows = [candle(opening + i * 15 * 60000, 15 * 60000, 100 + i) for opening in openings for i in range(8)]
     source = Source(info, rows)
     market = ChartWorkspaceMarket(SimpleNamespace(usdm=object()), object())
-    market._refresh_catalogs = lambda: None
+    market.directory._refresh_catalogs = lambda: None
     market.catalog = {info.id: info}
 
     async def native(symbol, tf, limit, start, end):
@@ -329,14 +329,14 @@ async def test_custom_strategy_freezes_the_real_engine_and_technical_alerts_use_
     source = Source(crypto(), [candle(start + i * duration, duration, price=100 + i) for i in range(28)])
     source.info.timeframes = [base]
     market = ChartWorkspaceMarket(SimpleNamespace(usdm=object()), object())
-    market._refresh_catalogs = lambda: None
+    market.directory._refresh_catalogs = lambda: None
     market.catalog = {source.info.id: source.info}
 
     async def raw(info, timeframe, limit, start, end):
         data = await source.bars(info.id, timeframe, limit, start, end)
         return [[bar.time, bar.open, bar.high, bar.low, bar.close, bar.volume] for bar in data.bars]
 
-    market._fetch_crypto_rows = raw
+    market.history.crypto.fetch_rows = raw
     runs = ChartPineRuns(ChartWorkspaceStore(tmp_path_factory.mktemp("e")), market)
     alerts = ChartTechnicalAlerts(market)
     request = PineRunRequest(

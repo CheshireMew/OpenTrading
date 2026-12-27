@@ -38,7 +38,7 @@
             :class="{outside:day.outside,selected:date===day.value}" :disabled="busy || day.value>today || day.value<minimum" @click="selectDate(day.value)">{{ day.number }}</button>
         </div>
 
-        <AppFeedback :message="busy?'':error" :active="open" :action-label="cw('replayRetry')" @action="emit('retry')" />
+        <AppFeedback persistent :message="busy?'':error" :active="open" :action-label="cw('replayRetry')" @action="emit('retry')" />
         <footer><span>{{ timeZone }}</span><button type="button" :disabled="busy" @click="emit('pick')">{{ cw('replayPick') }}</button></footer>
       </section>
     </div>

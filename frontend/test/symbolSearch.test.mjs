@@ -14,12 +14,46 @@ function load(path, imports = {}) {
   return exports
 }
 const shared = load('utils/symbolSearch')
-const { searchChartSymbols, matchesChartSymbol } = load('modules/chartWorkspace/symbolSearch', { '../../utils/symbolSearch': shared })
+const { searchChartSymbols, matchesChartSymbol, matchesSymbolMarket } = load('modules/chartWorkspace/symbolSearch', { '../../utils/symbolSearch': shared })
 const coin = (base, market = 'spot', extra = {}) => ({
   id: 'binance:' + market + ':' + base + 'USDT', symbol: base + 'USDT', name: base + '/USDT',
   market, exchange: 'binance', currency: 'USDT', timeframes: ['1m'], metadata: { basecurrency: base }, ...extra,
 })
 const ids = rows => rows.map(row => row.id)
+
+test('Binance pairs are searchable with any quote and perpetual and delivery results stay distinct', () => {
+  const pair = (market, symbol, name, delivery = false) => ({
+    id: `binance:${market}:${symbol}`, exchange: 'binance', market, symbol, name, currency: name.split('/')[1].split(' ')[0],
+    metadata: { basecurrency: name.split('/')[0], is_delivery: delivery },
+  })
+  const spot = pair('spot', 'ETHUSDC', 'ETH/USDC'), perp = pair('usdm', 'ETHUSDC', 'ETH/USDC')
+  const coinm = pair('coinm', 'BTCUSD_PERP', 'BTC/USD')
+  const dated = pair('coinm', 'BTCUSD_270326', 'BTC/USD 270326', true)
+  const usdDated = pair('usdm', 'BTCUSDT_270625', 'BTC/USDT 270625', true)
+  const alpha = pair('alpha', 'ALPHA_11U', 'ABC/U')
+  const catalog = [coin('ETH'), perp, spot, dated, usdDated, coinm, alpha, pair('spot', 'ETHTRY', 'ETH/TRY')]
+  for (const query of ['ethusdc', 'ETH/USDC', 'eth-usdc']) assert.deepEqual(searchChartSymbols(catalog, query), [spot, perp])
+  assert.deepEqual(searchChartSymbols(catalog, 'BINANCE:ETHUSDC.P'), [perp])
+  assert.deepEqual(searchChartSymbols(catalog, 'BINANCE:BTCUSD.P'), [coinm])
+  assert.deepEqual(searchChartSymbols(catalog, 'BINANCE:BTCUSDT_270625'), [usdDated])
+  assert.deepEqual(searchChartSymbols(catalog, 'abcu'), [alpha])
+  assert.equal(searchChartSymbols(catalog, 'ethtry')[0].currency, 'TRY')
+  assert.deepEqual(catalog.filter(s => matchesSymbolMarket(s, 'delivery')), [dated, usdDated])
+  assert.deepEqual(catalog.filter(s => matchesSymbolMarket(s, 'usdm')), [perp, coinm])
+})
+
+test('Hyperliquid search distinguishes same-name contracts on different markets', () => {
+  const contract = dex => coin('TSLA', 'usdm', {
+    id: 'hyperliquid:usdm:' + dex + ':TSLA', exchange: 'hyperliquid', currency: 'USDC',
+    name: dex + ':TSLA/USDC', symbol: dex + ':TSLA',
+  })
+  const xyz = contract('xyz'), alt = contract('alt'), binance = coin('TSLA', 'usdm')
+  const catalog = [binance, alt, xyz]
+  assert.deepEqual(ids(searchChartSymbols(catalog, 'hyperliquid:TSLA')), [alt.id, xyz.id])
+  for (const query of ['xyz:TSLA', 'Hyperliquid:xyz:TSLA.P', xyz.id]) {
+    assert.deepEqual(ids(searchChartSymbols(catalog, query)), [xyz.id], query)
+  }
+})
 
 test('exact BNB assets precede ticker prefixes, name matches and market text regardless of catalog order', () => {
   const spot = coin('BNB'), future = coin('BNB', 'usdm')

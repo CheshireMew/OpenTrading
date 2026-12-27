@@ -1,4 +1,4 @@
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import type {
@@ -39,9 +39,20 @@ export const useSystemSettingsPage = () => {
     reasoningEnabled: false,
   })
 
+  const saved = ref<LlmProviderConfigResponse | null>(null)
+  const target = () => JSON.stringify([form.provider, form.baseUrl.trim().replace(/\/+$/, '')])
+  const savedTarget = ref('')
+  watch(target, () => {
+    apiKeyDraft.value = ''
+    const current = target() === savedTarget.value ? saved.value : null
+    form.apiKeySet = Boolean(current?.apiKeySet)
+    form.apiKeyPreview = current?.apiKeyPreview || ''
+  }, { flush: 'sync' })
+
   const selectedPreset = computed(() => presets.value.find((item) => item.id === form.provider) || null)
   const isCustomProvider = computed(() => form.provider === 'custom')
   const canSave = computed(() => {
+    if (llmLoading.value || llmLoadError.value || saving.value) return false
     const hasApiKey = Boolean(apiKeyDraft.value || form.apiKeySet)
     if (!hasApiKey) return false
     if (isCustomProvider.value) return Boolean(form.baseUrl && form.modelId)
@@ -51,9 +62,11 @@ export const useSystemSettingsPage = () => {
   const applyConfig = (config: LlmProviderConfigResponse) => {
     presets.value = config.presets || []
     form.provider = config.provider || 'deepseek'
+    form.baseUrl = config.baseUrl || ''
+    saved.value = config
+    savedTarget.value = target()
     form.apiKeySet = Boolean(config.apiKeySet)
     form.apiKeyPreview = config.apiKeyPreview || ''
-    form.baseUrl = config.baseUrl || ''
     form.modelId = config.modelId || ''
     form.reasoningEnabled = Boolean(config.reasoningEnabled)
     apiKeyDraft.value = ''
@@ -126,7 +139,7 @@ export const useSystemSettingsPage = () => {
   }
 
   const clearLlmApiKey = async () => {
-    if (!form.apiKeySet || !window.confirm(t('settings.clearLlmConfirm'))) return
+    if (llmLoading.value || llmLoadError.value || saving.value || !form.apiKeySet || !window.confirm(t('settings.clearLlmConfirm'))) return
     saving.value = true
     message.value = ''
     error.value = ''

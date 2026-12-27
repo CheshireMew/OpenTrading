@@ -8,7 +8,7 @@
           <label>{{ dt('asOf') }}<input v-model="dateDraft" type="datetime-local" min="2019-09-13T00:00" :max="maxDate" step="3600" required :aria-label="dt('asOf')+' · '+dt('localTime')" /></label>
           <button type="submit" :disabled="loading||replay">{{ dt('view') }}</button><button type="button" @click="date='';dateDraft=localHourInput(Date.now())" :disabled="!date">{{ dt('live') }}</button><button type="button" :disabled="loading||replay" @click="load(false)"><ArrowPathIcon />{{ dt('refresh') }}</button>
         </form>
-        <AppFeedback :message="error" :active="visible" :action-label="dt('retry')" @action="load(false)" @dismiss="error=''" />
+        <AppFeedback persistent :message="error" :active="visible" :action-label="dt('retry')" @action="load(false)" @dismiss="error=''" />
         <div v-if="replay" class="derivatives-empty">{{ dt('replay') }}</div>
         <div v-else-if="loading&&!data" class="derivatives-empty" role="status">{{ dt('loading') }}</div>
         <div v-else-if="data" class="derivatives-content" :aria-busy="loading">

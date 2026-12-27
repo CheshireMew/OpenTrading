@@ -20,7 +20,9 @@ async def list_market_symbols(runtime=Depends(get_runtime_services), wait: bool 
         return items
     from app.services.market.symbol_catalog import get_market_symbol_source
     for instrument in await workspace.market.symbols(wait_for_refresh=wait):
-        if instrument.market != "spot":
+        # This catalog feeds DCA and research tools that use stored market
+        # history. Hyperliquid's chart-only pair IDs cannot be resolved there.
+        if instrument.market != "spot" or instrument.exchange == "hyperliquid":
             continue
         pair = instrument.name
         existing = get_market_symbol_source(pair)

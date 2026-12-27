@@ -13,6 +13,8 @@
       <input ref="fileInput" type="file" hidden accept=".json,application/json" @change="restore" />
     </header>
     <div class="paper-body">
+      <BinancePositionRisk v-if="mode !== 'replay' && positions.length" :positions="positions" :items="items"
+        :time="asOf ? formatDateTime(asOf) : ''" />
       <AppFeedback :message="status" kind="success" :action-label="imported?cw('browserBackupApply'):undefined" @action="reload" />
       <AppFeedback :message="messageText(error)" />
       <label v-if="reviewText" class="paper-review">{{ cw('paperManualCopy') }}<textarea ref="reviewArea" readonly :value="reviewText" rows="5" @focus="reviewArea?.select()" /></label>
@@ -48,6 +50,9 @@
 <script setup lang="ts">
 import AppFeedback from '@/components/AppFeedback.vue'
 import BookFillDetails from './BookFillDetails.vue'
+import BinancePositionRisk from '@/components/market/BinancePositionRisk.vue'
+import { paperPositions } from '@/modules/market/binanceLinkage'
+import { useBinanceLinkage } from '@/modules/market/useBinanceLinkage'
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import type { PaperJournal } from '@/modules/chartWorkspace/paperJournal'
 import { paperJournalExport, paperSummary, paperUnit, recordProfit, recordEntries, recordQuantity,recordPriceCosts, type PaperRecord, type PaperState } from '@/modules/chartWorkspace/paperJournalModel'
@@ -62,6 +67,8 @@ import type { PaperHistoryRow } from '@/modules/personal/paperHistory'
 const props = defineProps<{ journal: PaperJournal }>()
 const journal = props.journal, { timezone, formatDateTime } = useDateTime()
 const mode = ref(''), symbol = ref(''), state = ref(''), from = ref(''), to = ref(''), page = ref(0), pageSize = 50
+const positions = computed(() => paperPositions(journal.records.value))
+const { items, asOf } = useBinanceLinkage(computed(() => mode.value === 'replay' ? [] : positions.value.map(p => p.key)))
 rememberPreferences('paper-journal', { mode, symbol, state, from, to })
 const busy = ref(false), error = ref(''), status = ref(''), imported = ref(false), selectedId = ref('')
 const fileInput = ref<HTMLInputElement>(), reviewArea = ref<HTMLTextAreaElement>(), reviewText = ref('')

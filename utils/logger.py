@@ -5,6 +5,39 @@ from pathlib import Path
 from logging.handlers import RotatingFileHandler
 
 
+def exception_location(exc: BaseException) -> str:
+    """Keep the failure site without formatting exception values or local variables."""
+    tb = exc.__traceback__
+    if tb is None:
+        return type(exc).__name__
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    code = tb.tb_frame.f_code
+    return f"{type(exc).__name__} at {Path(code.co_filename).name}:{tb.tb_lineno} ({code.co_name})"
+
+
+def _http_log_filter(record: logging.LogRecord) -> bool:
+    # These transports otherwise log the original query even after our handler
+    # has redacted it. Uvicorn also logs the exception re-raised by Starlette.
+    args = record.args
+    if isinstance(args, tuple) and len(args) == 5:
+        if record.name == "uvicorn.access":
+            record.args = (*args[:2], str(args[2]).partition("?")[0], *args[3:])
+        elif record.name == "httpx" and str(record.msg).startswith("HTTP Request:"):
+            record.args = (args[0], getattr(args[1], "host", None) or "upstream", *args[2:])
+    if (record.name == "uvicorn.error" and str(record.msg).startswith("Exception in ASGI application")
+            and record.exc_info and record.exc_info[1] is not None):
+        record.msg = "Exception in ASGI application: %s"
+        record.args = (exception_location(record.exc_info[1]),)
+        record.exc_info = record.exc_text = None
+    return True
+
+
+def install_http_log_filters() -> None:
+    for name in ("uvicorn.access", "uvicorn.error", "httpx"):
+        logging.getLogger(name).addFilter(_http_log_filter)
+
+
 def setup_logger(name="AI-Guide"):
     """
     配置并返回一个标准的 logger

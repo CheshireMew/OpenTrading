@@ -126,6 +126,7 @@ const props = withDefaults(defineProps<{
   modelValue: string | string[]
   multiple?: boolean
   allowedClasses?: string[]
+  cryptoQuote?: string
   outputMode?: 'symbol' | 'base'
   placeholder?: string
   triggerClass?: string
@@ -184,6 +185,7 @@ const displayText = computed(() => {
 const filteredSymbols = computed(() => {
   const searching = Boolean(query.value.trim())
   return symbols.value
+    .filter(item => !props.cryptoQuote || item.asset_class !== 'crypto' || item.currency === props.cryptoQuote)
     .filter((item) => activeClass.value === 'all' || item.asset_class === activeClass.value)
     .map((item, index) => ({ item, index, allowed: props.allowedClasses.includes(item.asset_class), rank: symbolSearchRank(query.value, {
       codes: symbolSearchCodes(item.symbol, item.name), names: [item.name], aliases: item.aliases,

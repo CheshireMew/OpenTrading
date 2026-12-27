@@ -10,6 +10,7 @@ export type Controllers = {
   alerts: ReturnType<typeof createWorkspaceAlerts>
   lists: WorkspaceWatchlists
   documents: PineDocuments
+  ready: Readonly<Record<'scripts' | 'watchlists' | 'layouts', boolean>>
   active: () => boolean
 }
 

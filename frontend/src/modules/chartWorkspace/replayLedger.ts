@@ -8,6 +8,7 @@ export class ReplayLedger {
   availableFunds?: () => number
   marginPortfolio?:()=>{equity:number;maintenance:number}
   onMarginCall?:(time:number)=>void
+  canMatchEntry?:()=>boolean
   initialBalance = 100_000
   /** Settlement-currency value of one displayed price point per contract. */
   pointValue = 1
@@ -113,6 +114,14 @@ export class ReplayLedger {
     this.closedProfit += this.history.profit
     this.entries = state.entries ?? []
     this.entryLedger = state.entryLedger ?? [...this.entries]; this.funding = state.funding ?? []
+    // Older journals persisted the settlement but left the position snapshot
+    // unchanged. Rebuild only this book's retained share, including scale-outs.
+    const book = this.position?.bookId
+    if (book && this.position?.margin?.mode === 'isolated') {
+      const payments = this.funding.filter(row => row.bookId === book)
+      if (payments.length) this.position.margin.funding = payments.reduce((sum, row) =>
+        sum + row.payment * retainedFundingShare(row.quantity, row.time, this.entryLedger, this.trades, book), 0)
+    }
     if(state.initialBalance!==undefined)this.initialBalance=state.initialBalance
     // A legacy active book keeps its zero-cost execution rules through its
     // final exit. New books receive the current settings from their owner.

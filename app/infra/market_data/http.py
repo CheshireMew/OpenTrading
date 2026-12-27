@@ -27,6 +27,7 @@ class HttpPolicy:
     attempts: int = 3
     retry_delay_seconds: float = 0.5
     max_response_bytes: int = 16 * 1024 * 1024
+    log_errors: bool = True
 
     def __post_init__(self) -> None:
         if self.timeout_seconds <= 0:
@@ -178,17 +179,14 @@ def _request_with_retry(request: Request, policy: HttpPolicy, reader: Any, *, op
         try:
             with (opener or urlopen)(request, timeout=policy.timeout_seconds) as response:  # noqa: S310
                 return reader(_CancellableReader(response))
-        except HTTPError as exc:
-            retryable = exc.code == 429 or exc.code >= 500
+        except (HTTPError, TimeoutError, URLError, OSError) as exc:
+            retryable = not isinstance(exc, HTTPError) or exc.code == 429 or exc.code >= 500
             if not retryable or attempt == policy.attempts:
-                _log_failure(endpoint, attempt, policy.attempts, exc)
+                if policy.log_errors:
+                    _log_failure(endpoint, attempt, policy.attempts, exc)
                 raise
-            _log_retry(endpoint, attempt, policy.attempts, exc)
-        except (TimeoutError, URLError, OSError) as exc:
-            if attempt == policy.attempts:
-                _log_failure(endpoint, attempt, policy.attempts, exc)
-                raise
-            _log_retry(endpoint, attempt, policy.attempts, exc)
+            if policy.log_errors:
+                _log_retry(endpoint, attempt, policy.attempts, exc)
         check_external_cancellation()
         sleep(policy.retry_delay_seconds * (2 ** (attempt - 1)))
     raise RuntimeError("HTTP retry loop ended without a result")

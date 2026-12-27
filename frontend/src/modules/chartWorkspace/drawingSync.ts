@@ -1,7 +1,7 @@
 import type { DrawingsDocument, SerializedDrawing, Vela } from '@luxalgo/vela'
 import type { ChartCell, VelaWorkspace } from '@luxalgo/vela/workspace'
 import { registerStatePersistence } from '@luxalgo/vela/plugin'
-import { fromVela } from './provider'
+import { fromVela } from './marketIdentity'
 
 const LINK = '__opentradingSync', REVISION = '__opentradingRevision'
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value))

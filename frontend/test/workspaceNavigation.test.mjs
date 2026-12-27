@@ -6,9 +6,9 @@ import {mountWorkspace} from './helpers/workspaceHarness.mjs'
 let session
 const browser={timeout:60_000,skip:!process.env.OPENTRADING_TEST_BROWSER}
 after(async()=>{await session?.close()})
-async function page() {
+async function page(options) {
   session??=await browserSession({publicSite:false})
-  const page=await session.page(await session.context())
+  const page=await session.page(await session.context(),options)
   await page.viewport(1440,900)
   assert.deepEqual(await mountWorkspace(page),[])
   return page
@@ -162,6 +162,62 @@ test('shrinking a replay layout retains its owner, account and historical clock'
     `)
     assert.equal(result.active,true);assert.equal(result.now,result.time);assert.equal(result.id,result.cell);assert.equal(result.symbol,'binance:spot:ETHUSDT')
     assert.match(result.chart,/^replay\d*:binance:spot:ETHUSDT$/);assert.equal(result.last.close,201);assert.equal(result.error,'');assert.deepEqual(result.errors,[])
+  }finally{await p.close()}
+})
+
+test('Hyperliquid picker, watchlist and layout keep the exchange, spot wire ID and builder',browser,async()=>{
+  const p=await page({evaluateTimeout:45_000})
+  try{
+    const result=await p.evaluate(`
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {OpenTradingProvider}=await import('/src/modules/chartWorkspace/provider.ts');
+      const contract=dex=>({...catalog[0],id:'hyperliquid:usdm:'+dex+':TSLA',exchange:'hyperliquid',
+        symbol:dex+':TSLA',market:'usdm',currency:'USDC',name:dex+':TSLA/USDC',metadata:{basecurrency:'TSLA',mintick:.01}});
+      const spot={...catalog[0],id:'hyperliquid:spot:@107',symbol:'HYPEUSDC',name:'HYPE/USDC',exchange:'hyperliquid',
+        currency:'USDC',metadata:{basecurrency:'HYPE',mintick:.001}};
+      const target=contract('xyz');
+      catalog.push(contract('io'),target,spot);
+      await setup.chart.refreshCatalog();
+      const pick=async(term,watch=false)=>{
+        if(watch){setup.searchMode='watchlist';setup.searchOpen=true}
+        else document.querySelector('.cw-symbol').click();
+        await settle();
+        [...document.querySelectorAll('.symbol-filters button')].find(b=>b.textContent==='Hyperliquid').click();
+        const input=document.querySelector('.symbol-picker input');
+        input.value=term;input.dispatchEvent(new Event('input',{bubbles:true}));await settle();
+        const results=[...document.querySelectorAll('.symbol-results button')];
+        const labels=results.map(b=>b.textContent);results[0].click();await settle();return labels;
+      };
+      const labels=await pick('xyz:TSLA');
+      await waitFor(()=>workspace.active.symbol==='opentrading:'+target.id);
+      await workspace.active.chart.historyComplete();await settle();
+      const header=document.querySelector('.cw-symbol').textContent;
+      const state=JSON.parse(JSON.stringify(setup.chart.snapshot()));
+      await pick('xyz:TSLA',true);
+      await waitFor(()=>setup.watchSymbols.includes(target.id)&&!setup.listsController.pendingWatch.value.length);
+      const spotLabels=await pick('HYPE');
+      await waitFor(()=>workspace.active.symbol==='opentrading:'+spot.id);
+      await setup.chart.setPeriod('15');await workspace.active.chart.historyComplete();await settle();
+      const spotLoaded=queries.some(q=>q.symbol===spot.id&&q.timeframe==='15m')&&renderer().drawingBars.length>0;
+      await setup.chart.selectSymbol(catalog[0].id);await workspace.active.chart.historyComplete();
+      setup.chart.restore({state});await waitFor(()=>workspace.active.symbol==='opentrading:'+target.id);
+      await workspace.active.chart.historyComplete();await settle();
+      const requests=[],provider=new OpenTradingProvider(()=>{});
+      provider.catalog=[{...target,id:'hyperliquid:usdm:TSLA',symbol:'TSLA'}];
+      chartApi.symbols=async key=>{requests.push(key);return catalog};
+      const resolved=await provider.getSymbolInfo(state.charts[0].symbol);provider.destroy();
+      return {labels,header,spotLabels,spotLoaded,requests,restored:workspace.active.symbol,resolved:resolved.tickerid,
+        contractLoaded:queries.some(q=>q.symbol===target.id)&&renderer().drawingBars.length>0,errors};
+    `)
+    assert.equal(result.labels.length,1)
+    assert.match(result.labels[0],/xyz:TSLA.*Hyperliquid.*永续/)
+    assert.match(result.header,/xyz:TSLA.*Hyperliquid/)
+    assert.match(result.spotLabels[0],/HYPE.*Hyperliquid.*现货/)
+    assert.ok(result.spotLoaded&&result.contractLoaded)
+    assert.deepEqual(result.requests,['hyperliquid:usdm:xyz:TSLA'])
+    assert.equal(result.restored,'opentrading:hyperliquid:usdm:xyz:TSLA')
+    assert.equal(result.resolved,result.restored)
+    assert.deepEqual(result.errors,[])
   }finally{await p.close()}
 })
 

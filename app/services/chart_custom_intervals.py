@@ -17,10 +17,14 @@ from app.domain.market.constants import timeframe_to_milliseconds
 
 
 def custom_source(info, timeframe):
-    if timeframe in info.timeframes or info.market not in {"spot", "usdm", "index", "fx", "commodity", "stock", "etf"}:
+    if timeframe in info.timeframes or info.market not in {"spot", "usdm", "coinm", "index", "fx", "commodity", "stock", "etf"}:
         return None
+    available = info.timeframes
+    if info.exchange == "hyperliquid" and timeframe.endswith(("w", "M")):
+        # Thursday weeks and fixed 30-day candles straddle calendar boundaries.
+        available = ["1d"]
     return interval_source(
-        timeframe, info.timeframes, session_market=has_trading_sessions(info) and info.market not in {"stock", "etf"}
+        timeframe, available, session_market=has_trading_sessions(info) and info.market not in {"stock", "etf"}
     )
 
 
@@ -32,7 +36,7 @@ def interval_symbol(info):
     units = {
         unit: limit
         for unit, limit in CUSTOM_INTERVAL_LIMITS.items()
-        if info.market in {"spot", "usdm", "index", "fx", "commodity", "stock", "etf"}
+        if info.market in {"spot", "usdm", "coinm", "index", "fx", "commodity", "stock", "etf"}
         and interval_source(
             "2" + unit,
             info.timeframes,
@@ -81,6 +85,10 @@ def with_session_bounds(data):
 
 
 def aggregate_result(aggregator, info, asof):
+    if info.exchange == "hyperliquid":
+        # A quiet market can stop publishing within the last custom interval.
+        # Keep the complete groups without inventing missing trades.
+        return aggregator.result(asof, strict=False)
     if info.market in {"stock", "etf"} and aggregator.timeframe.endswith(("d", "w", "M")) and aggregator.groups:
         from app.infra.market_calendar import equity_periods
 
@@ -199,6 +207,11 @@ def index_intraday_bounds(info, timeframe, limit, start, end):
 def interval_window(info, timeframe, time):
     if not supports_timeframe(info, timeframe):
         raise ValueError(f"{info.name} 不支持 {timeframe} 周期")
+    if info.exchange == "hyperliquid" and timeframe in {"1w", "1M"}:
+        # Hyperliquid weeks and 30-day candles start at multiples of their duration.
+        step = timeframe_to_milliseconds(timeframe)
+        start = time // step * step
+        return {"time": start, "closeTime": start + step}
     if has_trading_sessions(info) and timeframe.endswith(("m", "h")):
         for left, right in index_session_windows(info, time, time + 35 * 86400000):
             if right > time:
@@ -273,7 +286,7 @@ async def load_custom_bars(market, info, timeframe, limit, start, end, *, captur
     lower = interval_bounds(start, timeframe)[0]
     if start is not None and lower < start:
         lower = interval_bounds(lower, timeframe)[1]
-    if info.market in {"spot", "usdm"}:
+    if info.market in {"spot", "usdm", "coinm"}:
         lower = max(0, lower)
     upper = min(interval_bounds(anchor, timeframe)[1], shift_interval(lower, timeframe, limit))
     if has_trading_sessions(info) and timeframe.endswith(("m", "h")):
@@ -327,6 +340,11 @@ async def load_custom_bars(market, info, timeframe, limit, start, end, *, captur
 
 async def pump_custom_bars(market, info, timeframe, emit):
     """Reuse the native channel and replace constituent updates, including volume."""
+    async def publish(kind, **payload):
+        result = emit(kind, **payload)
+        if result is not None:
+            await result
+
     base = custom_source(info, timeframe)
     queue = asyncio.Queue(maxsize=2000)
     market.subscribe(info.id, base, queue)
@@ -365,12 +383,12 @@ async def pump_custom_bars(market, info, timeframe, emit):
             15 * 60000 if info.metadata.get("data_status") == "delayed" else 0
         )
         for bar in initial.bars:
-            emit("bar", live=False, observed_at=initial.observed_at, bar=bar.model_dump())
+            await publish("bar", live=False, observed_at=initial.observed_at, bar=bar.model_dump())
             published[bar.time] = bar.model_dump()
         while True:
             message = await queue.get()
             if message.get("type") == "status":
-                emit(
+                await publish(
                     "status",
                     status=message.get("status", "connecting"),
                     **({"error": message["error"]} if message.get("error") else {}),
@@ -411,7 +429,7 @@ async def pump_custom_bars(market, info, timeframe, emit):
                 payload = bar.model_dump()
                 if published.get(bar.time) == payload:
                     continue
-                emit(
+                await publish(
                     "bar",
                     live=bool(message.get("live")) and bounds is not None and bar.time == bounds[0],
                     observed_at=message.get("observed_at"),

@@ -10,7 +10,7 @@
           <div class="pattern-history-actions"><ArrowPathIcon v-if="loading" class="pattern-history-loading" :aria-label="cw('loading')" role="img" /><button type="button" :aria-label="cw('close')" @click="emit('close')">×</button></div>
         </header>
         <div ref="host" class="pattern-history-chart" :data-timeframe="displayedTimeframe" :aria-busy="loading" />
-        <footer><span class="pattern-history-key" />{{ cw('patternMatchedArea') }}<AppFeedback :message="messageText(error)" :action-label="cw('patternHistoryRetry')" @action="retry()" /><span v-if="!error">{{ cw('patternHistoricalOnly') }}</span></footer>
+        <footer><span class="pattern-history-key" />{{ cw('patternMatchedArea') }}<AppFeedback persistent :message="messageText(error)" :action-label="cw('patternHistoryRetry')" @action="retry()" /><span v-if="!error">{{ cw('patternHistoricalOnly') }}</span></footer>
       </section>
     </div>
   </Teleport>
@@ -25,7 +25,7 @@ import { useModalDialog } from '@/composables/useModalDialog'
 import { useTheme } from '@/composables/useTheme'
 import { WorkspaceRenderer, chartTheme, applyChartAppearance } from '@/modules/chartWorkspace/chartPresentation'
 import { PATTERN_RANGE_LAYER } from '@/modules/chartWorkspace/patternRangeLayer'
-import { timeframes, velaSymbol, velaTimeframe } from '@/modules/chartWorkspace/provider'
+import { timeframes, velaSymbol, velaTimeframe } from '@/modules/chartWorkspace/marketIdentity'
 import { workspacePeriodOptions } from '@/modules/chartWorkspace/cellTimeframes'
 import { periodEnd, periodStart } from '@/modules/chartWorkspace/replayModel'
 import {supportsTimeframe} from '@/modules/chartWorkspace/intervals.mjs'

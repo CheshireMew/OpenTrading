@@ -30,7 +30,9 @@ test('Canvas and WebGL candle bodies and wicks use identical square geometry wit
     return new Function('candleTier', 'candleGeometry', 'snapY', 'effectiveCandlePaint', 'parseColor', `return ({${source.slice(from, to)}}).${name}`)(candleTier, candleGeometry, snapY, paint, color => color)
   }
   const draw = method('drawCandles', '\n  /**'), emit = method('emitCandles', '\n  /**')
-  const bars = [{ time: 1, open: 100, high: 111, low: 92, close: 104 }, { time: 2, open: 104, high: 110, low: 90, close: 99 }]
+  const bars = [{ time: 1, open: 100, high: 111, low: 92, close: 104 }, { time: 2, open: 104, high: 110, low: 90, close: 99 },
+    { time: 3, open: 99, high: 99, low: 99, close: 99, volume: 0 },
+    { time: 4, open: 99, high: 99, low: 99, close: 99, volume: 12 }]
   const before = structuredClone(bars)
   for (const inverted of [false, true]) for (const dpr of [1, 1.25, 2]) for (const spacing of [2, 3, 5, 14]) {
     const canvas = [], webgl = [], coords = { dpr, bodySpacing: () => spacing, logicalToX: i => 30.35 + i * spacing,
@@ -38,8 +40,8 @@ test('Canvas and WebGL candle bodies and wicks use identical square geometry wit
     const ctx = { fillRect(x, y, w, h) { canvas.push({ x, y, w, h, color: this.fillStyle }) } }
     const mesh = { rect(x, y, w, h, color) { webgl.push({ x, y, w, h, color }) } }
     const backend = { candleStructureAlpha: 1, candleBodyAlpha: 1, candleBodyScale: 1 }, scene = { style: { candle: {} } }, pane = { scale: {}, bounds: {} }
-    draw.call(backend, ctx, scene, bars, 0, 1, coords, pane, {}, new Map())
-    emit.call(backend, mesh, scene, bars, 0, 1, coords, pane, {}, new Map())
+    draw.call(backend, ctx, scene, bars, 0, bars.length - 1, coords, pane, {}, new Map())
+    emit.call(backend, mesh, scene, bars, 0, bars.length - 1, coords, pane, {}, new Map())
     assert.deepEqual(canvas, webgl)
     const full = candleTier(spacing, dpr) === 'full', stride = full ? 3 : 1
     assert.equal(canvas.length, bars.length * stride)
@@ -47,6 +49,14 @@ test('Canvas and WebGL candle bodies and wicks use identical square geometry wit
       const top = snapY(Math.min(coords.priceToY(bar.high), coords.priceToY(bar.low)), dpr)
       const bottom = snapY(Math.max(coords.priceToY(bar.high), coords.priceToY(bar.low)), dpr)
       close(canvas[index * stride].y, top)
+      if (bar.high === bar.low) {
+        const line = canvas[index * stride + (full ? 2 : 0)]
+        close(line.y, top)
+        close(line.h * dpr, 1)
+        const geometry = candleGeometry(coords.logicalToX(index), spacing, dpr)
+        close(line.w, full ? geometry.bodyW : geometry.wickW)
+        return
+      }
       const lower = canvas[index * stride + (full ? 1 : 0)]
       close(lower.y + lower.h, bottom)
       assert.ok(canvas.slice(index * stride, (index + 1) * stride).every(rect => rect.h >= 0))

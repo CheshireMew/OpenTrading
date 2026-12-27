@@ -47,10 +47,12 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
   browser.respond('/api/v1/strategy-comparison/history',async req=>{
     historyRequests.push(req.url)
     await historyReady
+    const since=new URL(req.url,'http://test').searchParams.get('since')
+    if (since && historyRequests.length===2) throw new Error('Delayed history unavailable')
     return {symbol:status.symbol,timeframe:'4h',initial_equity:100000,commission_pct:.045,
-      recipe_version:status.recipe_version,start:started-86400000,end:started+3600000,bars:20363,data_hash:'test',
+      recipe_version:status.recipe_version,start:started-30*86400000,end:started+3600000,bars:20363,data_hash:'test',
       accounts:draft().accounts.map((a,n)=>({...a,return_pct:[2.5,4,-.7,1.5,2,-1][n],annualized_return_pct:n+10})),
-      points:[{time:started,donchian:0,momentum:0,neutral:0,aroon_v2:0,supertrend:0,buy_hold:0},
+      points:[{time:since ? Number(since) : started-30*86400000,donchian:0,momentum:0,neutral:0,aroon_v2:0,supertrend:0,buy_hold:0},
         {time:started+3600000,donchian:2.5,momentum:4,neutral:-.7,aroon_v2:1.5,supertrend:2,buy_hold:-1}],fills:[]}
   })
   browser.respond('/api/v1/strategy-comparison/start',req=>{
@@ -97,12 +99,39 @@ test('comparison tracks six aligned live curves with the neutral sleeve in live 
     assert.equal(historical.startButton,false);assert.equal(historical.selected,'true');assert.equal(writes.length,0)
     assert.equal(await page.evaluate(`return !!document.querySelector('.comparison-sidebar')`),false)
     await page.evaluate(`const {nextTick}=await import('/test/helpers/vuePage.ts');Array.from(document.querySelectorAll('.strategy-ranges button')).find(b=>b.textContent==='7天').click();await nextTick();for(let n=0;n<100&&document.querySelector('[role=tabpanel]').getAttribute('aria-busy')==='true';n++)await new Promise(r=>setTimeout(r,50));`)
+    const recovery=await page.evaluate(`
+      const {echarts}=await import('/test/helpers/vuePage.ts')
+      const read=()=>{
+        const chart=echarts.getInstanceByDom(document.querySelector('.returns-chart'))
+        return {pressed:document.querySelector('.strategy-ranges[aria-label] [aria-pressed=true]').innerText,
+          period:document.querySelector('.strategy-chart-foot span').innerText,
+          first:chart.getOption().series[0].data[0][0]}
+      }
+      const previous=read()
+      document.querySelector('.app-request-error button').click()
+      for(let n=0;n<100 && (document.querySelector('.app-request-error')||!echarts.getInstanceByDom(document.querySelector('.returns-chart'))?.getOption()?.series?.length||document.querySelector('[role=tabpanel]').getAttribute('aria-busy')==='true');n++)await new Promise(r=>setTimeout(r,40))
+      return {previous,after:read(),error:!!document.querySelector('.app-request-error')}
+    `)
+    assert.equal(recovery.previous.pressed,'全部')
+    assert.equal(recovery.previous.first,started-30*86400000)
+    assert.equal(recovery.after.pressed,'7天')
+    assert.equal(recovery.after.first,started+3600000-7*86400000)
+    assert.notEqual(recovery.after.period,recovery.previous.period)
+    assert.equal(recovery.error,false)
+    assert.equal(historyRequests.length,3)
     const query=new URL(historyRequests.at(-1),'http://test').searchParams
     assert.equal(Number(query.get('since')),started+3600000-7*86400000)
     assert.equal(writes.length,0)
     await page.evaluate(`document.querySelector('#comparison-tab-live').click();for(let n=0;n<100&&!document.querySelector('.strategy-status')?.textContent.includes('尚未启动');n++)await new Promise(r=>setTimeout(r,50));`)
     assertStableLayout(await layout(page),initialLayout,'live restored')
-    await page.evaluate(`Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='开始跟踪').click();for(let n=0;n<100&&!document.body.innerText.includes('+2.50%');n++)await new Promise(r=>setTimeout(r,50));`)
+    await page.evaluate(`
+      const {echarts}=await import('/test/helpers/vuePage.ts');
+      Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='开始跟踪').click();
+      const ready=()=>document.body.innerText.includes('+2.50%') &&
+        echarts.getInstanceByDom(document.querySelector('.returns-chart'))?.getOption()?.series?.[0]?.data?.length===3;
+      for(let n=0;n<100&&!ready();n++)await new Promise(r=>setTimeout(r,50));
+      if(!ready())throw Error('Live comparison curve did not render after starting tracking');
+    `)
     assert.deepEqual(writes,['POST'])
     const chart=await page.evaluate(`
       const {echarts}=await import('/test/helpers/vuePage.ts');const instance=echarts.getInstanceByDom(document.querySelector('.returns-chart'));

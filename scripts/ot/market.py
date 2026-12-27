@@ -8,6 +8,7 @@ import re
 import shutil
 import time
 import tempfile
+from collections import Counter
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
@@ -40,11 +41,13 @@ def _fetch_pages(api, a):
     if a.get("cache_only"):
         with cache(symbol, tf) as (info, store, name):
 
-            def local_page(rows):
+            def local_page(rows, result):
                 return {
                     "symbol": info.model_dump(),
                     "timeframe": tf,
                     "source": "local",
+                    "sources": sorted({result.origins[row[0]] for row in rows}),
+                    "issues": sorted(result.issues),
                     "bars": [dict(zip(FIELDS, [*r[:6], close_time(r[0], tf), True])) for r in rows],
                 }
 
@@ -55,19 +58,21 @@ def _fetch_pages(api, a):
                 until = current_candle_open_ms(min(int(time.time() * 1000), end), tf)
                 while remaining:
                     size = min(remaining, 1000)
-                    rows = store.get_before(name, tf, until, size)
-                    yield local_page(rows)
+                    result = store.before_with_sources(name, tf, until, size)
+                    rows = result.rows
+                    yield local_page(rows, result)
                     if len(rows) < size:
                         break
                     remaining -= len(rows)
                     until = int(rows[0][0])
                 return
             for left, right in windows(start, end, tf):
-                rows = store.read_existing(name, tf, left, right - 1)
+                result = store.read_with_sources(name, tf, left, right - 1, audit=False)
+                rows = result.rows
                 if remaining is not None:
                     rows = rows[:remaining]
                     remaining -= len(rows)
-                yield local_page(rows)
+                yield local_page(rows, result)
                 if remaining == 0:
                     break
         return
@@ -85,6 +90,10 @@ def _fetch_pages(api, a):
             raise Failure("invalid_page", "行情页重复、乱序或超出范围")
         selected = [bar for bar in raw if not a.get("closed") or (bar["closed"] and bar["closeTime"] <= end)]
         result = {**page, "bars": selected}
+        history = page["symbol"].get("metadata", {}).get("history")
+        if isinstance(history, dict) and history.get("sources"):
+            result["sources"] = sorted(history["sources"])
+            result["issues"] = history.get("issues", [])
         yield result
         if remaining is not None:
             remaining -= len(selected)
@@ -127,11 +136,13 @@ def write_bars(api, a, envelope, output):
     # page offsets for latest-N requests, which arrive newest page first.
     with _spool() as spool:
         offsets, sources, count, info = [], set(), 0, None
+        issues = set()
         backward = a.get("from") is None
         for page in _fetch_pages(api, a):
             if info is None or not backward:
                 info = page["symbol"]
-            sources.add(page["source"])
+            sources.update(page.get("sources", [page["source"]]))
+            issues.update(page.get("issues", []))
             if not page["bars"]:
                 continue
             count += len(page["bars"])
@@ -139,6 +150,8 @@ def write_bars(api, a, envelope, output):
             chunk = json.dumps(page["bars"], ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             spool.write(chunk[1:-1].encode() + b"\n")
         data = {"symbol": info, "timeframe": a["tf"], "sources": sorted(sources), "count": count}
+        if issues:
+            data["issues"] = sorted(issues)
         prefix = json.dumps(envelope, ensure_ascii=False, allow_nan=False)[:-1] + ',"data":'
         prefix += json.dumps(data, ensure_ascii=False, allow_nan=False)[:-1] + ',"bars":['
         output.write(prefix)
@@ -156,7 +169,7 @@ def bars(api, a):
     info = None
     for page in pages(api, a):
         info = page["symbol"]
-        sources.add(page["source"])
+        sources.update(page.get("sources", [page["source"]]))
         series.extend(page["bars"])
     return {"symbol": info, "timeframe": a["tf"], "sources": sorted(sources), "count": len(series), "bars": series}
 
@@ -294,12 +307,20 @@ def coverage(api, a, apply):
     with cache(symbol, tf) as (_, store, name):
         ranges = list(windows(start, end, tf))
 
-        def inspect():
+        def inspect(*, persistent_only=False):
             rows = 0
             invalid = []
             gaps = []
+            sources, matches, conflicts = Counter(), Counter(), Counter()
+            examples, issues = [], set()
             for left, right in ranges:
-                batch = store.read_existing(name, tf, left, right - 1)
+                result = store.read_with_sources(name, tf, left, right - 1, persistent_only=persistent_only)
+                batch = result.rows
+                sources.update(result.sources)
+                matches.update(result.matches)
+                conflicts.update(result.conflicts)
+                examples.extend(result.examples[:5 - len(examples)])
+                issues.update(result.issues)
                 rows += len(batch)
                 invalid.extend(row[0] for row in batch if not valid(row, tf))
                 gaps.extend(
@@ -310,16 +331,24 @@ def coverage(api, a, apply):
             root = store.database_runtime.archive_root or ROOT
             while not root.exists():
                 root = root.parent
+            persistent = sources["shared"] + sources["shared.aggregate"]
             return {
                 "symbol": symbol,
                 "storage": name,
+                "persistentRows": persistent,
+                "supplementalRows": rows - persistent,
                 "tf": tf,
                 "from": ranges[0][0],
                 "to": ranges[-1][1],
                 "rows": rows,
                 "missing": gaps,
                 "missingRows": missing,
-                "estimateBytes": missing * 160,
+                "sources": dict(sources),
+                "matches": dict(matches),
+                "conflicts": dict(conflicts),
+                "conflictExamples": examples,
+                "issues": sorted(issues),
+                "estimateBytes": (missing + rows - persistent) * 160,
                 "freeBytes": shutil.disk_usage(root).free,
                 "invalid": invalid,
                 "complete": not (invalid or missing),
@@ -331,6 +360,17 @@ def coverage(api, a, apply):
         if before["estimateBytes"] > before["freeBytes"]:
             raise Failure("insufficient_space", "预计数据量超过可用空间", coverage=before)
         try:
+            if before["supplementalRows"]:
+                # Promote only the requested range, in bounded pages. Keep
+                # existing originals and fully reproducible aggregates intact.
+                for left, right in ranges:
+                    local = store.read_with_sources(name, tf, left, right - 1, audit=False)
+                    candidates = [
+                        row for row in local.rows
+                        if local.origins[row[0]] not in {"shared", "shared.aggregate"} and valid(row, tf)
+                    ]
+                    if candidates:
+                        store.save_missing(name, tf, candidates)
             for left, right in before["missing"]:
                 for page in pages(api, {"symbol": symbol, "tf": tf, "from": left, "to": right, "closed": True}):
                     values = [[bar[k] for k in FIELDS[:6]] for bar in page["bars"]]
@@ -342,10 +382,10 @@ def coverage(api, a, apply):
             raise Failure(
                 "interrupted", str(exc) or "已中断", resume={k: before[k] for k in ["symbol", "tf", "from", "to"]}
             ) from exc
-        after = inspect()
+        after = inspect(persistent_only=True)
         if not after["complete"]:
             raise Failure("incomplete", "仍有缺口或无效数据，未覆盖已有记录", coverage=after)
-        return {**after, "added": after["rows"] - before["rows"], "verified": True}
+        return {**after, "added": after["rows"] - before["persistentRows"], "verified": True}
 
 
 def run(key, a, api):

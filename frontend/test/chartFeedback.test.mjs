@@ -8,6 +8,11 @@ const browser = { timeout: 45000, skip: !process.env.OPENTRADING_TEST_BROWSER }
 async function page() {
   session ??= await browserSession()
   const page = await session.page(await session.context()); await page.viewport(1440, 900)
+  await mountFeedback(page)
+  return page
+}
+
+async function mountFeedback(page) {
   await page.evaluate(`
     const {VelaWorkspace}=await import('/test/helpers/nativeIndicatorsPage.ts');
     const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
@@ -31,8 +36,62 @@ async function page() {
     const offDrawingUtilities=installDrawingToolbarUtilities(shell,()=>workspace);
     window.feedback={workspace,chart,bars,start,step,shell,cleanup:()=>{offDrawingUtilities();offDrawingSettings();off();workspace.destroy();shell.remove()}};
   `)
-  return page
 }
+
+test('rectangle fill follows the brush and both colors survive a reload for previews and new rectangles', browser, async () => {
+  const p = await page()
+  try {
+    const result = await p.evaluate(`
+      const {chart,bars}=window.feedback, drawings=chart.drawings;
+      const anchors=[{time:bars[240].time,price:123},{time:bars[260].time,price:128}];
+      const old=drawings.add('box',{anchors}), box=drawings.add('box',{anchors});
+      drawings.openSettings(box.id);
+      const toolbar=document.querySelector('.vela-dpop');
+      const brush=toolbar.querySelector('[data-tip="Line color"]');
+      const order=[brush,brush.nextElementSibling,brush.nextElementSibling.nextElementSibling].map(el=>el.dataset.tip);
+      for(const [tip,color] of [['Line color','#3786ff'],['Fill','#f5a623']]){
+        const trigger=toolbar.querySelector('[data-tip="'+tip+'"]');
+        trigger.click();
+        document.querySelector('.cw-preset-colors [data-color="'+color+'"]').click();
+        if(tip==='Fill'){
+          const opacity=document.querySelector('input[aria-label="Opacity"]');
+          opacity.value='40';opacity.dispatchEvent(new Event('input'));
+        }
+        trigger.click();
+      }
+      drawings.update(old.id,{anchors:anchors.map(a=>({...a,price:a.price-2}))});
+      const next=drawings.add('box',{anchors});
+      return {order,next:next.style,old:drawings.all().find(d=>d.id===old.id).style,saved:drawings.toJSON()};
+    `)
+    assert.deepEqual(result.order,['Line color','Fill','Line width'])
+    assert.equal(result.next.lineColor,'#3786ff')
+    assert.equal(result.next.fillColor,'#f5a62366')
+    assert.equal(result.old.lineColor,'#787878')
+    assert.equal(result.old.fillColor,'#78787814')
+    await p.evaluate('window.feedback.cleanup()')
+    await p.navigate(session.origin + '/__tests__/blank')
+    await mountFeedback(p)
+    const origin = await p.evaluate(`
+      const {chart,workspace}=window.feedback;
+      const {WorkspaceRenderer}=await import('/src/modules/chartWorkspace/chartPresentation.ts');
+      chart.drawings.fromJSON(input);
+      chart.on('drawing:draft',({doc})=>{if(doc) window.feedback.preview=doc.style});
+      chart.drawings.setTool('box');
+      const rect=WorkspaceRenderer.forHost(workspace.active.host).cursorSurface.canvas.getBoundingClientRect();
+      return {x:rect.left,y:rect.top};
+    `,result.saved)
+    for (const [x,y] of [[240,220],[390,330]]) {
+      await p.mouse('mouseMoved',origin.x+x,origin.y+y)
+      await p.mouse('mousePressed',origin.x+x,origin.y+y,1)
+      await p.mouse('mouseReleased',origin.x+x,origin.y+y)
+    }
+    const {preview,drawings}=await p.evaluate('return {preview:window.feedback.preview,drawings:window.feedback.chart.drawings.all()}')
+    assert.deepEqual(preview,result.next)
+    assert.equal(drawings.length,4)
+    assert.deepEqual(drawings.at(-1).style,result.next)
+    assert.deepEqual(drawings[0].style,result.old)
+  } finally { await p.evaluate('window.feedback?.cleanup()').catch(() => {}); await p.close().catch(() => {}) }
+})
 
 test('midlines draw in the parent shape, survive edits/undo/clone/reload, and expose native controls', browser, async () => {
   const p = await page()
@@ -63,7 +122,7 @@ test('midlines draw in the parent shape, survive edits/undo/clone/reload, and ex
       const tabs=[...dialog.querySelectorAll('[role=tab]')].map(el=>el.textContent);
       const middle=dialog.querySelector('input[data-drawing-setting="midline.enabled"]');middle?.click();
       const toggled=chart.drawings.all().find(d=>d.id===saved.drawings[0].id).props.midline.enabled;
-      [...dialog.querySelectorAll('button')].find(el=>el.textContent==='Cancel')?.click();
+      dialog.querySelector('.cw-drawing-cancel').click();
       const cancelled=chart.drawings.all().find(d=>d.id===saved.drawings[0].id).props.midline.enabled;
       chart.drawings.openSettings(saved.drawings[0].id);document.querySelector('.vela-dpop button[data-tip="Settings"]')?.click();
       const controls=[...document.querySelectorAll('[data-tip],[title],[aria-label]')].map(el=>el.getAttribute('data-tip')||el.getAttribute('title')||el.getAttribute('aria-label'));
@@ -263,7 +322,7 @@ test('Fibonacci settings edit negative ratios, labels and anchors, and retain th
       const saved=chart.drawings.all().find(d=>d.id===drawing.id),model=deserializeDrawing(saved);
       const proj={xOf:t=>t/300000,yOf:p=>1000-p,paneIdAtY:()=> 'price',pxToPoint:()=>({time:0,price:0}),width:1200,height:700};
       const extensionPrice=model.levelLines(proj).find(line=>line.ratio===-.5).price;
-      await open(drawing.id);document.querySelector('.cw-drawing-template summary').click();[...document.querySelectorAll('.cw-drawing-template button')].find(el=>el.textContent==='Reset settings').click();
+      await open(drawing.id);document.querySelector('.cw-drawing-template summary').click();document.querySelector('.cw-drawing-template-reset').click();
       const reset=chart.drawings.all().find(d=>d.id===drawing.id);document.querySelector('.cw-drawing-cancel').click();
       const cancelled=chart.drawings.all().find(d=>d.id===drawing.id);chart.drawings.fromJSON(chart.drawings.toJSON());
       await chart.setMarket({timeframe:'15',data:bars});await open(drawing.id);edit('[data-drawing-setting="levels.0.ratio"] input',-.75);document.querySelector('.cw-drawing-cancel').click();
@@ -330,6 +389,7 @@ test('drawing templates save and apply through the menu, preserve content, suppo
       const {chart,bars}=window.feedback;
       const open=async id=>{chart.drawings.openSettings(id);document.querySelector('.vela-dpop button[data-tip="Settings"]').click();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await Promise.all(document.querySelector('.cw-drawing-settings').parentElement.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{})))};
       const menu=async()=>{document.querySelector('.cw-drawing-template summary').click();await new Promise(r=>requestAnimationFrame(r))};
+      const {default:i18n}=await import('/src/i18n/index.ts'); i18n.global.locale.value='en';
       const save=async name=>{await menu();document.querySelector('[data-drawing-template-save]').click();await Promise.resolve();document.querySelector('[data-drawing-template-name]').value=name;[...document.querySelectorAll('.cw-drawing-template-actions button')].find(el=>el.textContent==='Save').click();await new Promise(r=>requestAnimationFrame(r))};
       const source=chart.drawings.add('box',{anchors:[{time:bars[235].time,price:123},{time:bars[255].time,price:126}],style:{lineColor:'#123456',lineWidth:3,lineStyle:'dotted'},props:{midline:{enabled:true,color:'#345678',width:2,lineStyle:'solid'}}});
       chart.drawings.update(source.id,{text:{value:'Source label',size:'large',color:'#123456',hAlign:'center',vAlign:'center'}});
@@ -723,5 +783,45 @@ test('Pine scope survives suspension, hidden parameter edits and source updates'
     assert.equal(result.returned, true)
     assert.equal(result.parameterlessSettings, true)
     assert.deepEqual(JSON.parse(result.saved).periods, ['5'])
+  } finally { await p.evaluate('window.feedback?.cleanup()').catch(() => {}); await p.close().catch(() => {}) }
+})
+
+test('drawing template names respect IME, localize controls and reject duplicates without replacing data', browser, async () => {
+  const p = await page()
+  try {
+    const result = await p.evaluate(`
+      const {default:i18n}=await import('/src/i18n/index.ts'); i18n.global.locale.value='zh-CN';
+      const {drawingTemplates}=await import('/src/modules/chartWorkspace/drawingTemplates.ts');
+      const {chart,bars}=window.feedback;
+      const source=chart.drawings.add('box',{anchors:[{time:bars[235].time,price:123},{time:bars[255].time,price:126}],
+        style:{lineColor:'#123456',lineWidth:3,lineStyle:'dotted'}});
+      const frame=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      chart.drawings.openSettings(source.id);
+      document.querySelector('.vela-dpop button[data-tip="Settings"]').click();await frame();
+      const edit=async()=>{
+        document.querySelector('.cw-drawing-template summary').click();await frame();
+        document.querySelector('[data-drawing-template-save]').click();await frame();
+        return document.querySelector('[data-drawing-template-name]');
+      };
+      let nameField=await edit();
+      const labels=[nameField.placeholder, ...[...document.querySelectorAll('.cw-drawing-template-actions button')].map(x=>x.textContent)];
+      const enter=(flags={})=>nameField.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,...flags}));
+      nameField.value='mo';nameField.dispatchEvent(new CompositionEvent('compositionstart'));enter();
+      nameField.value='模';enter({isComposing:true});nameField.dispatchEvent(new CompositionEvent('compositionend'));
+      enter({keyCode:229});const before=drawingTemplates('box').length;
+      nameField.value='模板';enter();await frame();
+      const saved=drawingTemplates('box')[0];
+      nameField=await edit();nameField.value=' 模板 ';enter();enter();
+      const errors=[...document.querySelectorAll('.cw-drawing-template [role=alert]')].map(x=>x.textContent);
+      nameField.value='放弃';document.querySelector('.cw-drawing-template-actions button').click();
+      const reset=document.querySelector('.cw-drawing-template-reset').textContent;
+      return {labels, before, errors, reset, saved, current:drawingTemplates('box')};
+    `)
+    assert.deepEqual(result.labels,['模板名称','取消','保存'])
+    assert.equal(result.before,0)
+    assert.equal(result.saved.name,'模板')
+    assert.deepEqual(result.errors,['已有同名模板，请换个名称'])
+    assert.equal(result.reset,'重置设置')
+    assert.deepEqual(result.current,[result.saved])
   } finally { await p.evaluate('window.feedback?.cleanup()').catch(() => {}); await p.close().catch(() => {}) }
 })

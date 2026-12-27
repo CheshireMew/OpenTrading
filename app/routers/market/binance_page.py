@@ -1,10 +1,21 @@
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import Depends, Query
+
+from config import settings
 
 from app.contracts.frontend import FrontendContractRouter
 from app.dependencies import get_binance_market_intel_service
-from app.contracts.dto.binance.page import BinanceMarketPageResponse, BinanceMarketSourceSnapshotResponse
+from app.contracts.dto.binance.page import (
+    BinanceLinkageRequest,
+    BinanceLinkageResponse,
+    BinanceMarketPageResponse,
+    BinanceMarketPairsResponse,
+    BinanceMarketScoresResponse,
+    BinanceMarketSourceSnapshotResponse,
+)
 from app.contracts.dto.binance.usdm import BinanceContractResearchDetailResponse
 from app.contracts.dto.market_history import MarketHistoryResponse
 
@@ -31,6 +42,33 @@ async def get_market_observations(symbols: str = Query(max_length=4096), extende
         from fastapi import HTTPException
         raise HTTPException(422, "At most 100 symbols are allowed")
     return await service.observations.get_many(requested, extended=extended)
+
+
+@router.get("/binance/market/pairs", response_model=BinanceMarketPairsResponse)
+async def get_binance_market_pairs(service=Depends(get_binance_market_intel_service)):
+    return await service.page.get_pairs()
+
+
+@router.get("/binance/market/scores", response_model=BinanceMarketScoresResponse)
+async def get_binance_market_scores(
+    since: int = Query(0, ge=0),
+    min_change_pct: float = Query(5.0, ge=1, le=30),
+    asset_class: Literal["crypto", "tradfi", "all"] = Query("all"),
+    view_id: str = Query("", max_length=64),
+    priority: str = Query("", max_length=1500),
+    service=Depends(get_binance_market_intel_service),
+):
+    return service.page.get_scores(
+        since, min_change_pct=min_change_pct, view_id=view_id, asset_class=asset_class,
+        priority=tuple(priority.split(",")[:20]) if priority else (),
+    )
+
+
+@router.post("/binance/market/linkage", response_model=BinanceLinkageResponse)
+async def get_binance_market_linkage(
+    request: BinanceLinkageRequest, service=Depends(get_binance_market_intel_service),
+):
+    return await service.page.get_linkage(request, listed_only=settings.PUBLIC_SITE)
 
 
 @router.get("/binance/market/page", response_model=BinanceMarketPageResponse)

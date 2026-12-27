@@ -13,6 +13,30 @@ const bar = i => ({ time: i * 3600000, closeTime: (i + 1) * 3600000, closed: tru
 const query = { symbol: info.id, timeframe: '1h', end: 1000 * 3600000, limit: 200 }
 const response = { symbol: info, bars: [bar(1)] }
 
+test('a gap cannot advance the repair cursor or poison the history cache', async t => {
+  t.mock.timers.enable({apis:['setTimeout']})
+  t.mock.method(Date,'now',()=>bar(3).time)
+  const market={...info,session:'24x7',market:'spot'}
+  let calls=0
+  const cache=createBarRequests(async()=>++calls===1?{symbol:{...market,metadata:{history:{missing:[[bar(2).time,bar(3).time]]}}},bars:[bar(1),bar(3)]}:{symbol:market,bars:[bar(1),bar(2),bar(3)]})
+  await cache.load(query);await cache.load(query)
+  assert.equal(calls,2)
+  const statuses=[],plots=[]
+  let complete=false, stream
+  const {OpenTradingProvider}=load('provider',{'./api':{chartApi:{bars:async q=>({symbol:market,bars:q.start>bar(3).time?[]:complete?[bar(1),bar(2),bar(3)]:[bar(1),bar(3)]})}},
+    './marketStream':{sharedMarketStream:{subscribe:(_symbol,_tf,handlers)=>{stream=handlers;return()=>{}}}},'./locale':{cw:key=>key},'./symbolIcons':{},'./symbolSearch':{}})
+  const p=new OpenTradingProvider((_,status)=>statuses.push(status));p.catalog=[market]
+  t.after(()=>p.destroy())
+  p.subscribe(info.id,'60',row=>plots.push(row.time))
+  stream.bar({bar:bar(1)});stream.bar({bar:bar(3)})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(plots,[bar(1).time]);assert.equal(statuses.at(-1),'error')
+  complete=true;t.mock.timers.tick(3100)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual([...new Set(plots)],[1,2,3].map(i=>bar(i).time))
+  assert.notEqual(statuses.at(-1),'error')
+})
+
 test('large crypto ranges reuse only closed pages, preserve real gaps and always refresh the live edge',async t=>{
   const step=300000,now=18000*step+100
   t.mock.method(Date,'now',()=>now)
@@ -393,4 +417,34 @@ test('a failed background history page rejects while retaining the already deliv
     await assert.rejects(provider.getBarsProgressive(info.id, '60', { limit: 1000 }, batch => batches.push(batch)), failure)
     assert.equal(batches.at(-1).length, 200)
   } finally { provider.destroy() }
+})
+
+test('chart timeframes preserve startup priority and round-trip custom replay periods', () => {
+  const { timeframes, velaTimeframe, initialChartTimeframe } = load('marketIdentity')
+  assert.equal(initialChartTimeframe(['1d', '1h', '1m']), '60')
+  assert.equal(initialChartTimeframe(['1d', '1w', '4h']), '240')
+  assert.equal(initialChartTimeframe(['1w']), 'W')
+  for (const timeframe of ['7m', '3h', '3d', '2w', '3M', '10T', '12s']) {
+    assert.equal(timeframes[velaTimeframe(timeframe)], timeframe)
+  }
+})
+
+test('an aborted history request cannot publish a late batch or overwrite the symbol catalog', async t => {
+  const response = deferred(), started = deferred(), abort = new AbortController()
+  const { OpenTradingProvider } = load('provider', {
+    './api': { chartApi: { bars: () => { started.resolve(); return response.promise } } },
+    './marketStream': {}, './locale': { cw: key => key }, './symbolIcons': {}, './symbolSearch': {},
+  })
+  const provider = new OpenTradingProvider(() => {})
+  provider.catalog = [{ ...info, name: 'current' }]
+  t.after(() => provider.destroy())
+  const batches = []
+  const result = provider.getBarsProgressive(info.id, '60', { to: bar(2).time, limit: 1 },
+    bars => batches.push(bars), { signal: abort.signal })
+  await started.promise
+  abort.abort()
+  response.resolve({ symbol: { ...info, name: 'obsolete' }, bars: [bar(1)] })
+  assert.deepEqual(await result, [])
+  assert.deepEqual(batches, [])
+  assert.equal(provider.catalog[0].name, 'current')
 })

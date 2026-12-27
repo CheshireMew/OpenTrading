@@ -6,6 +6,11 @@ export function validMargin(value:unknown):value is MarginSettings{
   return !!v&&['cash','isolated','cross'].includes(v.mode)&&Number.isFinite(v.leverage)&&v.leverage>=1&&v.leverage<=100&&Number.isFinite(v.maintenance)&&v.maintenance>=0&&v.maintenance<1/v.leverage&&(v.mode!=='cash'||v.leverage===1&&v.maintenance===0)
 }
 
+/** Keep enough initial margin for both maintenance and the taker fee. */
+export function marginAllowsFees(value: MarginSettings, taker: number) {
+  return validMargin(value) && (value.mode === 'cash' || value.maintenance + taker < 1 / value.leverage)
+}
+
 /** Share of a past settlement still attributable to today's open net position.
  * Exits reduce every entry proportionally; later scale-ins do not inherit old funding. */
 export function retainedFundingShare(quantity:number,time:number,entries:{quantity:number;time:number;bookId?:string;fundingSince?:number}[],trades:{quantity:number;exitedAt:number;bookId?:string}[],bookId:string){

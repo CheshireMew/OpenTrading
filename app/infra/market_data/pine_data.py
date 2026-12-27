@@ -1,6 +1,6 @@
 """Read-only SEC facts and FRED vintages; no TradingView private endpoints."""
 
-from app.infra.market_data.http import HttpxJsonTransport
+from app.infra.market_data.http import HttpPolicy, HttpxJsonTransport
 from app.infra.market_data.fred_client import FredObservationClient
 from app.infra.structured_data import JsonBudget, loads_json
 from collections import OrderedDict
@@ -11,12 +11,34 @@ import math
 from urllib.parse import quote
 
 
+_sec_lock = threading.Lock()
+_sec_next = 0.0
+
+
+class NoCompanyFilings(ValueError):
+    """There is no company entry for this code in the SEC directory."""
+
+
+def _wait_for_sec():
+    """Share the EDGAR request budget across Pine and the stock screener."""
+    global _sec_next
+    with _sec_lock:
+        delay = _sec_next - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        _sec_next = time.monotonic() + 0.2
+
+
 class PineDataClient:
     def __init__(self, *, fred_key="", user_agent="", transport=None):
         self.transport = transport or HttpxJsonTransport()
+        self.sec = transport or HttpxJsonTransport(
+            HttpPolicy(timeout_seconds=12, attempts=1), allow_compression=True
+        )
         self.fred = FredObservationClient(fred_key, self.transport)
         self.headers = {"User-Agent": user_agent} if user_agent else {}
         self._tickers = None
+        self._tickers_at = 0.0
         self._facts = OrderedDict()
         self._lock = threading.Lock()
 
@@ -27,14 +49,16 @@ class PineDataClient:
             return self._company(ticker)
 
     def _company(self, ticker):
-        if self._tickers is None:
-            payload = self.transport.get_json("https://www.sec.gov/files/company_tickers.json", {}, self.headers)
+        if self._tickers is None or time.monotonic() - self._tickers_at >= 86400:
+            _wait_for_sec()
+            payload = self.sec.get_json("https://www.sec.gov/files/company_tickers.json", {}, self.headers)
             if not isinstance(payload, dict):
                 raise RuntimeError("SEC 股票代码表格式无效")
             self._tickers = {str(row["ticker"]).upper(): int(row["cik_str"]) for row in payload.values()}
+            self._tickers_at = time.monotonic()
         cik = self._tickers.get(ticker) or self._tickers.get(ticker.replace(".", "-"))
         if cik is None:
-            raise ValueError(f"SEC 没有 {ticker} 的上市公司财报")
+            raise NoCompanyFilings(f"SEC 没有 {ticker} 的上市公司财报")
         url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
         cached = self._facts.get(cik)
         if cached and time.monotonic() - cached[0] < 3600:
@@ -43,14 +67,17 @@ class PineDataClient:
         # CompanyFacts contains decades of disclosures. A normal issuer already
         # exceeds the generic 200k-node JSON budget; keep a bounded issuer-sized
         # budget without changing the limits of unrelated market endpoints.
-        budget = JsonBudget(max_bytes=8 * 1024**2, max_nodes=1_000_000)
+        budget = JsonBudget(max_bytes=16 * 1024**2, max_nodes=1_500_000)
+        _wait_for_sec()
         payload = loads_json(
-            self.transport.get_bytes(url, {}, self.headers, max_response_bytes=budget.max_bytes),
+            self.sec.get_bytes(url, {}, self.headers, max_response_bytes=budget.max_bytes),
             source=url,
             budget=budget,
         )
         if not isinstance(payload, dict) or not isinstance(payload.get("facts"), dict):
             raise RuntimeError("SEC 财报格式无效")
+        if payload.get("cik") is not None and int(payload["cik"]) != cik:
+            raise RuntimeError("SEC 财报公司代码不匹配")
         size = len(json.dumps(payload, separators=(",", ":")).encode())
         if size <= 8 * 1024**2:
             self._facts[cik] = (time.monotonic(), payload, size)

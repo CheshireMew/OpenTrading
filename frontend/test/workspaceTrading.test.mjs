@@ -75,7 +75,7 @@ test('chart trading drag commits without automatic buy/sell points and releases 
   const renderers = new Map(), actions = new Set()
   const load = loader({
     '@luxalgo/vela/plugin': { registerWidgetAction: action => { actions.add(action); return () => actions.delete(action) } },
-    './chartPresentation': { WorkspaceRenderer: { forHost: host => renderers.get(host) } }, './provider': { fromVela: value => value },
+    './chartPresentation': { WorkspaceRenderer: { forHost: host => renderers.get(host) } }, './marketIdentity': { fromVela: value => value },
   })
   const state = trading(load), { orders, replay, paper, selected } = state
   const host = new EventTarget()
@@ -136,9 +136,23 @@ test('playback navigation ignores hidden pages and date dialogs and removes its 
     play() { this.playing.value = true }, pause() { this.playing.value = false } }
   const navigation = load('workspaceReplayNavigation').useWorkspaceReplayNavigation({ replay, workspace: () => ({ context: () => ({ host: { getClientRects: () => [1] } }) }),
     timeZone: vue.ref('UTC'), prepare: () => { prepared++ } })
-  const press = () => { const event = new Event('keydown', { cancelable: true }); Object.assign(event, { key: ' ', code: 'Space' }); window.dispatchEvent(event); return event }
+  const press = (selector, flags = {}) => {
+    const event = new Event('keydown', { cancelable: true })
+    Object.assign(event, { key: ' ', code: 'Space', ...flags })
+    if (selector) Object.defineProperty(event, 'target', {value: Object.assign(new Element(), {
+      closest: selectors => selectors.split(',').includes(selector),
+    })})
+    window.dispatchEvent(event)
+    return event
+  }
   try {
-    assert.equal(press().defaultPrevented, true)
+    for (const selector of ['button','a[href]','[role="button"]','[role="checkbox"]','input','summary','[role="slider"]']) {
+      assert.equal(press(selector).defaultPrevented, false, selector)
+    }
+    assert.equal(press(undefined, {isComposing:true}).defaultPrevented, false)
+    assert.equal(press(undefined, {keyCode:229}).defaultPrevented, false)
+    assert.equal(replay.playing.value, false)
+    assert.equal(press('canvas').defaultPrevented, true)
     assert.equal(replay.playing.value, true)
     navigation.showDate()
     assert.equal(prepared, 1)

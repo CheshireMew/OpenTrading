@@ -65,14 +65,18 @@ test('DCA page consumes the corrected public tools response and renders the same
       change('#dca-amount', input.amount); change('input[type=date]', input.start_date);
       change('#dca-strategy', input.strategy, 'change'); change('#dca-investment-time', input.investment_time, 'change');
       await nextTick(); document.querySelector('form').requestSubmit();
-      await waitFor(() => document.querySelectorAll('.dca-output-values dd').length === 6);
+      await waitFor(() => document.querySelectorAll('.dca-output-values dd').length === 9);
       const values = [...document.querySelectorAll('.dca-output-values dd')].map(node => Number(node.textContent.replace(/[^0-9.-]/g, '')));
       app.unmount(); return values;
     `, data.command)
     assert.equal(values[1], data.response.final_value)
     assert.equal(values[2], data.response.total_invested)
-    assert.equal(values[4], data.response.total_coins)
-    assert.equal(values[5], data.response.total_days)
+    assert.equal(values[0], data.response.roi)
+    assert.equal(values[3], data.response.gross_invested)
+    assert.equal(values[4], data.response.total_withdrawn)
+    assert.equal(values[5], data.response.profit_loss)
+    assert.equal(values[7], data.response.total_coins)
+    assert.equal(values[8], data.response.total_days)
   } finally { await page.close() }
 })
 
@@ -116,9 +120,10 @@ test('data health form accepts 1000 hourly days and displays the actual remainin
       document.querySelector('.health-history-form').requestSubmit();
       const expected = i18n.global.t('dataHealth.historyPartial', { symbol: input.result.symbol, count: input.result.pointCount });
       await nextTick();
-      await waitFor(() => document.querySelector('.app-toast[role=status] p')?.textContent === expected && !document.querySelector('.health-history-form button').disabled);
-      const result = { feedback: document.querySelector('.app-toast[role=status] p').textContent, expected,
-        gaps: document.querySelector('[aria-live=polite] li')?.textContent, error: document.querySelector('[role=alert]')?.textContent ?? '' };
+      const warning = () => document.querySelector('.app-toast-warning[role=alert] p');
+      await waitFor(() => warning()?.textContent === expected && !document.querySelector('.health-history-form button').disabled);
+      const result = { feedback: warning().textContent, expected,
+        gaps: document.querySelector('[aria-live=polite] li')?.textContent, error: document.querySelector('[role=alert]:not(.app-toast-warning)')?.textContent ?? '' };
       app.unmount(); return result;
     `, response)
     assert.equal(result.feedback, result.expected)
@@ -141,5 +146,30 @@ test('both tools finish a real HTTP response slower than the ordinary 15 second 
     `)
     await new Promise(resolve => setTimeout(resolve, 16_500))
     assert.deepEqual(await page.evaluate('return window.slowResults'), [{ ok: true }, { ok: true }])
+  } finally { await page.close() }
+})
+
+
+test('snapshot feedback separates failure, incomplete refresh and success', options, async () => {
+  const instance = await browser(), page = await instance.page(await instance.context())
+  try {
+    const kinds = await page.evaluate(`
+      ${prepare}
+      const {default:Page}=await import('/src/views/system/DataHealth.vue')
+      const {systemApi}=await import('/src/modules/system/api.ts')
+      const {feedbackMessages}=await import('/src/app/feedback.ts')
+      systemApi.getDataHealth=async()=>({sources:[],summary:{},checkedAt:'2026-01-01T00:00:00Z'})
+      const app=createApp(Page).use(i18n), vm=app.mount('#app').$.setupState
+      const out=[]
+      for(const status of ['failed','partial','completed']){
+        systemApi.repairData=async()=>({status,action:'refresh_binance_snapshot',detail:'OK',
+          result:{failedSources:status==='failed'?['usdm_mark','spot_ticker']:['spot_ticker']}})
+        await vm.repair('refresh_binance_snapshot');await nextTick()
+        const last=feedbackMessages.value.at(-1)
+        out.push([last.kind,last.message==='OK'])
+      }
+      app.unmount();return out;
+    `)
+    assert.deepEqual(kinds, [['error', false], ['warning', false], ['success', true]])
   } finally { await page.close() }
 })

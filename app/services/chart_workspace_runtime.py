@@ -6,6 +6,7 @@ from app.services.chart_workspace_seed import seed_workspace
 from app.infra.persistence.chart_workspace_repository import ChartWorkspaceStore
 from app.services.chart_workspace_market import ChartWorkspaceMarket
 from app.services.chart_onchain_market import ChartOnchainMarket
+from app.services.chart_hyperliquid import ChartHyperliquidMarket
 from app.services.chart_daily_history import ChartDailyHistory
 from app.services.chart_workspace_runs import ChartPineRuns
 from app.services.chart_pattern_search import ChartPatternSearch
@@ -29,9 +30,11 @@ class ChartWorkspaceRuntime:
             client = getattr(getattr(binance, "spot", None), "client", None)
             self.market = ChartWorkspaceMarket(binance, indexes, kline_store=kline_store,
                 daily_history=ChartDailyHistory(market_data) if market_data is not None else None,
+                hyperliquid=ChartHyperliquidMarket(),
                 onchain=ChartOnchainMarket(cache_service=getattr(client, "cache_service", None)))
             self.runs.market = self.market
-            self.technical = ChartTechnicalAlerts(self.market,slots=self.runs.slots)
+            # Live alerts cannot queue behind historical backtests.
+            self.technical = ChartTechnicalAlerts(self.market)
             self.patterns = ChartPatternSearch(self.market)
             self.sync=PersonalSyncRepository(self.store.root/'sync',max_vault_bytes=settings.PERSONAL_SYNC_MAX_VAULT_BYTES,
                 max_total_bytes=settings.PERSONAL_SYNC_MAX_TOTAL_BYTES,max_vaults=settings.PERSONAL_SYNC_MAX_VAULTS)

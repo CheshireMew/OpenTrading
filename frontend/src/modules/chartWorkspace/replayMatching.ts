@@ -3,7 +3,7 @@ import type { ChartBar } from './generatedContracts'
 import { executionQuote, executionReference, orderReached } from './executionCosts'
 import { type Side, type ReplayOrder, type ReplayPosition } from './replayOrders'
 
-type MatchAccount = Pick<ReplayLedger, 'price' | 'costs' | 'position' | 'pendingOrders' | 'onChange' |
+type MatchAccount = Pick<ReplayLedger, 'price' | 'costs' | 'position' | 'pendingOrders' | 'onChange' | 'canMatchEntry' |
   'lastError' | 'executableQuote' | 'close' | 'settleMargin' | 'marginAt' | 'marginTrigger'> & {
   cancelAll(time: number): void
 }
@@ -25,6 +25,9 @@ export function reached(account: MatchAccount, order: ReplayOrder, price: number
   return orderReached(order.kind,order.side,order.price,price,order.costs)
 }
 export function matchBar(account: MatchAccount, enter: Enter, bar: ChartBar) {
+  // An instantaneous observation cannot reach into an order's future.
+  // An OHLC bar may still close after an intra-bar replay edit.
+  if (account.position && bar.closeTime < account.position.enteredAt) return
   if(account.costs.mode==='book'){account.price=bar.close;matchBook(account, enter, bar.closeTime);return}
   account.price = bar.open
   account.settleMargin(bar.open,bar.closeTime)
@@ -45,7 +48,7 @@ export function matchBar(account: MatchAccount, enter: Enter, bar: ChartBar) {
   let enteredAtOpen = false
   let riskFrom=bar.open
   for (const pending of [...account.pendingOrders]) {
-    if(!account.pendingOrders.includes(pending))continue
+    if(!account.pendingOrders.includes(pending) || pending.createdAt > bar.closeTime || account.canMatchEntry?.() === false)continue
     // A newly changed order cannot use earlier, unseen parts of this minute.
     const full = pending.createdAt <= bar.time
     const upwards = (pending.side === 1) === (pending.kind === 'stop')
@@ -76,6 +79,7 @@ export function matchBar(account: MatchAccount, enter: Enter, bar: ChartBar) {
   const exits = orderedExits(p)
   for (const exit of exits) {
     if (!account.position) break
+    if (exit.since > bar.closeTime) continue
     const exitReference=executionReference(exit.price,-p.side as Side,p.costs)
     const risk=risks()
     if(risk.adverse!==undefined&&(exit.kind==='tp'||(risk.adverse-exitReference)*p.side>=0)){
@@ -93,6 +97,7 @@ export function matchBar(account: MatchAccount, enter: Enter, bar: ChartBar) {
   if(account.position){const risk=risks();if(!liquidate(risk.adverse??risk.favorable))account.settleMargin(bar.close,bar.closeTime)}
 }
 export function matchBook(account: MatchAccount, enter: Enter, time: number){
+  if(account.position && time < account.position.enteredAt)return
   if(!Number.isFinite(account.executableQuote(1))||!Number.isFinite(account.executableQuote(-1)))return
   const at=account.marginAt(account.price)
   if(at&&at.equity<=at.required+Math.max(1,Math.abs(at.required))*1e-10){account.cancelAll(time);account.settleMargin(account.price,time);return}
@@ -115,7 +120,7 @@ export function matchBook(account: MatchAccount, enter: Enter, time: number){
   }
   exits()
   if(account.position?.exits.some(exit=>exit.kind==='sl'&&exit.triggered&&exit.quantity===undefined)){account.cancelAll(time);return}
-  for(const order of [...account.pendingOrders])if(account.pendingOrders.includes(order)&&reached(account, order,account.price)){
+  for(const order of [...account.pendingOrders])if(order.createdAt<=time&&account.canMatchEntry?.()!==false&&account.pendingOrders.includes(order)&&reached(account, order,account.price)){
     if(!enter(order,account.price,time)&&order.kind!=='limit'&&account.pendingOrders.includes(order)){
       account.pendingOrders=account.pendingOrders.filter(item=>item!==order);account.onChange?.({type:'cancelled',time,order,reason:account.lastError})
     }

@@ -1,3 +1,4 @@
+import { createCanvasLayer, saveLayerContext } from './canvasLayer'
 import type {OHLCV} from '@luxalgo/vela'
 import {registerChartType,registerRendererLayer,type ChartTypeDefinition,type SettingsRowDescriptor} from '@luxalgo/vela/plugin'
 import {PriceChartSeries,priceChartTypes,type PriceChartType,type PriceChartOptions,type PriceChartBar,type PriceChartResult} from './priceCharts.mjs'
@@ -69,14 +70,13 @@ for(const type of priceChartTypes){
 }
 
 registerRendererLayer({id:'opentrading-price-charts',placement:'above-data',create:()=>{
-  let canvas:HTMLCanvasElement,context:CanvasRenderingContext2D|null
-  return {mount(element){canvas=element;context=element.getContext('2d')},render({bars,coords,bounds,scale,theme,priceStyle,data}){
-    if(!context)return
-    const ctx=context;ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,canvas.width,canvas.height)
+  const layer = createCanvasLayer()
+  return {mount: layer.mount,render({bars,coords,bounds,scale,theme,priceStyle,data}){
+    const ctx = layer.clear(); if (!ctx) return
     if(!isPriceChart(priceStyle))return
     const colors=typeof data==='function'?data() as Map<string|number,string>:undefined
     const range=coords.visibleLogicalRange(),first=Math.max(0,Math.floor(range.from)-1),last=Math.min(bars.length-1,Math.ceil(range.to)+1)
-    ctx.save();ctx.scale(coords.dpr,coords.dpr);ctx.beginPath();ctx.rect(0,bounds.top,coords.width,bounds.height);ctx.clip()
+    saveLayerContext(ctx, coords, bounds)
     const pitch=coords.pxPerBar(),half=Math.max(.35,Math.min(pitch*.4,(pitch-1)/2))
     const y=(price:number)=>coords.priceToY(price,scale,bounds)
     for(let i=first;i<=last;i++){

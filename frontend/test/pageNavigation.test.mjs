@@ -47,7 +47,7 @@ const prepare = `
     close(){this.readyState=3;this.subscriptions.clear();this.onclose?.()}
   }
   window.WebSocket=Socket;
-  const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+  const {chartApi}=await import('/test/helpers/chartApi.ts');
   const infos=['BTC','ETH'].map(base=>({id:'binance:spot:'+base+'USDT',symbol:base+'USDT',name:base+'/USDT',exchange:'binance',market:'spot',currency:'USDT',
     timezone:'Etc/UTC',session:'24x7',timeframes:['15m','1h','1d'],metadata:{mintick:.01,pricescale:100,minmove:1,pointvalue:1,mincontract:.001}}));
   const end=Math.floor(Date.now()/86400000)*86400000;
@@ -56,7 +56,8 @@ const prepare = `
   stub(chartApi,'symbols',infos);stub(chartApi,'searchSymbols',infos);stub(chartApi,'quotes',[]);stub(chartApi,'documents',[]);
   stub(chartApi,'save',(kind,id,body)=>({id,name:body.name,version:1,data:body.data,updated_at:Date.now()}));
   stub(chartApi,'bars',q=>({symbol:infos.find(item=>item.id===q.symbol)||infos[0],timeframe:q.timeframe,source:'test',bars:bars.filter(row=>q.end===undefined||row.time<=q.end)}));
-  stub(chartApi,'runs',[]);stub(chartApi,'run',{});stub(chartApi,'capabilities',{supported:[],limited:[],unsupported:[]});
+  stub(chartApi,'runs',[]);stub(chartApi,'runPage',{offset:0,total:0,items:[],limit:20});
+  stub(chartApi,'run',{});stub(chartApi,'capabilities',{supported:[],limited:[],unsupported:[]});
   const market=await import('/src/modules/market/api.ts');
   stub(market.marketCatalogApi,'getSymbols',infos.map(item=>({symbol:item.name,name:item.name,asset_class:'crypto',market:'CRYPTO',currency:'USDT',exchange:'binance'})));
   stub(market.marketLiveApi,'getRealtime',{current_price:123,status:'fresh',indicators:{rsi:42}});
@@ -67,6 +68,9 @@ const prepare = `
   stub(market.marketHistoryApi,'getPriceHistory',history);stub(market.marketHistoryApi,'getCurrentPrice',{symbol:'BTC/USDT',timeframe:'1d',current_price:123,status:'fresh',timestamp:new Date().toISOString()});
   stub(market.marketHistoryApi,'getBitcoinHalving',{block_height:970000,block_timestamp:Date.now(),next_halving_height:1050000,estimated_at:Date.now(),confirmed_halvings_after_2024:[]});
   stub(market.marketHistoryApi,'getCurrentPriceBatch',{timeframe:'1d',items:[]});
+  stub(market.binanceMarketApi,'getBinanceMarketPairs',{items:[],updated_at:Date.now(),load_errors:[]});
+  stub(market.binanceMarketApi,'getBinanceMarketScores',{items:[],unavailable:[],revision:1,pending:0,reset:true});
+  stub(market.binanceMarketApi,'getBinanceMarketLinkage',{items:[],revision:1,pending:0,failed:[],insufficient:[],as_of:Date.now()});
   stub(market.binanceMarketApi,'getBinanceMarketPage',{monitor:{items:[],updated_at:Date.now(),summary:{monitored_count:0,natural_count:0,momentum_count:0,focus_count:0}},
     spot_boards:{quote_volume_desc:{items:[]}},contract_boards:{quote_volume_desc:{items:[]}},load_errors:[],refresh_status:{monitor_ready:true,boards_ready:true,snapshot_ready:true}});
   stub(market.binanceWeb3Api,'getBinanceWeb3HeatRankBoards',{boards:{heat_score_desc:{items:[]}}});stub(market.binanceWeb3Api,'getBinanceWeb3AddressPnlRank',{items:[]});
@@ -80,6 +84,7 @@ const prepare = `
   const {strategyComparisonApi}=await import('/src/modules/tools/strategyComparisonApi.ts');
   stub(strategyComparisonApi,'status',{status:'not_started',symbol:'binance:spot:BTCUSDT',timeframe:'4h',accounts:[],can_start:true,can_stop:false});
   stub(systemApi,'getBinanceAccount',{configured:false,markets:['spot','usdm'],historyDays:30});
+  stub(systemApi,'getFredConfig',{configured:false,managedByEnvironment:false});
   stub(systemApi,'getConfig',{version:'test',exchange:'binance',symbols:['BTC/USDT'],timeframe:'1h',indicators:{},runtime:{database_engine:'sqlite',cache_backend:'memory'}});
   stub(systemApi,'getLlmConfig',{provider:'deepseek',apiKeySet:false,baseUrl:'https://api.deepseek.com',modelId:'deepseek-chat',presets:[{id:'deepseek',label:'DeepSeek',baseUrl:'https://api.deepseek.com',defaultModel:'deepseek-chat'}]});
   stub(systemApi,'getDataHealth',{status:'healthy',checkedAt:new Date().toISOString(),sources:[],summary:{}});stub(systemApi,'repairData',{});
@@ -107,6 +112,870 @@ const prepare = `
   await settle();
 `
 
+test('failed tool setup retries on return and valid quotes expire without another response',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {toolsApi}=await import('/src/modules/tools/api.ts');
+      const {marketLiveApi,marketHistoryApi,marketCatalogApi,marketIndexApi}=await import('/src/modules/market/api.ts');
+      const {ensureSymbolCatalogLoaded}=await import('/src/modules/market/symbolCatalog.ts');
+      const get=selector=>document.querySelector(selector);
+      const original=toolsApi.getContract;
+      const quote=()=>({symbol:'BTC/USDT',current_price:123,status:'fresh',indicators:{},timestamp:new Date().toISOString(),
+        valid_until:new Date(Date.now()+800).toISOString()});
+      stub(marketLiveApi,'getRealtime',quote);stub(marketHistoryApi,'getCurrentPrice',quote);
+      for(const tool of ['compare','dca']){
+        toolsApi.getContract=async()=>{throw Error('Tool defaults failed')};
+        await visit('/tools/'+tool);
+        await wait(()=>get('.'+tool+'-page .app-request-error button'));
+        if(!get('.'+tool+'-submit').disabled)throw Error('Enabled before defaults: '+tool);
+        toolsApi.getContract=original;
+        await visit('/referrals');await visit('/tools/'+tool);
+        await wait(()=>!get('.'+tool+'-submit').disabled&&!get('.'+tool+'-page .app-request-error'));
+      }
+      const label=()=>get('.dca-context-values dt').textContent;
+      await wait(()=>get('.dca-context-values dd').textContent.includes('123'));
+      const fresh=label();await wait(()=>label().includes('已过期'));
+      const symbols=await marketCatalogApi.getSymbols();
+      stub(marketCatalogApi,'getSymbols',[...symbols,{symbol:'SPX',asset_class:'index',currency:'USD',name:'S&P'}]);
+      await ensureSymbolCatalogLoaded(true);
+      stub(marketIndexApi,'getIndexPricingHistory',{data:[{timestamp:Date.UTC(2026,0,1),close:345}],symbol:'SPX',currency:'USD'});
+      get('.dca-page').__vueParentComponent.setupState.config.symbol='SPX';
+      await wait(()=>get('.dca-context-values dd').textContent.includes('345'));
+      if(get('.dca-page .app-request-error')||!get('.dca-market-actions time'))throw Error('Index quote missing context');
+      const index=label();
+      await visit('/tools/halving');await wait(()=>get('.halving-current-price')?.textContent.includes('123'));
+      const halving=get('.halving-price-label h3').textContent;
+      await wait(()=>get('.halving-price-label h3').textContent.includes('已过期'));
+      await visit('/referrals');await visit('/tools/halving');
+      await wait(()=>get('.halving-price-label h3').textContent===halving);
+      return {fresh,index,halving,reloads:calls.getCurrentPrice,contracts:calls.getContract,
+        simulations:calls.runSimulation||0,comparisons:calls.comparePairs||0,errors};
+    `)
+    assert.deepEqual(result,{fresh:'当前币价',index:'最近收盘价',halving:'当前价格',reloads:2,contracts:2,simulations:0,comparisons:0,errors:[]})
+  }finally{await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('each failed settings read keeps its own retry and locks writes until recovery',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {systemApi}=await import('/src/modules/system/api.ts');
+      const keys=['getBinanceAccount','getLlmConfig','getConfig','getFredConfig'];
+      const originals=keys.map(key=>systemApi[key]);
+      for(const key of keys)systemApi[key]=async()=>{throw Error('Service unavailable')};
+      await visit('/settings');
+      const buttons=()=>[...document.querySelectorAll('.app-settings-section .app-request-error button')];
+      await wait(()=>buttons().length===keys.length);
+      await new Promise(resolve=>setTimeout(resolve,6200));
+      const locked=()=>[document.querySelector('#settings-binance form').inert,
+        document.querySelector('#settings-model [aria-busy]').inert,
+        !document.querySelector('#settings-fred form')];
+      const before=locked(),missing=document.body.innerText.includes('API Key 未设置');
+      const retries=buttons().length;
+      keys.forEach((key,i)=>systemApi[key]=originals[i]);
+      for(const button of buttons())button.click();
+      await wait(()=>!buttons().length&&!locked().some(Boolean));
+      return {before,missing,retries,reads:keys.map(key=>calls[key]),errors};
+    `)
+    assert.deepEqual(result,{before:[true,true,true],missing:false,retries:4,reads:[1,1,1,1],errors:[]})
+  }finally{await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('a slow layout keeps early edits and permits chart reads while writes wait',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {createChartCommands}=await import('/src/modules/chartWorkspace/cli/chart.ts');
+      const documents=chartApi.documents;
+      let finish,finishLists;
+      chartApi.documents=kind=>kind==='layouts'?new Promise(resolve=>finish=resolve):
+        kind==='watchlists'?new Promise(resolve=>finishLists=resolve):documents(kind);
+      await visit('/');
+      const state=()=>document.querySelector('.chart-workspace')?.__vueParentComponent.setupState;
+      await wait(()=>state()?.workspace&&finish&&finishLists&&state().ready.scripts);
+      const {chart,layoutsController:layouts,ready}=state(),ctx={chart,layouts,ready,active:()=>true};
+      const execute=createChartCommands(ctx),read=await execute(ctx,'chart.read',{});
+      let blocked;
+      try{await execute(ctx,'chart.draw',{})}catch(error){blocked=error.code}
+      finishLists(['one','two'].map(id=>({id,name:id,version:1,data:{symbols:[]}})));
+      await wait(()=>ready.watchlists);
+      const data={state:JSON.parse(JSON.stringify(chart.snapshot())),bottomTab:'',rightWidth:405,watchlistId:'two'};
+      document.querySelector('.cw-bottom-tabs button').click();await settle();
+      finish([{id:'default',name:'Saved',version:1,data}]);
+      await wait(()=>ready.layouts);await settle();
+      const saved=requests.save?.find(([kind])=>kind==='layouts')?.[2].data;
+      return {loaded:read.ready.layouts,chart:read.cells.length,blocked,tab:state().bottomTab,width:state().rightWidth,
+        list:state().watchlistId,savedList:saved?.watchlistId,savedTab:saved?.bottomTab,savedWidth:saved?.rightWidth,errors};
+    `)
+    assert.deepEqual(result,{loaded:false,chart:1,blocked:'not_ready',tab:'editor',width:405,list:'two',savedList:'two',savedTab:'editor',savedWidth:405,errors:[]})
+  }finally{await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('late watchlists do not silently change an untouched layout and Pine has one retry',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {documentCommand}=await import('/src/modules/chartWorkspace/cli/documents.ts');
+      let finish,finishLists,scriptFailed=true;
+      chartApi.documents=async kind=>{
+        if(kind==='layouts')return new Promise(resolve=>finish=resolve);
+        if(kind==='watchlists')return new Promise(resolve=>finishLists=resolve);
+        if(scriptFailed)throw Error('Script catalog offline');
+        return [];
+      };
+      chartApi.runPage=async()=>{throw Error('Runs offline')};
+      await visit('/');
+      const state=()=>document.querySelector('.chart-workspace')?.__vueParentComponent.setupState;
+      await wait(()=>state()?.workspace&&finish&&finishLists);
+      const {chart,ready}=state();
+      let unavailable;
+      try{await documentCommand({ready},'pine.list',{})}catch(error){unavailable=error.code}
+      const data={state:JSON.parse(JSON.stringify(chart.snapshot())),watchlistId:'two',rightWidth:415};
+      finishLists(['one','two'].map(id=>({id,name:id,version:1,data:{symbols:[]}})));
+      await wait(()=>ready.watchlists);await settle();
+      finish([{id:'default',name:'Saved',version:1,data}]);
+      await wait(()=>ready.layouts);await settle();
+      const writes=requests.save?.filter(([kind])=>kind==='layouts').length||0;
+      scriptFailed=false;
+      document.querySelector('.chart-workspace .app-request-error button').click();
+      await wait(()=>ready.scripts);
+      state().bottomTab='tester';
+      await wait(()=>document.querySelector('.pine-history .app-request-error button'));
+      document.querySelector('.pine-history-bar button').click();await settle();
+      const retries=document.querySelectorAll('.chart-workspace .app-request-error').length;
+      const empty=document.body.innerText.includes('没有匹配的回测');
+      stub(chartApi,'runPage',{offset:0,total:0,items:[],limit:20});
+      document.querySelector('.pine-history .app-request-error button').click();
+      await wait(()=>document.body.innerText.includes('没有匹配的回测'));
+      return {list:state().watchlistId,writes,unavailable,retries,empty,remaining:document.querySelectorAll('.chart-workspace .app-request-error').length,errors};
+    `)
+    assert.deepEqual(result,{list:'two',writes:0,unavailable:'not_ready',retries:1,empty:false,remaining:0,errors:[]})
+  }finally{await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('asset observation and watchlist failures recover independently',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context())
+  try {
+    await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const {symbols,documents}=chartApi;
+      chartApi.symbols=chartApi.documents=async()=>{throw Error('Offline')};
+      await visit('/indicators/asset-observation');
+      const retries=()=>document.querySelectorAll('.observation-page .app-request-error button');
+      await wait(()=>retries().length===2);
+      chartApi.documents=documents;retries()[1].click();
+      await wait(()=>retries().length===1);
+      const before=calls.symbols||0;
+      chartApi.symbols=symbols;retries()[0].click();
+      await wait(()=>document.querySelector('.observation-price')&&!retries().length);
+      return {before,lists:calls.documents,errors};
+    `)
+    assert.deepEqual(result,{before:0,lists:1,errors:[]})
+  }finally{await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance monitor starts on all results despite a saved focus filter and keeps manual changes during refresh',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900)
+    await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      localStorage.setItem('opentrading_page_snapshot:indicators:binance-market',JSON.stringify({version:2,savedAt:Date.now(),data:{mode:'focus',minRisePct:7,riseEnabled:true,marketFilter:'usdm'}}));
+      localStorage.setItem('opentrading:preferences:binance-market-view',JSON.stringify({query:'BTC'}));
+      localStorage.setItem('opentrading:preferences:binance-market-chart',JSON.stringify({chartTimeframe:'4h'}));
+      const items=[{symbol:'BTCUSDT',market:'spot',price_change_pct:8,verdict:'优先关注'},{symbol:'ETHUSDT',market:'usdm',price_change_pct:11,verdict:'继续跟踪'}];
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items:items.map(item=>({...item,quote_asset:'USDT'})),updated_at:Date.now()});
+      stub(binanceMarketApi,'getBinanceMarketScores',{revision:1,reset:true,items,pending:0,unavailable:[]});
+      stub(binanceMarketApi,'getBinanceMarketPage',{monitor:{items,updated_at:Date.now(),summary:{monitored_count:2,focus_count:1}},load_errors:[]});
+      const rows=()=>[...document.querySelectorAll('#binance-panel-monitor .market-row-clickable')];
+      const active=()=>document.querySelector('#binance-filters .market-filter-options button[aria-pressed=true]').textContent.trim();
+      await visit('/indicators/binance-market');await wait(()=>rows().length>0);
+      const threshold=()=>[document.querySelector('.binance-rise-filter input').checked,document.querySelector('.binance-rise-filter input[type=number]').value];
+      const initial=[active(),rows().length,...threshold(),calls.bars||0];
+      const metrics=()=>document.querySelector('.binance-metrics-toggle');
+      metrics().click();await settle();
+      document.querySelector('.binance-rise-filter input').click();await settle();
+      document.querySelectorAll('#binance-filters .market-filter-options button')[1].click();await settle();
+      document.querySelector('.binance-refresh').click();await settle();
+      const filtered=[active(),rows().length,...threshold(),metrics().getAttribute('aria-expanded')];
+      await visit('/referrals');await visit('/indicators/binance-market');
+      const returned=[active(),rows().length,...threshold(),metrics().getAttribute('aria-expanded')];
+      rows().find(row=>row.textContent.includes('BTCUSDT')).click();await wait(()=>calls.bars);
+      return {initial,filtered,returned,query:requests.bars[0][0].timeframe,errors};
+    `)
+    assert.deepEqual(result,{initial:['全部',2,true,'5',0],filtered:['优先关注',1,false,'5','false'],returned:['全部',2,true,'5','true'],query:'5m',errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance market retains the last complete snapshot on a USDM outage and retries automatically',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context())
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      const pair={symbol:'BTCUSDT',market:'usdm',price_change_pct:9,quote_asset:'USDT'};
+      let state=0;
+      stub(binanceMarketApi,'getBinanceMarketPairs',()=>state===1
+        ? {items:[{...pair,market:'spot'}],updated_at:2,load_errors:['usdmListings','contractTicker','contractFunding']}
+        : {items:[{...pair,symbol:state===0?'BTCUSDT':'ETHUSDT'}],updated_at:state+1,load_errors:[]});
+      await visit('/indicators/binance-market');await settle();
+      const read=()=>[document.querySelector('.market-row-clickable')?.dataset.pair,
+        document.body.textContent.includes('暂时显示上次行情')];
+      const initial=read();
+      let retry;
+      const schedule=window.setTimeout.bind(window);
+      window.setTimeout=(fn,ms,...args)=>{if(ms===10000)retry=fn;return schedule(fn,ms,...args)};
+      state=1;document.querySelector('.binance-refresh').click();await settle();
+      const retained=read();
+      state=2;retry();await settle();
+      return {initial,retained,recovered:read(),errors};
+    `)
+    assert.deepEqual(result,{initial:['usdm:BTCUSDT',false],retained:['usdm:BTCUSDT',true],recovered:['usdm:ETHUSDT',false],errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance market searches USDT listings only and filters both sides of a 5% move',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      localStorage.setItem('opentrading_page_snapshot:indicators:binance-market',JSON.stringify({version:2,savedAt:Date.now(),data:{sort:{field:'price_change_pct',direction:'desc'}}}));
+      const items=Array.from({length:205},(_,i)=>({symbol:'S'+i+'USDT',market:'spot',quote_asset:'USDT',price_change_pct:1}));
+      items.push(...[5,-5,5.01,-5.01,null].map((change,i)=>({symbol:'F'+i+'USDT',market:'usdm',quote_asset:'USDT',price_change_pct:change})));
+      items.push({symbol:'HOMEUSDT',market:'spot',quote_asset:'USDT',price_change_pct:-9},
+        {symbol:'HOMETRY',market:'spot',quote_asset:'TRY',price_change_pct:21},
+        {symbol:'HOMEUSDC',market:'usdm',quote_asset:'USDC',price_change_pct:-10},
+        {symbol:'ETHBTC',market:'spot',quote_asset:'BTC',price_change_pct:-9});
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items,updated_at:Date.now()});
+      stub(binanceMarketApi,'getBinanceMarketPage',{monitor:{items:[{market:'spot',symbol:'DELISTEDUSDT',price_change_pct:10}],updated_at:Date.now()}});
+      held.getBinanceMarketPage=true;
+      await visit('/indicators/binance-market');
+      const get=selector=>document.querySelector('.binance-market-page '+selector);
+      const rows=()=>[...document.querySelectorAll('#binance-panel-monitor .market-row-clickable')];
+      const names=()=>rows().map(row=>row.querySelector('button').textContent.trim());
+      const count=()=>get('.app-panel-header p').textContent.trim();
+      const initial=[count(),get('.binance-rise-filter label').textContent.trim(),get('input[type=checkbox]').checked];
+      get('input[type=checkbox]').click();await settle();
+      release('getBinanceMarketPage');await settle();
+      const search=get('input[type=search]');
+      const find=async value=>{search.value=value;search.dispatchEvent(new Event('input'));await settle()};
+      await find('home');
+      const found=names();
+      await find('');
+      for(let pass=0;pass<3 && rows().length<211;pass++){
+        const n=rows().length;
+        rows().at(-1).scrollIntoView({block:'center'});await wait(()=>rows().length>n);
+      }
+      const bottom=[count(),names().at(-1)];
+      get('input[type=checkbox]').click();await settle();
+      const both=names();
+      get('[aria-label="全部市场"] button:nth-child(3)').click();await settle();
+      get('th:nth-child(2) button').click();await settle();get('th:nth-child(2) button').click();await settle();
+      const usdm=names();
+      get('input[type=checkbox]').click();await settle();const unfiltered=names();
+      get('.binance-clear-filters').click();await settle();
+      return {initial,found,bottom,both,usdm,unfiltered,restored:count(),reads:calls.getBinanceMarketPairs,bars:calls.bars||0,errors};
+    `)
+    assert.deepEqual(result,{initial:['3 个结果','涨跌幅阈值',true],found:['HOMEUSDT'],
+      bottom:['211 个结果','F4USDT'],both:['HOMEUSDT','F2USDT','F3USDT'],usdm:['F3USDT','F2USDT'],
+      unfiltered:['F3USDT','F1USDT','F0USDT','F2USDT','F4USDT'],restored:'211 个结果',reads:1,bars:0,errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance market separates crypto from TradFi and scores only the selected asset class',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      const pair={symbol:'BTCUSDT',market:'usdm',price_change_pct:8,quote_asset:'USDT',asset_class:'crypto',last_price:105};
+      const mu={...pair,symbol:'MUUSDT',asset_class:'tradfi',price_change_pct:9,last_price:84,mark_price:100};
+      const items=[pair,{...pair,market:'spot',last_price:100},mu,{...mu,symbol:'MUBUSDT',market:'spot',last_price:100,price_change_pct:1},
+        {...pair,symbol:'RIVNUSDT',asset_class:'tradfi',price_change_pct:10},
+        {...pair,symbol:'XAUUSDT',asset_class:'tradfi',price_change_pct:-7}];
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items,contract_by_spot:{BTCUSDT:'BTCUSDT',MUBUSDT:'MUUSDT'},updated_at:Date.now()});
+      stub(binanceMarketApi,'getBinanceMarketScores',({asset_class})=>({revision:5,reset:true,pending:0,
+        items:[],unavailable:[],illiquid:asset_class==='crypto'?[]:['usdm:RIVNUSDT']}));
+      await visit('/indicators/binance-market');await settle();
+      const read=()=>[...document.querySelectorAll('.market-row-clickable')].map(r=>r.dataset.pair);
+      const assets=document.querySelector('.binance-asset-filter');
+      const marked=()=>[...document.querySelectorAll('.binance-pair-name .binance-tradfi[aria-label="传统金融"]')]
+        .filter(icon=>icon.querySelector('svg')?.getBoundingClientRect().width===16)
+        .map(icon=>icon.closest('.market-row-clickable').dataset.pair);
+      const change=async value=>{assets.value=value;assets.dispatchEvent(new Event('change'));await settle()};
+      const initial=[assets.value,read()];
+      document.querySelector('[aria-label="全部市场"] button:nth-child(2)').click();await settle();
+      await change('tradfi');
+      const tradfi=read();
+      const markets=document.querySelectorAll('[aria-label="全部市场"] button');
+      markets[1].click();await settle();
+      const spot=[read(),marked()];
+      markets[0].click();await settle();
+      const search=document.querySelector('.binance-market-page input[type=search]');
+      search.value='mubusdt';search.dispatchEvent(new Event('input'));await settle();
+      const found=[read(),[...document.querySelectorAll('.market-row-clickable .binance-venue')].map(b=>b.dataset.market)];
+      search.value='';search.dispatchEvent(new Event('input'));await settle();
+      document.querySelector('label.binance-rise-filter input').click();await settle();
+      const unfiltered=read();
+      await change('all');
+      const all=[read(),marked()];
+      const row=document.querySelector('[data-pair="usdm:MUUSDT"]');
+      const warnings=()=>[...document.querySelectorAll('.binance-pair-name .binance-spread:last-child')]
+        .filter(icon=>icon.querySelector('svg').getBoundingClientRect().width===16)
+        .map(icon=>[icon.closest('tr').dataset.pair,icon.previousElementSibling.classList.contains('binance-tradfi'),
+          icon.classList.contains('text-red-600'),icon.title.split('\\n')[0]]);
+      const spreads=warnings();
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      stub(chartApi,'bars',q=>{
+        const [,market,symbol]=q.symbol.split(':'),end=Math.floor(Date.now()/300000)*300000;
+        return {symbol:{...infos[0],id:q.symbol,symbol,market,timeframes:['5m']},timeframe:q.timeframe,source:'test',
+          bars:Array.from({length:288},(_,i)=>({time:end-(287-i)*300000,closeTime:end-(286-i)*300000,
+            open:100,high:103,low:98,close:101,volume:10,closed:i<287}))};
+      });
+      row.click();await wait(()=>document.querySelector('.market-chart'));
+      await wait(()=>document.querySelector('.market-chart').__vueParentComponent.exposed.isReady());
+      row.querySelector('[data-market="spot"]').click();await wait(()=>calls.bars>=2);
+      const charts=requests.bars.map(([q])=>q.symbol);
+      return {initial,tradfi,spot,found,unfiltered,all,compact:marked(),spreads,compactSpreads:warnings(),charts,queries:requests.getBinanceMarketScores.map(([q])=>[q.asset_class,q.since]),errors};
+    `)
+    const spreads=[['usdm:MUUSDT',true,true,'价差异常 · 合约比现货低 16.00%'],['usdm:BTCUSDT',false,false,'合约比现货高 5.00%']]
+    assert.deepEqual(result,{initial:['crypto',['usdm:BTCUSDT']],tradfi:['usdm:MUUSDT','usdm:XAUUSDT'],
+      spreads,compactSpreads:spreads,
+      spot:[['spot:MUBUSDT'],['spot:MUBUSDT']],found:[['usdm:MUUSDT'],['usdm','spot']],
+      unfiltered:['usdm:RIVNUSDT','usdm:MUUSDT','usdm:XAUUSDT'],
+      all:[['usdm:RIVNUSDT','usdm:MUUSDT','usdm:BTCUSDT','usdm:XAUUSDT'],['usdm:RIVNUSDT','usdm:MUUSDT','usdm:XAUUSDT']],
+      compact:['usdm:RIVNUSDT','usdm:MUUSDT','usdm:XAUUSDT'],
+      charts:['binance:usdm:MUUSDT','binance:spot:MUBUSDT'],
+      queries:[['crypto',0],['tradfi',0],['all',0]],errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance pairs use perpetual filters and scores while keeping the original spot quotes and chart units',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context())
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare)
+    const state=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      const items=[['HOME','spot',8],['HOME','usdm',2],['PEPE','spot',12],['1000PEPE','usdm',-9],
+        ['GAP','spot',12],['GAP','usdm',-9],['SLOW','spot',10],['SLOW','usdm',-7]]
+        .map(([base,market,price_change_pct])=>({symbol:base+'USDT',market,quote_asset:'USDT',price_change_pct}));
+      Object.assign(items[2],{last_price:0.00123,low_volume:true,coarse_tick:true});
+      items.push({...items[0],symbol:'IMXUSDT'},{...items[1],symbol:'IMXUSDT',price_change_pct:-8,coarse_tick:true});
+      const contract_by_spot={HOMEUSDT:'HOMEUSDT',PEPEUSDT:'1000PEPEUSDT',GAPUSDT:'GAPUSDT',SLOWUSDT:'SLOWUSDT',IMXUSDT:'IMXUSDT'};
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items,contract_by_spot,updated_at:Date.now()});
+      stub(binanceMarketApi,'getBinanceMarketScores',{revision:1,reset:true,pending:0,unavailable:[],
+        items:[{...items[3],change_5m_pct:-1.23,natural_score:74,momentum_score:82,verdict:'继续跟踪'}],
+        illiquid:['usdm:GAPUSDT'],turnover_comparisons:{
+          'usdm:1000PEPEUSDT':{ratio:1.57,threshold_usdt:200000,below_normal:false},
+          'usdm:SLOWUSDT':{ratio:0.3,threshold_usdt:300000,below_normal:true}
+        }});
+      await visit('/indicators/binance-market');
+      const read=()=>[...document.querySelectorAll('#binance-panel-monitor .market-row-clickable')]
+        .map(row=>[row.dataset.pair,row.querySelectorAll('.binance-venue').length]);
+      const filtered=read();
+      const markets=document.querySelectorAll('#binance-filters [aria-label="全部市场"] button');
+      markets[1].click();await settle();
+      const row=document.querySelector('#binance-panel-monitor .market-row-clickable');
+      const spot=[read(),row.cells[0].textContent.includes('0.00123'),row.cells[1].textContent.trim(),
+        row.querySelector('[data-label="5m"]').textContent.trim(),row.cells[7].textContent.trim(),row.cells[8].textContent.trim(),
+        row.querySelector('.binance-row-status').title.includes('U 本位'),!row.querySelector('small')];
+      markets[0].click();await settle();
+      document.querySelector('.binance-rise-filter input').click();await settle();
+      const all=read();
+      const search=document.querySelector('.binance-market-page input[type=search]');
+      search.value='pepe';search.dispatchEvent(new Event('input'));await settle();
+      const labels=[...document.querySelectorAll('.market-row-clickable .binance-venue')].map(button=>button.getAttribute('aria-label'));
+      return {filtered,all,spot,units:labels[0].includes('1000PEPEUSDT')&&labels[1].includes('PEPEUSDT')&&!labels[1].includes('1000'),errors};
+    `)
+    assert.deepEqual(state,{filtered:[['usdm:1000PEPEUSDT',2]],
+      spot:[[['spot:PEPEUSDT',1]],true,'+12.00%','-1.23%','74','82',true,true],
+      all:[['usdm:1000PEPEUSDT',2],['usdm:HOMEUSDT',2]],units:true,errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+const prepareBinanceChart=prepare+`
+  stub(chartApi,'bars',q=>{
+    const [,market,symbol]=q.symbol.split(':'),end=Math.floor(Date.now()/300000)*300000;
+    return {symbol:{...infos[0],id:q.symbol,symbol,market,timeframes:['5m']},timeframe:q.timeframe,source:'test',
+      bars:Array.from({length:288},(_,i)=>({time:end-(287-i)*300000,closeTime:end-(286-i)*300000,
+        open:100,high:103,low:98,close:101,volume:10,closed:i<287}))};
+  });
+`
+
+test('Binance focus shows closest peers and duplicate paper risk without delaying rankings',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepareBinanceChart)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      const {paperStore}=await import('/src/modules/personal/browserPaperStore.ts');
+      const {paperPositions,portfolio,linkedGroups}=await import('/src/modules/market/binanceLinkage.ts');
+      const pair=(symbol,move,market='usdm')=>({symbol,market,price_change_pct:move,quote_asset:'USDT',verdict:'优先关注'});
+      const items=[pair('ETHUSDT',12),pair('ETHUSDT',12,'spot'),pair('DASHUSDT',-17),pair('ZENUSDT',9),pair('LOWUSDT',2)];
+      stub(binanceMarketApi,'getBinanceMarketPairs',()=>({items,contract_by_spot:{ETHUSDT:'ETHUSDT'},updated_at:Date.now()}));
+      stub(binanceMarketApi,'getBinanceMarketScores',{items:items.filter(p=>p.market==='usdm'),pending:0,revision:2,reset:true,unavailable:[]});
+      stub(binanceMarketApi,'getBinanceMarketContractDetail',null);
+      const order=(symbol,side)=>({state:'open',mode:'paper',symbol:{id:'binance:usdm:'+symbol},
+        position:{side,quantity:2,price:10,exits:[{kind:'sl',price:9,quantity:1}]}});
+      const book=[order('DASHUSDT',1),order('ZENUSDT',1),{...order('ETHUSDT',-1),mode:'replay'}];
+      paperStore.active=async()=>book;
+      const shock=n=>({events:20,followed:n,average_pct:.5,opposing_trends:7,interrupted:5});
+      const metric=(symbol,correlation,other)=>({key:'usdm:'+symbol,beta:correlation*2,correlation,recent:correlation,
+        price:10,up:shock(other?16:9),down:shock(other?18:8),links:other?{['usdm:'+other]:.8}:{},
+        peers:other?[{key:'usdm:'+other,correlation:.8,recent:.9,hourly:.82,residual:.51}]:[]});
+      const data=[metric('ETHUSDT',.2),metric('DASHUSDT',.5,'ZENUSDT'),metric('ZENUSDT',.6,'DASHUSDT')];
+      held.getBinanceMarketLinkage=true;
+      stub(binanceMarketApi,'getBinanceMarketLinkage',{items:data,revision:10,as_of:Date.now(),failed:[],insufficient:[],pending:0});
+      const rows=()=>[...document.querySelectorAll('#binance-panel-monitor .market-row-clickable')];
+      await visit('/indicators/binance-market');await wait(()=>pending.getBinanceMarketLinkage?.length && rows().length===3);
+      document.querySelectorAll('#binance-filters .market-filter-options button')[1].click();await settle();
+      const before=rows().map(r=>r.dataset.pair);
+      document.querySelector('[data-group-mode=sync]').click();
+      release('getBinanceMarketLinkage');
+      await wait(()=>document.querySelector('.fold-groups'));await settle();
+      const labels=rows().map(r=>r.querySelector('.binance-row-status').textContent.trim());
+      const badges=[document.querySelectorAll('.pair-group').length,document.querySelectorAll('.binance-btc').length,
+        document.querySelectorAll('.pair-held').length,document.querySelector('.paper-risk summary').textContent.includes('44.00 U')];
+      const riskPanel=document.querySelector('.paper-risk');
+      riskPanel.open=true;const budget=riskPanel.querySelector('input');
+      budget.value='1';budget.dispatchEvent(new Event('input'));await settle();
+      const exceeded=riskPanel.querySelector('summary').textContent.includes('超预算') &&
+        riskPanel.querySelector('.excess')?.textContent.includes('2.00 U / 1.00 U') && riskPanel.textContent.includes('仅部分覆盖');
+      riskPanel.open=false;
+      document.querySelector('th:nth-child(7) button').click();await settle();
+      const sorted=rows().map(r=>r.dataset.pair);
+      rows()[1].querySelector('.link-status').click();await wait(()=>document.querySelector('.binance-details-toggle'));
+      const preview=[document.querySelector('.is-selected')?.dataset.pair,document.querySelector('#binance-chart-dialog-title').textContent,
+        document.querySelector('.is-selected .link-status').ariaPressed,!document.querySelector('.link-detail')];
+      document.querySelector('.binance-details-toggle').click();await wait(()=>document.querySelector('.link-detail'));
+      document.querySelector('.fold-groups').click();await settle();
+      const folded=[rows().length,document.querySelector('.is-selected')?.dataset.pair,document.querySelector('.link-detail').textContent.includes('5/7')];
+      document.querySelector('.link-detail button').click();await settle();
+      const peer=[document.querySelector('.is-selected')?.dataset.pair,document.querySelector('#binance-chart-dialog-title').textContent];
+      const select=document.querySelector('.linkage-filter');select.value='independent';select.dispatchEvent(new Event('change'));await settle();
+      const filtered=rows().map(r=>r.dataset.pair);
+      const positions=paperPositions([...book,order('ETHUSDT',-1)]);
+      const map=new Map(data.map(d=>[d.key,d]));
+      const risk=portfolio(positions,map);
+      positions[1].side=-1;
+      const totals=[risk.exposure,risk.risk,risk.uncovered,risk.groups.length,portfolio(positions,map).groups.length];
+      const chain=linkedGroups(['A','B','C'],new Map([['A',{links:{B:.8}}],['B',{links:{A:.8,C:.9}}],['C',{links:{B:.9}}]]));
+      return {before,labels,badges,exceeded,sorted,preview,folded,peer,filtered,totals,chain,calls:calls.getBinanceMarketLinkage,keys:requests.getBinanceMarketLinkage[0][0].keys.sort(),errors};
+    `)
+    assert.deepEqual(result,{before:['usdm:DASHUSDT','usdm:ETHUSDT','usdm:ZENUSDT'],labels:['ZEN · 0.80','','DASH · 0.80'],
+      badges:[2,0,2,true],exceeded:true,sorted:['usdm:ZENUSDT','usdm:DASHUSDT','usdm:ETHUSDT'],folded:[2,'usdm:DASHUSDT',true],
+      preview:['usdm:DASHUSDT','ZENUSDT','true',true],peer:['usdm:DASHUSDT','DASHUSDT'],filtered:['usdm:ETHUSDT'],totals:[36,2,3,1,0],chain:[['A','B']],calls:1,
+      keys:['usdm:DASHUSDT','usdm:ETHUSDT','usdm:ZENUSDT'],errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance focus compares peers inside the shortlist and keeps group controls visible without strong links',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900)
+    const fixture=prepareBinanceChart+`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      const items=['FIGHT','JTO','STEEM','ASTR','ALT'].map((base,i)=>({
+        symbol:base+'USDT',market:'usdm',quote_asset:'USDT',price_change_pct:14-i,verdict:i===4?'继续跟踪':'优先关注'}));
+      const keys=items.map(x=>'usdm:'+x.symbol);
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items,updated_at:Date.now()});
+      stub(binanceMarketApi,'getBinanceMarketScores',{items,pending:0,revision:2,reset:true,unavailable:[]});
+      stub(binanceMarketApi,'getBinanceMarketContractDetail',null);
+      const shock={events:20,followed:19,average_pct:.5,opposing_trends:7,interrupted:5};
+      const peer=(i,c,recent=.53)=>({key:keys[i],correlation:c,recent,hourly:.63,residual:.30});
+      const peers=[[peer(1,.65,.12),peer(2,.07)],[peer(0,.65,.12),peer(2,.55),peer(3,.54)],[peer(1,.55),peer(3,.54)],[peer(2,.54),peer(1,.54)]];
+      const shape=(i,offset)=>({key:keys[i],correlation:.90,detrended:.79,offset_minutes:offset});
+      const shapes=[[shape(1,-35)],[shape(0,35),{...shape(2,0),correlation:.82}],[{...shape(1,0),correlation:.82}],[]];
+      // Leave the non-focus row pending. Focus peers should already be usable.
+      stub(binanceMarketApi,'getBinanceMarketLinkage',q=>({revision:10,as_of:Date.now(),failed:[],insufficient:[],pending:q.keys.includes(keys[4])?1:0,
+        items:q.keys.filter(key=>key!==keys[4]).map(key=>({key,correlation:.41,recent:.41,beta:.9,price:10,up:shock,down:shock,links:{},
+          shapes:q.shapes?shapes[keys.indexOf(key)]:[],
+          peers:q.keys.includes(keys[4])?[peer(4,.64)]:peers[keys.indexOf(key)]}))}));
+      window.get=q=>document.querySelector('.binance-market-page '+q);
+      window.pair=()=>[get('.is-selected')?.dataset.pair,get('#binance-chart-dialog-title')?.textContent];
+      window.chartMarket=()=>{
+        const preview=get('.market-chart')?.__vueParentComponent.exposed;
+        return preview?.isReady() && preview.chart.value.market.symbol;
+      };
+      await visit('/indicators/binance-market');await wait(()=>calls.getBinanceMarketLinkage);
+    `
+    await page.evaluate(fixture)
+    const result=await page.evaluate(`
+      const names=()=>[...document.querySelectorAll('#binance-panel-monitor .market-row-clickable')].map(row=>row.dataset.pair);
+      get('#binance-filters .market-filter-options button:nth-child(2)').click();
+      await wait(()=>get('.group-row'));await settle();
+      const shapeView=[get('[data-group-mode=shape]').ariaPressed,get('.group-row').getAttribute('aria-label'),
+        get('[data-pair="usdm:FIGHTUSDT"] .link-status').textContent.trim(),!get('[data-pair="usdm:STEEMUSDT"] .pair-group')];
+      get('.market-row-clickable').click();await wait(()=>get('.binance-inline-chart'));await settle();
+      get('.binance-details-toggle').click();await wait(()=>get('.focus-peers'));
+      shapeView.push([...get('.focus-peers tbody tr').children].map(cell=>cell.textContent.trim()));
+      get('.group-row').click();await settle();
+      get('.is-selected .link-status').click();await wait(()=>chartMarket()==='opentrading:binance:usdm:JTOUSDT');
+      shapeView.push(pair(),names());
+      get('.is-selected .binance-symbol').click();await settle();
+      get('[data-group-mode=sync]').click();await settle();
+      const group=[get('.group-row').getAttribute('aria-label'),get('[data-pair="usdm:JTOUSDT"] .link-status').textContent.trim(),
+        !get('.binance-btc'),!get('.group-row.strong')];
+      const weak=[get('.is-selected .binance-row-status').textContent.trim(),!!get('.is-selected .link-status'),!!get('.focus-peers')];
+      get('.group-row').click();await settle();
+      const isolated=[names(),get('.is-selected')?.dataset.pair,get('.group-row').ariaPressed,
+        get('.focus-groups').scrollWidth<=get('.focus-groups').clientWidth,!get('.pair-group')];
+      await wait(()=>get('.focus-peers'));await settle();
+      const shown=[...get('.focus-peers').querySelectorAll('button')].map(b=>b.textContent);
+      const first=get('.focus-peers').getBoundingClientRect().top < get('.link-metrics').getBoundingClientRect().top;
+      get('.focus-peers button').click();await settle();
+      await wait(()=>chartMarket()==='opentrading:binance:usdm:STEEMUSDT');
+      const selected=pair();
+      get('.is-selected .binance-symbol').click();await settle();const back=pair();
+      get('.group-back').click();await settle();const all=names();
+      const search=get('input[type=search]');search.value='FIGHT';search.dispatchEvent(new Event('input'));await settle();
+      const projections=requests.getBinanceMarketLinkage.map(([q])=>q.keys).filter(keys=>keys.length===4);
+      const empty=get('.group-status').textContent.includes('不足 2 只');
+      search.value='';search.dispatchEvent(new Event('input'));await settle();
+      get('[data-pair="usdm:JTOUSDT"] .link-status').click();await settle();
+      return {shapeView,group,weak,shown,isolated,first,selected,back,all,empty,projections,errors};
+    `)
+    const members=['usdm:JTOUSDT','usdm:STEEMUSDT','usdm:ASTRUSDT'], all=['usdm:FIGHTUSDT',...members]
+    assert.deepEqual(result,{group:['同步 1 · JTO · STEEM · ASTR','STEEM · 0.55',true,true],weak:['',false,false],shown:['STEEM','ASTR'],
+      shapeView:['true','形态 1 · FIGHT · JTO','JTO · 0.90',true,['JTO','+0.90','+0.79','早 35 分'],['usdm:FIGHTUSDT','JTOUSDT'],all.slice(0,2)],
+      isolated:[members,'usdm:JTOUSDT','true',true,true],first:true,selected:['usdm:JTOUSDT','STEEMUSDT'],back:['usdm:JTOUSDT','JTOUSDT'],all,empty:true,projections:[all],errors:[]})
+    await page.navigate(session.origin+'/__tests__/blank');await page.evaluate(fixture)
+    const restored=await page.evaluate(`
+      await wait(()=>get('.is-selected .link-status') && chartMarket());
+      const state=[...pair(),chartMarket()];
+      get('.binance-stepper button:last-child').click();await settle();
+      return {state,next:pair(),mode:get('[data-group-mode=sync]').ariaPressed,errors};
+    `)
+    assert.deepEqual(restored,{state:['usdm:JTOUSDT','STEEMUSDT','opentrading:binance:usdm:STEEMUSDT'],next:['usdm:STEEMUSDT','STEEMUSDT'],mode:'true',errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance market keeps the ranked row in view and switches the inline 5m chart by market and keyboard',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepareBinanceChart)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      const items=Array.from({length:150},(_,i)=>({symbol:'DEMO'+i+'USDT',market:'spot',quote_asset:'USDT',price_change_pct:i+6}));
+      items[113].symbol='BTCUSDT';items[113].market='usdm';items[114].symbol='ETHUSDT';
+      items.unshift({...items[113],market:'spot',price_change_pct:999});
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items,updated_at:Date.now()});
+      stub(binanceMarketApi,'getBinanceMarketScores',{items:[],revision:1,pending:150,reset:false,unavailable:[]});
+      stub(binanceMarketApi,'getBinanceMarketContractDetail',null);
+      await visit('/indicators/binance-market');
+      const get=selector=>document.querySelector('.binance-market-page '+selector);
+      const rows=()=>[...document.querySelectorAll('#binance-panel-monitor tbody .market-row-clickable')];
+      const sort=get('th:nth-child(2) button');sort.click();await settle();sort.click();await settle();
+      const scroller=get('.app-table-scroll');
+      scroller.scrollTop=scroller.scrollHeight;await wait(()=>rows().length===150);
+      const first=rows()[112];first.scrollIntoView({block:'center'});await settle();
+      const priority=()=>requests.getBinanceMarketScores.at(-1)[0].priority?.split(',')||[];
+      await wait(()=>priority().includes(first.dataset.pair));
+      const before=first.getBoundingClientRect().top;
+      first.click();await settle();
+      await wait(()=>priority()[0]===first.dataset.pair);
+      const preview=()=>get('.market-chart')?.__vueParentComponent.exposed;
+      await wait(()=>preview()?.isReady());await settle();
+      const chart=preview().chart.value;
+      const left=scroller.getBoundingClientRect(),right=get('.binance-chart-plot').getBoundingClientRect();
+      const panel=get('[aria-labelledby="binance-chart-dialog-title"]');
+      const toolbar=get('.binance-chart-toolbar'),tools=get('.binance-chart-tools');
+      const activePeriod=toolbar.querySelector('.binance-periods button[aria-pressed=true]');
+      const controls=[get('.binance-stepper'),activePeriod,get('.vela-widget-style'),get('.binance-chart-close')];
+      const midpoints=controls.map(node=>node.getBoundingClientRect().top+node.offsetHeight/2);
+      const singleRow=[activePeriod.textContent.trim(),controls.every(node=>node.offsetWidth>0&&toolbar.contains(node)),
+        Math.max(...midpoints)-Math.min(...midpoints)<2,tools.scrollWidth<=tools.clientWidth+1];
+      const opened=[panel.getAttribute('role'),!panel.hasAttribute('aria-modal'),left.right<right.left,right.width>left.width,right.height>450,
+        first.isConnected,first.classList.contains('is-selected'),Math.abs(first.getBoundingClientRect().top-before)<40];
+      const shortcut=label=>[...get('.cw-indicator-shortcuts').querySelectorAll('button')].find(button=>button.textContent===label);
+      const studies=()=>chart.indicators().filter(handle=>handle.visible).map(handle=>handle.nativeType).sort();
+      const shortcuts=[studies(),chart.panes.list().length,shortcut('MA').offsetWidth>0,shortcut('VOL').ariaPressed];
+      for(const label of ['MA','EMA','VOL'])shortcut(label).click();
+      await settle();
+      shortcuts.push(studies(),chart.panes.list().length,shortcut('EMA').ariaPressed,shortcut('VOL').ariaPressed);
+      const oldSettings={state:preview().workspace.value.getState()};
+      localStorage.setItem('opentrading:preferences:market-chart:live:binance:spot:ETHUSDT',JSON.stringify(oldSettings));
+      shortcut('VOL').click();await settle();
+      shortcuts.push(studies(),chart.panes.list().length);
+      const key=async key=>{document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true}));await settle()};
+      held.bars=true;await key('ArrowDown');
+      const contract=[get('.is-selected').dataset.pair,requests.bars.at(-1)[0].symbol,calls.getBinanceMarketContractDetail||0];
+      held.bars=false;get('.binance-stepper button:last-child').click();await settle();
+      await wait(()=>preview().isReady()&&chart.market.symbol.includes('ETHUSDT'));release('bars');await settle();
+      shortcuts.push(studies(),chart.panes.list().length,shortcut('VOL').ariaPressed);
+      const switched=[get('.is-selected').dataset.pair,chart===preview().chart.value,chart.market.symbol.endsWith(':spot:ETHUSDT'),
+        get('#binance-chart-dialog-title').textContent.trim(),requests.bars.map(([q])=>q.timeframe)];
+      rows()[114].click();await settle();await key('ArrowUp');await settle();
+      const back=get('.is-selected').dataset.pair;
+      const venues=[];
+      for(const selector of ['[data-market=spot]','[data-market=usdm]','[data-market=spot]','.binance-symbol']){
+        get('.is-selected '+selector).click();await settle();await wait(()=>preview().isReady());
+        venues.push([requests.bars.at(-1)[0].symbol,get('.is-selected .binance-venue[aria-pressed=true]').dataset.market]);
+      }
+      get('.binance-details-toggle').click();await wait(()=>calls.getBinanceMarketContractDetail===1);
+      get('.is-selected button').focus();await key('Escape');
+      const restored=[!!get('.binance-inline-chart'),get('th[aria-sort]').getAttribute('aria-sort'),rows()[113].contains(document.activeElement),
+        scroller.scrollTop>0,rows()[113].getBoundingClientRect().bottom<innerHeight,rows().length];
+      return {opened,singleRow,shortcuts,contract,switched,back,venues,restored,errors};
+    `)
+    assert.deepEqual(result,{opened:['region',true,true,true,true,true,true,true],contract:['usdm:BTCUSDT','binance:usdm:BTCUSDT',0],
+      singleRow:['5m',true,true,true],
+      shortcuts:[[],1,true,'false',['ema','sma','volume'],2,'true','true',['ema','sma'],1,['ema','sma'],1,'false'],
+      venues:['spot','usdm','spot','usdm'].map(market=>['binance:'+market+':BTCUSDT',market]),
+      switched:['spot:ETHUSDT',true,true,'ETHUSDT',['5m','5m','5m']],back:'usdm:BTCUSDT',
+      restored:[false,'ascending',true,true,true,150],errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance restores the chart before rankings arrive and keeps indicator selection across symbols and reloads',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  const fixture=prepare+`
+    const items=Array.from({length:125},(_,i)=>({symbol:'TEST'+i+'USDT',market:'usdm',quote_asset:'USDT',price_change_pct:150-i}));
+    const btc={...items[0],symbol:'TESTBTCUSDT',price_change_pct:-4};
+    items.push(btc,{...btc,market:'spot'});
+    stub(market.binanceMarketApi,'getBinanceMarketPairs',{items,updated_at:Date.now()});
+    stub(chartApi,'bars',q=>{
+      const [,market,symbol]=q.symbol.split(':'),step=q.timeframe==='1h'?3600000:300000,end=Math.floor(Date.now()/step)*step;
+      return {symbol:{...infos[0],id:q.symbol,symbol,market,timeframes:['5m','1h']},timeframe:q.timeframe,source:'test',
+        bars:Array.from({length:288},(_,i)=>({time:end-(287-i)*step,closeTime:end-(286-i)*step,
+          open:100,high:103,low:98,close:101,volume:10,closed:i<287}))};
+    });
+    window.get=selector=>document.querySelector('.binance-market-page '+selector);
+    window.preview=()=>get('.market-chart')?.__vueParentComponent.exposed;
+    window.ema=()=>[...get('.cw-indicator-shortcuts').querySelectorAll('button')].find(b=>b.textContent==='EMA');
+    window.studies=()=>preview().chart.value.indicators().filter(h=>h.visible).map(h=>h.nativeType);
+    window.selected=()=>get('.is-selected .binance-venue[aria-pressed=true]');
+  `
+  const reload=async()=>{await page.navigate(session.origin+'/__tests__/blank');await page.evaluate(fixture)}
+  try {
+    await page.viewport(1440,900);await page.evaluate(fixture)
+    await page.evaluate(`
+      await visit('/indicators/binance-market');
+      get('.binance-rise-filter input').click();await settle();
+      const search=get('input[type=search]');search.value='TEST';search.dispatchEvent(new Event('input'));await settle();
+      const list=get('.app-table-scroll');list.scrollTop=list.scrollHeight;
+      await wait(()=>get('[data-pair="usdm:TESTBTCUSDT"]'));
+      get('[data-pair="usdm:TESTBTCUSDT"] [data-market=spot]').click();
+      await wait(()=>preview()?.isReady());
+      [...get('.binance-periods').querySelectorAll('button')].find(b=>b.textContent==='1h').click();
+      await wait(()=>preview().chart.value.market.timeframe==='60'&&preview().isReady());await settle();
+      const state=preview().workspace.value.getState();
+      localStorage.setItem('opentrading:preferences:market-chart:live:binance:usdm:TEST0USDT',JSON.stringify({state}));
+      ema().click();await settle();
+    `)
+    await reload()
+    const restored=await page.evaluate(`
+      held.getBinanceMarketPairs=true;
+      await visit('/indicators/binance-market');await wait(()=>preview()?.isReady());await settle();
+      const opened=[get('#binance-chart-dialog-title').textContent.trim(),preview().chart.value.market.symbol,
+        get('.binance-periods button[aria-pressed=true]').textContent,get('input[type=search]').value,
+        get('.binance-rise-filter input').checked,studies(),requests.bars[0][0].timeframe];
+      release('getBinanceMarketPairs');await wait(()=>selected());await settle();
+      const row=get('.is-selected').getBoundingClientRect(),list=get('.app-table-scroll').getBoundingClientRect();
+      const position=[selected().dataset.market,row.top>=list.top-1&&row.bottom<=list.bottom+1];
+      get('[data-pair="usdm:TEST0USDT"]').click();await settle();await wait(()=>preview().isReady());
+      const switched=[preview().chart.value.market.symbol,studies(),ema().ariaPressed];
+      ema().click();await settle();
+      get('[data-pair="usdm:TESTBTCUSDT"] [data-market=spot]').click();await settle();await wait(()=>preview().isReady());
+      return {opened,position,switched,off:studies(),errors};
+    `)
+    assert.deepEqual(restored,{opened:['TESTBTCUSDT','opentrading:binance:spot:TESTBTCUSDT','1h','TEST',false,['ema'],'1h'],
+      position:['spot',true],switched:['opentrading:binance:usdm:TEST0USDT',['ema'],'true'],off:[],errors:[]})
+    await reload()
+    assert.deepEqual(await page.evaluate(`
+      await visit('/indicators/binance-market');await wait(()=>preview()?.isReady());await settle();
+      const off=studies();get('.binance-chart-close').click();await settle();return [off,errors];
+    `),[[],[]])
+    await reload()
+    assert.deepEqual(await page.evaluate(`
+      await visit('/indicators/binance-market');await wait(()=>get('.market-row-clickable'));await settle();
+      return [!!preview(),calls.bars||0,errors];
+    `),[false,0,[]])
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance market scores only moves beyond the active threshold even when viewing all pairs',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      const up={symbol:'ABCUSDT',market:'spot',quote_asset:'USDT',price_change_pct:7};
+      const down={...up,symbol:'XYZUSDT',market:'usdm',price_change_pct:-9};
+      const quiet={symbol:'ETHUSDT',market:'spot',quote_asset:'USDT',price_change_pct:-1};
+      const empty={...up,symbol:'NEWUSDT',price_change_pct:2};
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items:[up,down,quiet,empty],updated_at:Date.now()});
+      const positive={...up,natural_score:65,momentum_score:41,verdict:'继续跟踪'};
+      const negative={...down,natural_score:96,momentum_score:88,momentum_ok:true,verdict:'优先关注'};
+      stub(binanceMarketApi,'getBinanceMarketScores',({since,min_change_pct})=>{
+        if(min_change_pct===8)return {revision:9,reset:true,pending:0,items:[negative],unavailable:[]};
+        if(min_change_pct===1)return {revision:10,reset:true,pending:0,items:[positive,negative],unavailable:['spot:NEWUSDT']};
+        return since===0 ?{revision:5,reset:true,pending:1,items:[positive],unavailable:[]}
+          :{revision:8,reset:false,pending:0,items:[negative],unavailable:[]};
+      });
+      held.getBinanceMarketScores=true;
+      await visit('/indicators/binance-market');
+      const read=()=>[...document.querySelectorAll('#binance-panel-monitor .market-row-clickable')].map(row=>[...row.cells].slice(-3).map(td=>td.textContent.trim()));
+      const first=read();
+      release('getBinanceMarketScores');await settle();const partial=read();
+      document.querySelector('.binance-rise-filter input').click();await settle();
+      const expanded=read();
+      await wait(()=>calls.getBinanceMarketScores===2);await settle();
+      const complete=read();
+      const edit=async value=>{
+        const input=document.querySelector('.binance-rise-filter input[type=number]');
+        input.value=value;input.dispatchEvent(new Event('input'));
+        await wait(()=>requests.getBinanceMarketScores.at(-1)[0].min_change_pct===value);await settle();
+        return read();
+      };
+      const tighter=await edit(8),wider=await edit(1);
+      return {first,partial,expanded,complete,tighter,wider,requests:requests.getBinanceMarketScores.map(([q])=>[q.since,q.min_change_pct]),
+        priority:requests.getBinanceMarketScores[0][0].priority,reads:calls.getBinanceMarketPairs,errors};
+    `)
+    const pending=['--','--','计算中'],up=['65','41','继续跟踪'],down=['96','88','优先关注'],quiet=['--','--','--']
+    assert.deepEqual(result,{first:[pending,pending],partial:[pending,up],expanded:[pending,up,quiet,quiet],complete:[down,up,quiet,quiet],
+      tighter:[down],wider:[down,up,['--','--','数据不足']],requests:[[0,5],[5,5],[0,8],[0,1]],
+      priority:'usdm:XYZUSDT,spot:ABCUSDT',reads:1,errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance market filters thin markets before scoring and shows 5m data for liquid pairs',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      const pair={symbol:'BTCUSDT',market:'spot',quote_asset:'USDT',price_change_pct:7};
+      const items=[pair,{...pair,symbol:'GAPUSDT',price_change_pct:-8},{...pair,symbol:'THINUSDT',price_change_pct:50,low_volume:true},
+        {...pair,symbol:'SLOWUSDT',price_change_pct:-9,quote_volume:300000},
+        {...pair,symbol:'COARSEUSDT',price_change_pct:10,coarse_tick:true}];
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items,updated_at:Date.now()});
+      stub(binanceMarketApi,'getBinanceMarketPage',{monitor:{items:[{...pair,change_15m_pct:45,verdict:'优先关注'}],updated_at:Date.now()}});
+      stub(binanceMarketApi,'getBinanceMarketScores',{revision:2,reset:true,items:[{...pair,change_5m_pct:0.62,change_1h_pct:-1.1,verdict:'继续跟踪'}],
+        turnover_comparisons:{
+          'spot:BTCUSDT':{days:30,median_quote_volume:1000000,ratio:1.63,threshold_usdt:500000,below_normal:false},
+          'spot:SLOWUSDT':{days:30,median_quote_volume:800000,ratio:0.375,threshold_usdt:400000,below_normal:true}
+        },illiquid:['spot:GAPUSDT'],unavailable:[],pending:0});
+      await visit('/indicators/binance-market');
+      const rows=()=>[...document.querySelectorAll('#binance-panel-monitor .market-row-clickable')];
+      const control=document.querySelector('#binance-filters label.binance-rise-filter input');
+      const toggle=document.querySelector('.binance-metrics-toggle');
+      const expanded=[rows()[0].cells.length,rows()[0].cells[11].textContent.trim(),calls.getBinanceMarketPage||0,
+        toggle.getAttribute('aria-expanded'),document.querySelectorAll('#binance-panel-monitor th').length];
+      const visible=[control.checked,rows().length,rows()[0].textContent.includes('+0.62%'),rows()[0].textContent.includes('45.00%'),
+        [...document.querySelectorAll('#binance-panel-monitor th')].map(th=>th.textContent.trim()).includes('5m'),
+        rows()[0].querySelector('small[title*="500,000"]')?.textContent.trim()];
+      document.querySelector('#binance-panel-monitor th:nth-child(3) button').click();await settle();
+      toggle.click();await settle();
+      const collapsed=[rows()[0].cells.length,document.querySelector('#binance-panel-monitor th[aria-sort]')?.ariaSort];
+      control.click();await settle();
+      return {expanded,visible,collapsed,all:rows().map(row=>row.cells[row.cells.length-1].textContent.trim()),
+        priority:requests.getBinanceMarketScores[0][0].priority,errors};
+    `)
+    assert.deepEqual(result,{expanded:[12,'继续跟踪',0,'true',12],visible:[true,1,true,false,true,'1.63×'],collapsed:[3,'other'],
+      all:['成交额不足','最小跳动过大','成交额低于历史门槛','流动性低','继续跟踪'],
+      priority:'spot:SLOWUSDT,spot:GAPUSDT,spot:BTCUSDT',errors:[]})
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
+test('Binance market combines both ends of each board with monitor results in one sortable list',options,async()=>{
+  session ??= await browserSession({publicSite:false});installResponses()
+  const page=await session.page(await session.context(),{evaluateTimeout:30000})
+  try {
+    await page.viewport(1440,900);await page.evaluate(prepare)
+    const result=await page.evaluate(`
+      const {binanceMarketApi}=await import('/src/modules/market/api.ts');
+      localStorage.setItem('opentrading:preferences:binance-market-view',JSON.stringify({activeView:'rankings',activeRank:'spot'}));
+      const btc={symbol:'BTCUSDT',price_change_pct:9,quote_volume:100,funding_rate_pct:null};
+      const eth={symbol:'ETHUSDT',price_change_pct:-12,quote_volume:500};
+      const perp={...btc,price_change_pct:15,oi_change_24h_pct:6,funding_rate_pct:-0.01};
+      const sol={symbol:'SOLUSDT',price_change_pct:3,quote_volume:55,oi_change_24h_pct:-4,funding_rate_pct:0.02};
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items:[btc,eth,perp,sol].map((item,i)=>({...item,quote_asset:'USDT',market:i<2?'spot':'usdm'})),updated_at:Date.now()});
+      stub(binanceMarketApi,'getBinanceMarketScores',({since})=>since
+        ? {revision:2,reset:false,pending:0,oi_pending:0,oi_changes:{BTCUSDT:6,SOLUSDT:-4},unavailable:[],items:[]}
+        : {revision:2,reset:true,pending:0,oi_pending:2,unavailable:[],items:[{...perp,market:'usdm',verdict:'继续跟踪'}]});
+      await visit('/indicators/binance-market');
+      await wait(()=>calls.getBinanceMarketScores===2);await settle();
+      const get=selector=>document.querySelector('.binance-market-page '+selector);
+      const rows=()=>[...document.querySelectorAll('#binance-panel-monitor .market-row-clickable')];
+      const names=()=>rows().map(row=>row.querySelector('button').textContent.trim());
+      const sortBy=async n=>{get('th:nth-child('+n+') button').click();await settle();return names()[0]};
+      get('input[type=checkbox]').click();await settle();
+      const initial=names(),tabs=!!get('[role=tablist]'),tableCount=document.querySelectorAll('.binance-market-page table').length;
+      const cell=rows()[0].cells[0],icons=[...cell.querySelectorAll('.binance-venue svg')];
+      const markets=icons.map((svg,i)=>{
+        const button=svg.closest('button'),name=cell.querySelector('.binance-symbol span').getBoundingClientRect();
+        const icon=icons[i].getBoundingClientRect(),price=cell.lastElementChild.getBoundingClientRect();
+        return [button.title,button.getAttribute('aria-label').includes(button.title),
+          name.left===price.left,icon.left>name.right&&icon.width<=16&&icon.width>0];
+      });
+      const distinct=icons[0].innerHTML!==icons[1].innerHTML
+        &&getComputedStyle(icons[0]).fill!==getComputedStyle(icons[1]).fill
+        &&icons.every(icon=>getComputedStyle(icon.querySelector('path')).stroke!=='none');
+      const merged=rows()[0].textContent.includes('+15.00%')&&rows()[0].textContent.includes('+6.00%')&&rows()[0].textContent.includes('继续跟踪');
+      const leaders=[];
+      for(const n of [2,2,3,4,4,5,5])leaders.push(await sortBy(n));
+      const lastFunding=rows().at(-1).querySelector('td:nth-child(4)').textContent.trim();
+      get('[aria-label="全部市场"] button:nth-child(2)').click();await settle();
+      const spot=[names(),document.querySelectorAll('.binance-market-page thead button').length,get('th[aria-sort]')?.ariaSort];
+      get('input[type=checkbox]').click();await settle();const limited=names();
+      get('.binance-clear-filters').click();await settle();
+      const search=get('input[type=search]');search.value='btc';search.dispatchEvent(new Event('input'));await settle();
+      const searched=names();get('.binance-clear-filters').click();await settle();
+      rows()[1].click();await settle();
+      const select=get('.binance-sort'),magnitude=[names(),select.selectedOptions[0].textContent];
+      select.selectedIndex=3;select.dispatchEvent(new Event('change'));await settle();
+      const split=[names()[0],select.offsetWidth>0,!!get('.is-selected .binance-pair-name svg'),!!get('.app-layout-switch')];
+      return {initial,tabs,tableCount,markets,distinct,merged,leaders,lastFunding,spot,limited,searched,magnitude,split,calls:calls.getBinanceMarketPage||0,errors};
+    `)
+    assert.deepEqual(result,{initial:['BTCUSDT','ETHUSDT','SOLUSDT'],tabs:false,tableCount:1,merged:true,
+      markets:[['U 本位',true,true,true],['现货',true,true,true]],distinct:true,
+      leaders:['BTCUSDT','ETHUSDT','ETHUSDT','SOLUSDT','BTCUSDT','BTCUSDT','SOLUSDT'],lastFunding:'--',
+      spot:[['ETHUSDT','BTCUSDT'],4,'other'],limited:['ETHUSDT','BTCUSDT'],searched:['BTCUSDT'],
+      magnitude:[['BTCUSDT','ETHUSDT','SOLUSDT'],'涨跌幅绝对值 ↓'],split:['ETHUSDT',true,true,false],calls:0,errors:[]})
+    await page.viewport(390,830)
+    const mobile=await page.evaluate(`
+      await settle();
+      const panel=document.querySelector('.binance-inline-chart').getBoundingClientRect();
+      const list=document.querySelector('#binance-panel-monitor').getBoundingClientRect();
+      const stacked=panel.bottom<=list.top&&panel.height>=300&&list.height>=160;
+      const close=document.querySelector('.binance-chart-close'),box=close.getBoundingClientRect();
+      const reachable=box.right<=panel.right&&box.top>=panel.top&&close.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+      close.click();await settle();
+      const select=document.querySelector('.binance-sort');
+      select.selectedIndex=2;select.dispatchEvent(new Event('change'));await settle();
+      return [stacked,reachable,select.offsetWidth>0,document.querySelector('.market-row-clickable button')?.textContent.trim(),document.documentElement.scrollWidth<=innerWidth,errors];
+    `)
+    assert.deepEqual(mobile,[true,true,true,'ETHUSDT',true,[]])
+  } finally {await page.evaluate('window.app?.unmount()').catch(()=>{});await page.close()}
+})
+
 test('page setting preferences survive navigation and a full browser reload, including snapshots older than 30 days',options,async()=>{
   session ??= await browserSession({publicSite:false});installResponses()
   const page=await session.page(await session.context())
@@ -118,7 +987,7 @@ test('page setting preferences survive navigation and a full browser reload, inc
   `
   const cases=[
     {name:'AssetObservation',values:{basis:'close',range:'1y',rightOpen:false,rightWidth:420}},
-    {name:'BinanceMarket',values:{activeView:'rankings',activeRank:'spot',query:'BTC',filtersOpen:true,minRisePct:12.5,mode:'all',marketFilter:'usdm',autoRefresh:false,chartTimeframe:'4h',spotSort:{field:'quote_volume',direction:'asc'},contractSort:{field:'funding_rate_pct',direction:'asc'}}},
+    {name:'BinanceMarket',values:{filtersOpen:true,mode:'all',autoRefresh:false,sort:{field:'funding_rate_pct',direction:'asc'}}},
     {name:'Web3MarketRank',values:{activeView:'addresses',query:'ETH',chainId:'1',addressChainId:'1',web3KlineInterval:'4h',web3Sort:{field:'liquidity',direction:'asc'}}},
     {name:'EquityMarket',values:{search:'Apple',platform:'binance',tradingType:'perpetual',assetType:'stock',sharedOnly:false,sort:'name',pageSize:25,selectedTicker:'AAPL',detailOpen:false,filtersOpen:true}},
     {name:'MacroBitcoin',selector:'.signal-page',values:{activeGroup:'mining',pageLayout:'compact'}},
@@ -141,7 +1010,7 @@ test('page setting preferences survive navigation and a full browser reload, inc
       await wait(()=>!state.loading&&!state.initializing);
       if(input.edit){
         for(const [key,value] of Object.entries(item.values)){
-          if(value&&typeof value==='object')for(const [field,next] of Object.entries(value)){
+          if(value&&typeof value==='object'&&state[key]!=null)for(const [field,next] of Object.entries(value)){
             if(next&&typeof next==='object')Object.assign(state[key][field],next);else state[key][field]=next;
           }else state[key]=value;
         }
@@ -177,13 +1046,14 @@ for(const width of [1440,390])test(`data columns and list values read from the l
     await page.evaluate(`
       const {binanceMarketApi,binanceWeb3Api}=await import('/src/modules/market/api.ts');
       const row={symbol:'BTCUSDT',market:'spot',last_price:45000,mark_price:45000,price_change_pct:12,quote_volume:5000000,funding_rate_pct:.01,oi_change_24h_pct:5};
+      stub(binanceMarketApi,'getBinanceMarketPairs',{items:[{...row,quote_asset:'USDT'},{...row,market:'usdm',quote_asset:'USDT'}],updated_at:Date.now()});
       stub(binanceMarketApi,'getBinanceMarketPage',{monitor:{items:[],updated_at:Date.now(),summary:{monitored_count:0,natural_count:0,momentum_count:0,focus_count:0}},spot_boards:{price_change_pct_desc:{items:[row]}},contract_boards:{price_change_pct_desc:{items:[{...row,market:'usdm'}]}},load_errors:[],refresh_status:{monitor_ready:true,boards_ready:true,snapshot_ready:true}});
       stub(binanceWeb3Api,'getBinanceWeb3HeatRankBoards',{boards:{heat_score_desc:{items:[{rank:1,symbol:'TEST',chain_id:'56',platform:'bsc',contract_address:'0x1234567890',heat_score:90,metrics:{price:1,percent_change_24h:12,market_cap:1000000,liquidity:500000}}]}}});
       stub(binanceWeb3Api,'getBinanceWeb3AddressPnlRank',{items:[{address:'0x1234567890',rank:1,chain_id:'56',win_rate:.75,pnl:500,pnl_percent:12}]});
       window.tableState=selector=>document.querySelector(selector||'#main-content > :last-child').__vueParentComponent.setupState;
     `)
     const cases=[
-      {name:'BinanceMarket',setup:`s.activeView='rankings';s.activeRank='spot'`,layouts:['table','split']},
+      {name:'BinanceMarket',setup:`s.marketFilter='spot'`},
       {name:'Web3MarketRank',setup:`s.activeView='heat'`,layouts:['table','split']},
       {name:'MacroDollarLiquidity',selector:'.liquidity-page'},
       {name:'MacroBitcoin',selector:'.signal-page',layouts:['compact']},
@@ -316,7 +1186,8 @@ for(const [width,height] of [[1440,900],[1024,600],[390,900],[390,600]]) test(`d
       const {createApp,createPinia,h,reactive,ref}=await import('/test/helpers/vuePage.ts');const i18n=(await import('/src/i18n/index.ts')).default;
       const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
       const spot=infos[0],perpetual={...spot,id:'binance:usdm:BTCUSDT',market:'usdm'},tokenSymbol={...spot,id:'web3:bsc:0x123',market:'web3',symbol:'TEST',name:'TEST',timeframes:['5m','15m','1h','4h','1d']};
-      stub(chartApi,'symbols',[...infos,perpetual,tokenSymbol]);
+      infos.push(perpetual,tokenSymbol);
+      stub(chartApi,'symbols',infos);
       const capture=(selector,extra='')=>{const root=document.querySelector(selector);return [root,...root.querySelectorAll('header,header button,header input,header select,footer,form input,form select,form button'+(extra?','+extra:''))].filter(node=>node.getBoundingClientRect().width>1&&getComputedStyle(node).visibility==='visible').map(node=>{const r=node.getBoundingClientRect();return {node,label:(node.className+' '+(node.getAttribute('aria-label')||node.textContent||'')).slice(0,80),rect:[r.x,r.y,r.width,r.height]}})};
       const changed=before=>before.flatMap(item=>{if(!item.node.isConnected)return [];const r=item.node.getBoundingClientRect(),delta=[r.x,r.y,r.width,r.height].map((value,index)=>Math.round((value-item.rect[index])*100)/100);return delta.some(value=>Math.abs(value)>.75)?[{element:item.label,delta}]:[]});
       const mount=async(path,props)=>{const {default:View}=await import('/src/components/'+path),host=document.createElement('div');document.body.append(host);const view=createApp({render:()=>h(View,props)}).use(i18n).use(createPinia()).use(router);const vm=view.mount(host);await settle();return {view,vm,host,close(){view.unmount();host.remove()}}};
@@ -334,7 +1205,7 @@ for(const [width,height] of [[1440,900],[1024,600],[390,900],[390,600]]) test(`d
       const format=value=>value==null?'—':Number(value).toFixed(2);
       const web3=reactive({open:true,token:{chain_id:'56',platform:'bsc',contract_address:'0x123',symbol:'TEST',heat_score:60,rank:1,metrics:{}},interval:'1h',intervals:['5m','15m','1h','4h','1d'],detailLoading:true,detailError:'',dynamic:null,audit:null,formatScore:format,formatPrice:format,formatSigned:format,formatCompact:format,valueTone:()=>''});
       await run('Web3 token details','market/BinanceWeb3TokenDialog.vue',web3,'[aria-labelledby="web3-token-dialog-title"]',async()=>{web3.detailLoading=false;web3.dynamic={price:12,price_change_24h:4,volume_24h:20000,holders:1000,count_24h:200};web3.audit={risk_items:[]}},'.web3-chart-plot,aside>div.grid');
-      const contract=reactive({open:true,market:'usdm',marketLabel:'合约',title:'BTC/USDT',symbol:'BTCUSDT',timeframe:'1h',timeframes:['15m','1h','4h','1d'],contractDetailLoading:true,contractDetail:null,contractDetailError:''});
+      const contract=reactive({open:true,market:'usdm',marketLabel:'合约',title:'BTC/USDT',symbol:'BTCUSDT',contractDetailLoading:true,contractDetail:null,contractDetailError:''});
       await run('contract details','market/BinanceSymbolChartDialog.vue',contract,'[aria-labelledby="binance-chart-dialog-title"]',async()=>{const detail={};for(const key of ['open_interest','taker_volume','basis','force_orders','long_short_ratio','top_trader_accounts','top_trader_positions'])detail[key]={items:[]};contract.contractDetail=detail;contract.contractDetailLoading=false},'.binance-chart-plot');
       held.getWorkbench=true;
       const add=await mount('research/AddToResearchButton.vue',{symbol:'BTC/USDT',displayName:'BTC',assetClass:'crypto'});add.host.querySelector('button').click();await wait(()=>document.querySelector('.research-add-dialog'));const before=capture('.research-add-dialog');release('getWorkbench');await settle();results.push({name:'add to research',changes:changed(before),checked:before.length,visibility:await auditVisibility(document.querySelector('.research-add-dialog'))});add.close();
@@ -480,9 +1351,19 @@ test('cached pages keep visible content and edited selections while refreshing o
       const state=document.querySelector('#main-content').lastElementChild.__vueParentComponent.setupState;
       await state.selectSymbol('binance:spot:ETHUSDT');await settle();const before=document.querySelector('.cw-symbol').textContent;
       await visit('/referrals');await visit(chartPath);await settle();
-      return {before,after:document.querySelector('.cw-symbol').textContent};
+      const after=document.querySelector('.cw-symbol').textContent;
+      const {chartWorkspaceLink}=await import('/src/modules/chartWorkspace/workspaceRoute.ts');
+      const openBtc=chartWorkspaceLink('binance:spot:BTCUSDT','1h');
+      await visit('/referrals');await visit(openBtc);
+      await wait(()=>state.activeSymbolId===openBtc.query.symbol);
+      await state.selectSymbol('binance:spot:ETHUSDT');await state.setPeriod('15');
+      await visit('/referrals');await visit(openBtc);
+      await wait(()=>state.activeSymbolId===openBtc.query.symbol&&state.backendPeriod==='1h');
+      return {before,after,reopened:state.activeSymbolId};
     `)
+    assert.match(chart.before,/ETH/)
     assert.equal(chart.after,chart.before,JSON.stringify(chart))
+    assert.equal(chart.reopened,'binance:spot:BTCUSDT')
 
     const compare=await page.evaluate(`
       const path='/tools/compare?symbol_a=BTC&symbol_b=ETH&timeframe=1h&days=1';await visit(path);
@@ -665,17 +1546,19 @@ test('drafts, filters and a changed research timeframe survive page navigation',
       await visit('/referrals');await visit('/research/signals');const filter=state().filters.symbol;
       await visit('/settings');await wait(()=>!state().llmLoading);state().apiKeyDraft='test-local-draft';await settle();
       await visit('/referrals');await visit('/settings');const settings=state().apiKeyDraft;
+      localStorage.setItem('opentrading:preferences:equity-market',JSON.stringify({assetType:'index',platform:'okx'}));
       await visit('/indicators/equities');await wait(()=>document.querySelector('#eq-search-input'));
+      const equity=[document.querySelector('.eq-filter-kind select').value,document.querySelector('.eq-filter-platform select').selectedOptions[0].textContent];
       const searchInput=document.querySelector('#eq-search-input');searchInput.value='Apple';searchInput.dispatchEvent(new Event('input',{bubbles:true}));await settle();
       await visit('/referrals');await visit('/indicators/equities');const search=document.querySelector('#eq-search-input').value;
       await visit('/research/assets/BTC~USDT');await settle();state().timeframe='4h';await settle();
       const timeframe=requests.getAsset.at(-1)[1],assetCalls=calls.getAsset;
       await visit('/referrals');await visit('/research/assets/BTC~USDT');await settle();
       const sameTimeframe=state().timeframe==='4h'&&calls.getAsset===assetCalls;
-      return {thesis,screener,filter,settings,search,timeframe,sameTimeframe,errors};
+      return {thesis,screener,filter,settings,equity,search,timeframe,sameTimeframe,errors};
     `)
     assert.deepEqual(result,{thesis:'还没保存的研究观点',screener:'还没保存的筛选器',filter:'ETH',settings:'test-local-draft',search:'Apple',
-      timeframe:'4h',sameTimeframe:true,errors:[]})
+      equity:['index','OKX'],timeframe:'4h',sameTimeframe:true,errors:[]})
   } finally {await page.evaluate('app?.unmount()').catch(()=>{});await page.close()}
 })
 
@@ -707,24 +1590,25 @@ test('market pages pause their timers and finish useful pending reads across nav
       window.setInterval=(fn,delay,...args)=>{const id=originalSet(fn,delay,...args);timers.set(id,delay);return id};
       window.clearInterval=id=>{timers.delete(id);originalClear(id)};
       const {binanceMarketApi}=await import('/src/modules/market/api.ts');
-      stub(binanceMarketApi,'getBinanceMarketPage',()=>({monitor:{items:[],updated_at:Date.now(),summary:{monitored_count:0}},
-        spot_boards:{quote_volume_desc:{items:[]}},contract_boards:{quote_volume_desc:{items:[]}},load_errors:[],
-        refresh_status:{monitor_ready:calls.getBinanceMarketPage>1,boards_ready:true,snapshot_ready:true,refreshing:true}}));
-      held.getBinanceMarketPage=true;await visit('/indicators/binance-market');await settle();
-      const initial=calls.getBinanceMarketPage;await visit('/referrals');release('getBinanceMarketPage');await settle();
-      const marketPaused=[...timers.values()].every(delay=>delay!==60000);
-      await visit('/indicators/binance-market');await settle();const marketResumed=calls.getBinanceMarketPage;
+      const timeouts=new Map(),schedule=window.setTimeout.bind(window),cancel=window.clearTimeout.bind(window);
+      window.setTimeout=(fn,delay,...args)=>{const id=schedule(fn,delay,...args);if(fn.toString().includes('startAutoRefresh'))timeouts.set(id,delay);return id};
+      window.clearTimeout=id=>{timeouts.delete(id);cancel(id)};
+      held.getBinanceMarketPairs=true;await visit('/indicators/binance-market');await settle();
+      const initial=calls.getBinanceMarketPairs,scheduled=timeouts.size;
+      await visit('/referrals');release('getBinanceMarketPairs');await settle();
+      const marketPaused=scheduled===1&&!timeouts.size;
+      await visit('/indicators/binance-market');await settle();const marketResumed=calls.getBinanceMarketPairs;
       const emptyBoard=document.querySelector('.binance-market-page .app-responsive-table');
-      held.getBinanceMarketPage=true;
+      held.getBinanceMarketPairs=true;
       const marketState=document.querySelector('#main-content').lastElementChild.__vueParentComponent.setupState;
       void marketState.fetchData();await settle();
       const keptEmpty=emptyBoard?.isConnected&&document.querySelectorAll('.binance-market-page .app-skeleton-row').length===0;
-      await visit('/referrals');release('getBinanceMarketPage');await settle();
+      await visit('/referrals');release('getBinanceMarketPairs');await settle();
       await visit('/tools/halving');await settle();const halvingActive=[...timers.values()].filter(delay=>[15000,60000,1800000].includes(delay)).length;
       await visit('/referrals');await settle();const halvingPaused=[...timers.values()].every(delay=>![15000,60000,1800000].includes(delay));
       return {initial,marketPaused,marketResumed,keptEmpty,halvingActive,halvingPaused,errors};
     `)
-    assert.deepEqual(result,{initial:1,marketPaused:true,marketResumed:2,keptEmpty:true,halvingActive:3,halvingPaused:true,errors:[]})
+    assert.deepEqual(result,{initial:1,marketPaused:true,marketResumed:1,keptEmpty:true,halvingActive:3,halvingPaused:true,errors:[]})
   } finally {await page.evaluate('Object.keys(held||{}).forEach(release);app?.unmount()').catch(()=>{});await page.close()}
 })
 
@@ -735,7 +1619,7 @@ for(const [width,height] of [[1764,932],[390,900]]) test(`slow page reads keep h
     {path:'/',keys:['bars'],anchor:'.cw-symbol',live:true},
     {path:'/indicators/asset-observation',keys:['symbols'],anchor:'.observation-header'},
     {path:'/indicators/macro-signals/bitcoin',keys:['getIndicators'],anchor:'.signal-toolbar'},
-    {path:'/indicators/binance-market',keys:['getBinanceMarketPage'],anchor:'.app-workspace-header'},
+    {path:'/indicators/binance-market',keys:['getBinanceMarketPairs'],anchor:'.app-workspace-header'},
     {path:'/indicators/web3-rank',keys:['getBinanceWeb3HeatRankBoards','getBinanceWeb3AddressPnlRank'],anchor:'.app-page-header'},
     {path:'/indicators/equities',keys:['getCatalog'],anchor:'.eq-search-row'},
     {path:'/research',keys:['getWorkbench'],anchor:'.app-page-header',live:true},
@@ -776,4 +1660,29 @@ for(const [width,height] of [[1764,932],[390,900]]) test(`slow page reads keep h
     assert.deepEqual(problems,[],JSON.stringify(problems))
     assert.notEqual(results.results.find(item=>item.path==='/tools/halving').estimate,'—')
   } finally {await page.evaluate('Object.keys(held||{}).forEach(release);app?.unmount()').catch(()=>{});await page.close()}
+})
+
+
+test('model destination changes invalidate stored and unsaved credentials', options, async () => {
+  session ??= await browserSession({publicSite:false})
+  const page = await session.page(await session.context())
+  try {
+    const result = await page.evaluate(`
+      const {createApp,h,nextTick}=await import('/test/helpers/vuePage.ts');
+      const i18n=(await import('/src/i18n/index.ts')).default;
+      const {useSystemSettingsPage}=await import('/src/modules/system/useSystemSettingsPage.ts');
+      const {systemApi}=await import('/src/modules/system/api.ts');
+      systemApi.getConfig=async()=>({});
+      systemApi.getLlmConfig=async()=>({provider:'custom',apiKeySet:true,apiKeyPreview:'old',baseUrl:'https://one.test/v1',modelId:'x',presets:[]});
+      let s;
+      const app=createApp({setup(){s=useSystemSettingsPage();return ()=>h('div')}}).use(i18n);app.mount('#app');
+      await nextTick();await nextTick();
+      s.form.modelId='y';const ok=s.canSave.value;
+      s.apiKeyDraft.value='unsaved';s.form.baseUrl='https://two.test/v1';
+      const a=[ok,s.canSave.value,s.form.apiKeyPreview,s.apiKeyDraft.value];
+      s.apiKeyDraft.value='new';a.push(s.canSave.value);s.form.provider='openai';a.push(s.canSave.value);
+      app.unmount();return a;
+    `)
+    assert.deepEqual(result,[true,false,'','',true,false])
+  } finally { await page.close() }
 })

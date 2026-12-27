@@ -3,7 +3,7 @@ import { zeroCosts, validCosts, type ExecutionCosts } from '../paper/execution'
 export * from '../paper/execution'
 
 export const PAPER_COSTS_KEY = 'opentrading:paper-costs'
-export const fundingMarket = (symbol?: ChartSymbol) => symbol?.id.startsWith('binance:usdm:') === true
+export const fundingMarket = (symbol?: ChartSymbol) => symbol?.id.startsWith('binance:usdm:') === true && !symbol.metadata?.is_delivery
 export const bookMarket = (symbol?:ChartSymbol) => symbol?.exchange==='binance'&&['spot','usdm'].includes(symbol.market)
 export function readCosts(symbol?: ChartSymbol): ExecutionCosts {
   if (!symbol) return zeroCosts()

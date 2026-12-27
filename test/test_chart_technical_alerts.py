@@ -264,6 +264,32 @@ def test_saved_chart_contract_validates_sizes_and_same_time_drawing_anchors():
 
 
 @pytest.mark.asyncio
+async def test_finite_alerts_use_only_warmup_and_unseen_bars_and_bound_the_queue():
+    market = Market()
+    first = market.history[0]
+    market.history = [first.model_copy(update={"time": first.time+i*60000, "closeTime": first.closeTime+i*60000})
+                      for i in range(3001)]
+    service = ChartTechnicalAlerts(market, slots=asyncio.Semaphore(0), timeout=0.05)
+    spec = TechnicalSpec(kind="conditions", timeframe="1m", seed_start=first.time,
+                         conditions=[dict(left="sma", period=10, operator="gt", value=90)])
+    after, end = market.history[-2].closeTime, market.history[-1].closeTime
+    _, rows = await service.history(market.info.id, spec, end, after=after)
+    assert len(rows) == 13 and rows[-1].closeTime == end
+    complete = market.history
+    market.history = complete[-3:]
+    with pytest.raises(ValueError, match="足够"):
+        await service.history(market.info.id, spec, end, after=after)
+    market.history = complete
+    spec.conditions[0].left = "ema"
+    _, recursive = await service.history(market.info.id, spec, end, after=after)
+    assert len(recursive) == 3001
+    with pytest.raises(ValueError, match="超时"):
+        await service.compute(market.info.id, spec, after=after, end=end)
+    assert not service.tasks
+    await service.close()
+
+
+@pytest.mark.asyncio
 async def test_technical_preview_runs_the_pinned_engine_and_preserves_its_seed():
     market = Market()
     service = ChartTechnicalAlerts(market)
@@ -437,6 +463,29 @@ def test_technical_once_expiry_and_per_symbol_errors(installed_database_runtime)
     assert expired.id not in [row["id"] for row in repo.alerts.list_enabled_alerts()]
     with installed_database_runtime.session_scope() as db:
         assert not db.get(ResearchAlertRule, expired.id).enabled
+
+
+@pytest.mark.asyncio
+async def test_technical_latest_timeout_records_and_recovers_per_rule(monkeypatch):
+    from app.services import chart_technical_alert_runtime as alerts
+    spec = condition().model_copy(update={"initial_through": 1_800_000_000_000})
+    rules = [{"id": "one", "version": 1, "configuration": {"chartSymbolId": "TEST", "technical": spec.model_dump_json()}}]
+    errors = []
+    monkeypatch.setattr(alerts.settings, "TECHNICAL_ALERT_TIMEOUT_SECONDS", 0.05)
+
+    async def read(*args, **kwargs):
+        if not errors:
+            await asyncio.Event().wait()
+        return SimpleNamespace(bars=[SimpleNamespace(closeTime=spec.initial_through)])
+
+    runtime = alerts.ChartTechnicalAlertRuntime(
+        SimpleNamespace(list_enabled_alerts=lambda: rules, record_technical_error=lambda key, **kw: errors.append(kw)),
+        SimpleNamespace(market=SimpleNamespace(replay_bars=read)),
+    )
+    await asyncio.wait_for(runtime.evaluate_once(), timeout=2)
+    assert runtime.health()["errors"] == 1 and "超时" in errors[0]["message"]
+    await runtime.evaluate_once()
+    assert runtime.health()["errors"] == 0
 
 
 @pytest.mark.asyncio

@@ -151,9 +151,10 @@ test('hidden charts stop plot updates, keep live order quotes and repair all mis
   stopQuotes(); provider.setPaused(true)
   await new Promise(resolve => setTimeout(resolve, 270))
   assert.equal(sockets[0].readyState, 3)
-  assert.equal(provider.subscriptions.size, 0)
-  assert.equal(provider.retry, undefined)
+  assert.equal(sockets.length, 1)
   stopPlot()
+  provider.setPaused(false); await settle()
+  assert.equal(sockets.length, 1, 'resuming an unsubscribed chart must not reopen a socket')
 })
 
 test('long history recovery commits pages and resumes after a later network failure', async t => {
@@ -186,7 +187,11 @@ test('long history recovery commits pages and resumes after a later network fail
   t.mock.timers.tick(3000); await settle(); await settle(); await settle()
   assert.equal(queries[before].start, bar(999).time, 'a retry must resume from its committed page')
   assert.deepEqual([...new Set(plotted)], Array.from({ length: 2006 }, (_, index) => bar(index).time))
-  assert.equal(provider.repairs.size, 0)
+  sockets[0].bar(bar(2006))
+  assert.equal(plotted.at(-1), bar(2006).time, 'live updates must resume immediately')
+  const complete = queries.length
+  t.mock.timers.tick(30000); await settle()
+  assert.equal(queries.length, complete, 'a successful repair must not retry')
 })
 
 test('pausing again cancels pending history repair and disposal prevents late chart updates', async t => {
@@ -208,8 +213,10 @@ test('pausing again cancels pending history repair and disposal prevents late ch
   assert.equal(signal.aborted, true)
   provider.destroy(); waiting.resolve([bar]); await settle()
   assert.equal(plotted.length, 0)
-  assert.equal(provider.repairs.size, 0)
-  assert.equal(provider.retry, undefined)
+  provider.setPaused(false)
+  sockets[1].bar(bar); await settle()
+  assert.equal(plotted.length, 0)
+  assert.equal(sockets.length, 2, 'disposal must prevent a reconnect')
 })
 
 let browser

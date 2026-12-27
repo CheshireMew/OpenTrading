@@ -3,7 +3,8 @@ import { VelaWorkspace } from '@luxalgo/vela/workspace'
 import type { ChartConfig } from '@luxalgo/vela'
 import { applyChartAppearance, chartTheme, WorkspaceRenderer } from './chartPresentation'
 import { OpenTradingPineEngine } from './pineEngine'
-import { OpenTradingProvider, fromVela, velaSymbol, timeframes } from './provider'
+import { OpenTradingProvider } from './provider'
+import { fromVela, velaSymbol, timeframes, initialChartTimeframe } from './marketIdentity'
 import { stableTemplateStudies } from './indicatorTemplates'
 import { installIndicatorPreferences } from './indicatorPreferences'
 import { closeWorkspaceCell, registerReducedWorkspaceLayouts } from './workspaceCellClosing'
@@ -16,19 +17,15 @@ import { createWorkspaceReplay } from './workspaceReplay'
 import { createWorkspacePaper } from './workspacePaper'
 import { createPaperJournal } from './paperJournal'
 import { createWorkspaceCursor } from './workspaceCursor'
-import { registerWorkspaceIndicatorDefinitions } from './workspaceIndicatorDefinitions'
-import { registerMovingAverageDefinitions } from './movingAverages'
-import { registerNativeIndicatorHistory } from './nativeIndicatorHistory.mjs'
+import { DIRECT_CHART_MOTION, pauseVolumeProfile, registerChartDefaults } from './chartSetup'
 import { installIndicatorHelp } from './indicatorHelp'
 import { installChartStyleMenu } from './chartStyleMenu'
-import { registerWorkspaceDrawingDefaults } from './drawingDefaults'
 import { workspaceDrawingOptions } from './drawingToolCatalog'
 import { installDrawingSettings } from './drawingSettings'
 import { installDrawingToolbarUtilities } from './drawingToolbarUtilities'
 import { createWorkspaceComparisons } from './workspaceComparisons'
-import { registerVolumeProfileDefinition, volumeProfileRuntime } from './volumeProfile'
 import { createMarketNavigation } from './workspaceMarketNavigation'
-import { createChartCells, DIRECT_CHART_MOTION } from './workspaceChartCells'
+import { createChartCells } from './workspaceChartCells'
 import { createWorkspaceState } from './workspaceState'
 
 export function createWorkspaceChart(deps: {
@@ -60,8 +57,10 @@ export function createWorkspaceChart(deps: {
   const historyText = computed(() => {
     const history = historyByCell.value[activeCell.value]
     if (!history && feedStatus.value === 'error') return cw('incomplete')
+    const trimmed = provider?.historyTrimmed(activeSymbolId.value, backendPeriod.value)
     return history ? cw('historyBars', { count: formatNumber(history.loaded, 0) }) +
-      (history.state === 'loading' ? ' · ' + cw('loading') : history.state === 'aborted' ? ' · ' + cw('incomplete') : '') : cw('loadingHistory')
+      (history.state === 'loading' ? ' · ' + cw('loading') : history.state === 'aborted' ? ' · ' + cw('incomplete') :
+        trimmed ? ' · ' + cw('historyTrimmed') : '') : cw('loadingHistory')
   })
   const feedText = computed(() => replay.active.value ? cw('replay') : ({ connecting: cw('connecting'), live: cw('live'), polling: cw('polling'), delayed: cw('delayedQuotes'), offline: cw('offline'), error: cw('dataError') }[feedStatus.value] ?? feedStatus.value))
   const engines = new Set<OpenTradingPineEngine>()
@@ -127,7 +126,10 @@ export function createWorkspaceChart(deps: {
   }
   function registerSymbols(discovered: ChartSymbol[]) {
     if (disposed) return
-    for (const info of discovered) discoveredSymbols.set(info.id, info)
+    // Exchange listings are replaced by each complete refresh, including delistings.
+    for (const info of discovered) {
+      if (info.exchange !== 'binance') discoveredSymbols.set(info.id, info)
+    }
     symbols.value = [...new Map([...symbols.value, ...discovered].map(info => [info.id, info])).values()]
     if (provider) provider.catalog = symbols.value
   }
@@ -146,9 +148,7 @@ export function createWorkspaceChart(deps: {
   }
   function setVolumeProfilePaused(value: boolean) {
     for (const cell of workspace.value?.cells() ?? []) {
-      const runtime = volumeProfileRuntime(cell.chart.data)
-      runtime.paused = value
-      for (const activity of runtime.actions) activity()
+      pauseVolumeProfile(cell.chart, value)
     }
   }
   function applyChartTheme(preserveAppearance = false) {
@@ -202,7 +202,7 @@ export function createWorkspaceChart(deps: {
       ?? catalog.find(info => info.market === 'spot')
       ?? catalog.find(info => info.market === 'alpha' || info.market === 'web3') ?? catalog[0]
     if (!initial) throw new Error(cw('loadFailed'))
-    const initialTimeframe = initial.timeframes.includes('1h') ? '60' : Object.keys(timeframes).find(key => initial.timeframes.includes(timeframes[key]!)) ?? 'D'
+    const initialTimeframe = initialChartTimeframe(initial.timeframes)
     const chart = new VelaWorkspace(deps.host.value, {
       layout: '1', symbol: velaSymbol(initial.id), timeframe: initialTimeframe, bars: 1000,
       live: true, theme: chartTheme(deps.theme.value), renderer: WorkspaceRenderer,
@@ -210,20 +210,14 @@ export function createWorkspaceChart(deps: {
       // pan doesn't upload a plot-sized texture for each layer on every frame.
       nativeBackend: 'canvas2d',
       volume: false, timezone: 'Asia/Shanghai', watermark: false,
-      animations: { ...DIRECT_CHART_MOTION, scroll: false },
+      animations: { ...DIRECT_CHART_MOTION },
       layoutMode: 'desktop', persist: false, sync: { viewport: false, crosshair: true, symbol: false, timeframe: false },
       topbar: { left: ['style', 'undo-redo'], right: [] },
       drawings: workspaceDrawingOptions(),
       providers: { opentrading: () => provider! },
       engines: { pine: () => { const engine = new OpenTradingPineEngine(() => symbols.value, replay.actualTime); engines.add(engine); return engine } },
     })
-    // Vela registers its built-ins when the first chart is constructed.
-    // A multi-line average owns one history window and one shared time anchor.
-    registerMovingAverageDefinitions()
-    registerNativeIndicatorHistory()
-    registerWorkspaceIndicatorDefinitions()
-    registerVolumeProfileDefinition()
-    registerWorkspaceDrawingDefaults()
+    registerChartDefaults()
     workspace.value = chart
     indicatorPreferences = installIndicatorPreferences(chart, { dirty: deps.dirty, onError: deps.onError, skip: cell => !!stableTemplateStudies(cell) })
     stopNavigation = navigation.listen(deps.host.value)

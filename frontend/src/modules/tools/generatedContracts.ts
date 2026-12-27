@@ -75,7 +75,9 @@ export interface DCAResponse {
   total_invested: number
   final_value: number
   total_coins: number
-  roi: number
+  roi: number | null
+  gross_invested?: number | null
+  total_withdrawn?: number | null
   average_cost: number
   profit_loss: number
   current_price: number
@@ -164,12 +166,15 @@ export interface ComparisonFill {
 }
 
 export interface DCAHistoryPointResponse {
+  execution_time?: string | null
   date: string
   price: number
   invested: number
   value: number
   coins: number
-  roi: number
+  roi: number | null
+  gross_invested?: number | null
+  total_withdrawn?: number | null
   avg_cost: number
 }
 

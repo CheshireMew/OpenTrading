@@ -124,3 +124,44 @@ def test_database_resolution_requires_database_url():
     database_url, source = resolve_database_url(AppSettings(DATABASE_URL=explicit_url))
     assert database_url == explicit_url
     assert source == "settings"
+
+
+@pytest.mark.parametrize("url", ["sqlite:///:memory:", "postgresql://sample:demo%40example%25@localhost/example"])
+def test_migration_urls_are_preserved_in_embedded_and_standalone_modes(monkeypatch, url):
+    import runpy
+    from pathlib import Path
+    from contextlib import nullcontext
+    from alembic import context
+    from alembic.config import Config
+    from config import settings
+
+    embedded = schema_runtime._alembic_config(url)
+    assert embedded.get_main_option("sqlalchemy.url") == url
+    assert embedded.get_section(embedded.config_ini_section)["sqlalchemy.url"] == url
+    standalone = Config()
+    seen = {}
+    monkeypatch.setattr(settings, "DATABASE_URL", url)
+    monkeypatch.setattr(context, "config", standalone, raising=False)
+    monkeypatch.setattr(context, "is_offline_mode", lambda: True)
+    monkeypatch.setattr(context, "configure", lambda **kw: seen.update(kw))
+    monkeypatch.setattr(context, "begin_transaction", nullcontext)
+    monkeypatch.setattr(context, "run_migrations", lambda: None)
+    runpy.run_path(str(Path(__file__).parents[1] / "alembic" / "env.py"))
+    assert seen["url"] == url
+    assert standalone.get_section(standalone.config_ini_section)["sqlalchemy.url"] == url
+
+
+@pytest.mark.parametrize("argv,code", [(["--help"], 0), (["--unknown"], 2)])
+def test_maintenance_help_and_invalid_args_have_no_side_effects(monkeypatch, argv, code):
+    from scripts import prepare_db, sync_alphapilot
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("side effect before argument validation")
+
+    monkeypatch.setattr(prepare_db, "build_database_runtime", unexpected)
+    monkeypatch.setattr(sync_alphapilot, "lock", unexpected)
+    monkeypatch.setattr(sync_alphapilot, "mirror", unexpected)
+    for script in (prepare_db, sync_alphapilot):
+        with pytest.raises(SystemExit) as exc:
+            script.main(argv)
+        assert exc.value.code == code

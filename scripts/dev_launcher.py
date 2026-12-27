@@ -26,7 +26,7 @@ from scripts.launcher_windows import (
 
 ROOT = Path(__file__).resolve().parent.parent
 ANSI = re.compile(r'\x1b\[[0-9;]*[a-zA-Z]')
-HEALTH_ACCESS = re.compile(r'"(?:GET|HEAD) /health(?:/live)? HTTP/[^\"]+" (\d{3})')
+API_ACCESS = re.compile(r'^INFO:\s+\S+ - "[A-Z]+ (\S+) HTTP/[\d.]+" (\d{3})\b')
 HEALTH_DETAILS = {
     'Background worker has not reported readiness': '等待后台进程报告就绪',
     'Background worker is not ready or its heartbeat is stale': '后台任务正在启动或心跳尚未更新',
@@ -47,10 +47,15 @@ class SessionLog:
         self.file = RotatingFileHandler(self.path, maxBytes=max_bytes, backupCount=max_files-1, encoding='utf8')
         self.lock = threading.Lock()
 
-    def write(self, label, message, *, console=True):
+    def write(self, label, message, *, console=True, starting=False):
         line = ANSI.sub('', str(message)).rstrip()
         if not line:
             return
+        # Keep routine requests in launcher.log without scrolling the console.
+        if label == 'API' and (access := API_ACCESS.match(line)):
+            target, status = access.groups()
+            if status.startswith('2') or status == '304' or (starting and target in ('/health', '/health/live')):
+                console = False
         rendered = f'{datetime.now():%Y-%m-%d %H:%M:%S} [{label}] {line}'
         encoded = rendered.encode('utf8')
         budget = self.max_bytes - len(os.linesep.encode())
@@ -130,7 +135,7 @@ def port_open(host, port):
 
 
 class Launcher:
-    def __init__(self, *, root, settings, log, job, stop_event, timeout=120, reload=False):
+    def __init__(self, *, root, settings, log, job, stop_event, timeout=120, reload=True):
         self.root, self.settings, self.log = root, settings, log
         self.job, self.external_stop = job, stop_event
         self.stop_requested = threading.Event()
@@ -172,9 +177,7 @@ class Launcher:
                         self.background_ready.set()
                         self.log.write(label, '本次后台采集和任务调度已就绪。')
                         continue
-                    health = HEALTH_ACCESS.search(line)
-                    show = not health or (self.startup_complete.is_set() and health[1] != '200')
-                    self.log.write(label, line, console=show)
+                    self.log.write(label, line, starting=not self.startup_complete.is_set())
         reader = threading.Thread(target=stream, name=f'launcher-{label}', daemon=True)
         reader.start()
         self.children.append(Child(label, process, reader, critical, isolated_console and os.name == 'nt'))
@@ -240,6 +243,7 @@ class Launcher:
         if self.settings.uses_remote_data:
             self.log.write('数据', f'策略跟踪、市场指标和币安全市场快照读取 {self.settings.REMOTE_DATA_SERVER_URL}，'
                            f'每 {self.settings.REMOTE_DATA_REFRESH_SECONDS // 60} 分钟更新。K 线由本地服务读取，缺口按需从行情源补齐。')
+        self.log.write('启动', 'API 热重载已开启，监听 app、config、utils 中的 Python 文件。' if self.reload else 'API 热重载已关闭。')
         self.start_api()
         self.wait_ready('API', self.api_url + '/health/live')
         self.start_child('后台', [sys.executable, '-m', 'scripts.run_background_runtime', '--report-ready'], env={'APP_RUNTIME_ROLE':'background'})
@@ -248,7 +252,7 @@ class Launcher:
         self.wait_ready('完整服务', self.api_url + '/health', needs_background=True)
         self.startup_complete.set()
         self.log.write('就绪', f'前端 {self.frontend_url}  |  API {self.api_url}')
-        self.log.write('就绪', f'所有服务的日志汇总在本窗口，完整日志：{self.log.path}')
+        self.log.write('就绪', f'常规成功请求仅写入日志文件，完整日志：{self.log.path}')
         self.log.write('操作', '按 Ctrl+C 或 Q 停止全部服务；也可运行 dev_start.bat --stop。关闭窗口会一并结束子进程。')
 
     def monitor(self):
@@ -292,7 +296,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='OpenTrading 单窗口启动器')
     parser.add_argument('--stop', action='store_true', help='停止当前项目的启动器及其服务')
     parser.add_argument('--startup-timeout', type=int, default=120)
-    parser.add_argument('--reload', action='store_true', help='启用 API 开发热重载')
+    parser.add_argument('--reload', action=argparse.BooleanOptionalAction, default=True, help='API 开发热重载，默认开启')
     parser.add_argument('--pause', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--no-pause', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)

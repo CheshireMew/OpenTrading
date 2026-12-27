@@ -20,7 +20,7 @@
             <div class="liquidity-detail-periods" role="group" :aria-label="t('signalLab.historyRange')"><button v-for="period in periods" :key="period" type="button" :aria-pressed="days === period" @click="days = period">{{ t(`signalLab.range${period}`) }}</button></div>
             <time v-if="current.last_updated" class="app-muted">{{ t('signalLab.lastObserved', { date: formatDate(current.last_updated) }) }}<template v-if="current.data_lag_days !== null"> · {{ t('signalLab.lagDays', { count: current.data_lag_days }) }}</template></time>
           </div>
-          <AppFeedback :message="error" :action-label="t('common.retry')" @action="reload" />
+          <AppFeedback persistent :message="error" :action-label="t('common.retry')" @action="reload" />
           <div class="liquidity-detail-chart">
             <IndicatorChart v-if="chartIndicator && chartIndicator.history.length >= 2" :key="`${indicator.indicator_id}:${historyDays}`" :preference-key="`liquidity-indicator:${indicator.indicator_id}:${historyDays}`" :indicator="chartIndicator" height="liquidity-detail-plot" />
             <AppLoadingState v-else-if="loading" :label="t('signalLab.historyLoading')" :rows="4" />

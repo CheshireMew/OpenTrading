@@ -8,10 +8,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.contracts.json_types import JsonObject
 
 
+class AlphaPilotSyncResponse(BaseModel):
+    status: Literal["disabled", "running", "started"]
+
+
 class DataSourceHealthResponse(BaseModel):
     id: str
     name: str
-    status: Literal["ready", "stale", "empty", "failed", "stopped", "starting"]
+    status: Literal["ready", "stale", "empty", "failed", "stopped", "starting", "running", "unknown"]
     recordCount: int = Field(ge=0)
     coverageStart: datetime | None = None
     coverageEnd: datetime | None = None

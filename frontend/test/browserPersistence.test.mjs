@@ -443,6 +443,66 @@ test('legacy acceptance layout cleanup also covers first import and preserves re
   } finally { await page.close() }
 })
 
+test('v8 Pine history upgrades in batches and filtered pages reuse only current keys',options,async()=>{
+  const instance=await browser(),page=await instance.page(await instance.context(),{evaluateTimeout:40000})
+  try{
+    const result=await page.evaluate(`
+      // Seed the v8 stores used by this migration, with the source in metadata
+      // and report rows stored separately.
+      await new Promise((resolve,reject)=>{
+        const req=indexedDB.open('opentrading-browser-records',8);
+        req.onupgradeneeded=()=>{
+          const db=req.result;
+          for(const name of ['metadata','documents','drafts','revisions','pine-rows'])db.createObjectStore(name);
+          const runs=db.createObjectStore('pine-runs');
+          runs.createIndex('created','run.created_at');runs.createIndex('status','run.status');
+          for(let i=0;i<5000;i++){
+            const id='r'+i;
+            runs.put({run:{id,created_at:1700000000000+i,status:'completed',
+              request:{symbol:i%2?'BTC/USDT':'ETH/USDT',script_name:'Sample '+i,source:'s'.repeat(1500)}},
+              result:{roi:i}},id);
+          }
+        };
+        req.onsuccess=()=>{req.result.close();resolve()};req.onerror=()=>reject(req.error);
+      });
+      const {browserPineStore:store}=await import('/src/modules/personal/browserStore.ts');
+      const {personalDatabase}=await import('/src/modules/personal/browserDatabase.ts');
+      const {createBrowserPineStore}=await import('/src/modules/personal/browserPineStore.ts');
+      let scans=0;
+      const original=IDBObjectStore.prototype.getAllKeys;
+      IDBObjectStore.prototype.getAllKeys=function(...args){
+        if(this.name==='pine-history'){scans++;if(!args[1])throw Error('Unbounded search')}
+        return original.apply(this,args);
+      };
+      const start=performance.now(),db=await personalDatabase(),timings={upgrade:performance.now()-start};
+      const read=async(label,options)=>{
+        const t=performance.now(),page=await store.page(options);
+        timings[label]=performance.now()-t;
+        return [page.total,page.items[0]?.id,page.items.at(-1)?.id];
+      };
+      const filter={query:'sample 45'};
+      const first=await read('first',{}),match=await read('filter',filter),before=scans;
+      const second=await read('second',{...filter,offset:20}),extra=scans-before;
+      const old=await store.get('r4599');
+      const other=createBrowserPineStore(personalDatabase);
+      await other.update('r4599',row=>({...row,run:{...row.run,request:{...row.run.request,script_name:'Other'}}}));
+      const renamed=await read('renamed',filter);
+      await other.remove(['r4598']);
+      const removed=await read('removed',filter);
+      await other.restore({...old,run:{...old.run,id:'copy'}});
+      const restored=await read('restored',filter);
+      const boundary=await read('boundary',{status:'completed',offset:900,limit:10});
+      return {version:db.version,first,match,before,extra,second,roi:old.result.roi,source:old.run.request.source.length,
+        renamed,removed,restored,boundary,timings};
+    `)
+    const {timings,...data}=result
+    console.log('Pine v8 upgrade and 5000-run pages (ms)',timings)
+    assert.deepEqual(data,{version:10,first:[5000,'r4999','r4980'],match:[111,'r4599','r4580'],before:3,extra:0,
+      second:[111,'r4579','r4560'],roi:4599,source:1500,renamed:[110,'r4598','r4579'],removed:[109,'r4597','r4578'],
+      restored:[110,'copy','r4579'],boundary:[5000,'r4099','r4090']})
+  }finally{await page.close()}
+})
+
 test('Pine history pages, filters and atomically deletes finished results through its real management UI',options,async()=>{
   const instance=await browser(),page=await instance.page(await instance.context())
   try{
@@ -468,8 +528,20 @@ test('Pine history pages, filters and atomically deletes finished results throug
       const {default:History}=await import('/src/components/chartWorkspace/PineRunHistory.vue');
       const selected=ref(''),control=ref();
       const app=createApp({render:()=>h(History,{ref:control,selectedId:selected.value,'onUpdate:selectedId':id=>selected.value=id})}).use(i18n);app.mount('#app');
-      window.confirm=()=>true;await control.value.refresh();await nextTick();
-      [...document.querySelectorAll('.pine-history-bar button')][0].click();await nextTick();
+      window.confirm=()=>true;
+      const {chartApi}=await import('/src/modules/chartWorkspace/api.ts');
+      const readPage=chartApi.runPage;
+      chartApi.runPage=async()=>{throw Error('History offline')};
+      await control.value.refresh().catch(()=>{});await nextTick();
+      document.querySelector('.pine-history-bar button').click();await nextTick();
+      if(document.querySelector('.pine-history tbody tr'))throw Error('Failed history displayed as empty');
+      chartApi.runPage=readPage;
+      document.querySelector('.pine-history .app-request-error button').click();
+      const deadline=performance.now()+5000;
+      while(!document.querySelector('.pine-history tbody tr')){
+        if(performance.now()>deadline)throw Error('Retry failed');await new Promise(requestAnimationFrame);
+      }
+      if(document.querySelector('.pine-history .app-request-error'))throw Error('History error remained after retry');
       const search=document.querySelector('input[type=search]');search.value='Alpha';search.dispatchEvent(new Event('input',{bubbles:true}));
       document.querySelector('.pine-history-filters').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));
       await nextTick();

@@ -118,7 +118,7 @@ class PriceAcquirer:
                 )
                 adapter = self.provider_builder(
                     name,
-                    fred_api_key=self.config.fred_api_key,
+                    fred_api_key=self.config.current_fred_key() if name == "fred" else "",
                     tiingo_token=self.config.tiingo_api_token,
                     transport=self.transport,
                 )

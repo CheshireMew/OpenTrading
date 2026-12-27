@@ -12,7 +12,7 @@ from app.contracts.chart_alerts import TechnicalSpec, TechnicalPreview
 from app.contracts.chart_tpo import TpoCheckpoint
 from app.infra.executor import run_workspace
 from app.infra.node_runtime import resolve_node
-from app.infra.worker_process import start_worker
+from app.infra.worker_process import WorkerProcess, start_worker
 from app.services.chart_history_validation import validate_chart_history_page
 from app.services.chart_custom_intervals import supports_timeframe
 from app.domain.market.chart_intervals import has_trading_sessions
@@ -24,11 +24,10 @@ from config.settings import BASE_DIR
 class ChartTechnicalAlerts:
     def __init__(self, market, *, slots=None, timeout=None):
         self.market = market
-        self.slots = slots if slots is not None else asyncio.Semaphore(settings.PINE_RUN_CONCURRENCY)
-        self.timeout = timeout or settings.PINE_RUN_TIMEOUT_SECONDS
-        self.processes = set()
+        self.slots = slots if slots is not None else asyncio.Semaphore(settings.TECHNICAL_ALERT_CONCURRENCY)
+        self.timeout = timeout or settings.TECHNICAL_ALERT_TIMEOUT_SECONDS
+        self.processes: dict[subprocess.Popen, WorkerProcess] = {}
         self._minute_seeds = OrderedDict()
-        self._jobs = {}
         self.tasks = set()
         self.closed = False
 
@@ -59,6 +58,18 @@ class ChartTechnicalAlerts:
             ):
                 raise ValueError("交易所主动方向足迹警报只支持 Binance 现货的日内和日线周期")
         needed = max(spec.initial_bars, minimum)
+        max_bars = settings.PINE_RUN_MAX_BARS
+        # Recursive indicators, synthetic charts, trendline anchors and Pine
+        # need the exact original prefix. Never approximate them by truncation.
+        rolling = spec.kind == "conditions" and spec.chart is None and all(
+            c.left not in {"ema", "rsi"} and c.right not in {"ema", "rsi", "trendline"}
+            for c in spec.conditions
+        )
+        resume = rolling and after is not None and spec.seed_start is not None and after > spec.seed_start
+        if resume:
+            needed = minimum
+        if needed > max_bars:
+            raise ValueError("技术警报所需的初始行情超出计算上限")
         incremental_start = None
         if spec.kind == "tpo" and after is not None:
             previous = await self.market.replay_bars(symbol, spec.timeframe, limit=1, start=None, end=after)
@@ -67,8 +78,8 @@ class ChartTechnicalAlerts:
             incremental_start = previous.bars[-1].time
         if incremental_start is not None:
             start = incremental_start
-        elif spec.seed_start is None:
-            bars, before = [], end
+        elif spec.seed_start is None or resume:
+            bars, before = [], after if resume else end
             while len(bars) < needed:
                 data = await self.market.replay_bars(
                     symbol, spec.timeframe, limit=min(1000, needed - len(bars)), start=None, end=before
@@ -80,9 +91,11 @@ class ChartTechnicalAlerts:
                     raise ValueError("技术警报历史分页没有前进")
                 bars = batch + bars
                 before = batch[0].time
+            if resume and (not bars or bars[-1].closeTime != after):
+                raise ValueError("技术警报的衔接行情不可用")
             if len(bars) < minimum:
                 raise ValueError("所选区间没有足够的已收盘历史")
-            start = bars[0].time
+            start = max(spec.seed_start, bars[0].time) if resume else bars[0].time
         else:
             start = spec.seed_start
         bars, cursor = [], start
@@ -105,6 +118,8 @@ class ChartTechnicalAlerts:
                     cursor = next_start
                     continue
                 break
+            if len(bars) + len(batch) > max_bars:
+                raise ValueError("技术警报超过历史 K 线上限，请缩短计算区间或重新保存规则")
             bars.extend(batch)
             cursor = batch[-1].closeTime
         if len(bars) < 2:
@@ -129,7 +144,10 @@ class ChartTechnicalAlerts:
         task = asyncio.current_task()
         self.tasks.add(task)
         try:
-            return await self._compute(symbol, spec, after=after, end=end, adopt=adopt, checkpoint=checkpoint)
+            async with asyncio.timeout(self.timeout):
+                return await self._compute(symbol, spec, after=after, end=end, adopt=adopt, checkpoint=checkpoint)
+        except TimeoutError as exc:
+            raise ValueError("技术警报排队、加载或计算超时") from exc
         finally:
             self.tasks.discard(task)
 
@@ -149,7 +167,7 @@ class ChartTechnicalAlerts:
                 symbol,
                 spec,
                 end if end is not None else int(time.time() * 1000),
-                after=after if checkpoint is not None else None,
+                after=after if not adopt and (spec.kind != "tpo" or checkpoint is not None) else None,
             )
             if self.closed:
                 raise ValueError("技术警报计算服务已关闭")
@@ -159,7 +177,6 @@ class ChartTechnicalAlerts:
             payload = {
                 "spec": spec.model_dump(exclude_none=True),
                 "symbol": info.model_dump(),
-                "bars": [bar.model_dump() for bar in bars],
                 "after": after if after is not None else 9_007_199_254_740_991,
                 "checkpoint": checkpoint.model_dump(exclude_none=True) if checkpoint is not None else None,
                 "api": f"http://{host}:{settings.API_PORT}/api/v1/chart-workspace",
@@ -171,36 +188,45 @@ class ChartTechnicalAlerts:
             if previous is not None:
                 payload["minuteSeed"] = previous
 
+            def encode_input():
+                limit = settings.PINE_RUN_MAX_INPUT_BYTES
+                output = bytearray(b"1")
+                output.extend(json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")[:-1])
+                output.extend(b',"bars":[')
+                for index, bar in enumerate(bars):
+                    if index:
+                        output.extend(b",")
+                    output.extend(bar.model_dump_json().encode("utf-8"))
+                    if len(output) + 2 > limit:
+                        raise ValueError("技术警报输入超过大小限制")
+                output.extend(b']}')
+                return bytes(output)
+
+            encoded = await run_workspace(encode_input)
+
             def spawn():
-                process, job = start_worker(
+                return start_worker(
                     [resolve_node(), str(BASE_DIR / "frontend/scripts/pine-alert-worker.mjs")],
-                    input_payload=json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8"),
+                    communicate_input=True,
+                    memory_limit_bytes=settings.PINE_RUN_MEMORY_MB * 1024**2,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     cwd=BASE_DIR,
                 )
-                # start_worker has finished and closed the ownership/input pipe.
-                process.stdin = None
-                return process, job
 
             def receive(process):
                 # Parse the packed minute seed away from the event loop.
-                stdout, stderr = process.communicate(timeout=self.timeout)
+                stdout, stderr = process.communicate(input=encoded, timeout=self.timeout)
                 for line in reversed(stdout.splitlines()):
                     if line.startswith(b"OPENTRADING_ALERT\t"):
                         return json.loads(line.split(b"\t", 1)[1])
                 raise ValueError("技术警报引擎没有返回结果：" + stderr.decode("utf-8", "replace")[-1200:])
 
-            spawning = asyncio.create_task(run_workspace(spawn))
-            process = job = None
+            worker = WorkerProcess()
             try:
-                try:
-                    process, job = await asyncio.shield(spawning)
-                except asyncio.CancelledError:
-                    process, job = await spawning
-                    raise
-                self.processes.add(process)
-                result = await asyncio.to_thread(receive, process)
+                process = await worker.start(run_workspace(spawn))
+                self.processes[process] = worker
+                result = await asyncio.shield(worker.start_reader(receive, process))
                 if process.returncode or result.get("error"):
                     raise ValueError(result.get("error") or "技术警报计算失败")
                 engine = f"{result['engine']}/{result['adapter']}"
@@ -233,13 +259,11 @@ class ChartTechnicalAlerts:
             except subprocess.TimeoutExpired as exc:
                 raise ValueError("技术警报计算超时，已终止对应进程") from exc
             finally:
-                if process:
-                    self.processes.add(process)
-                    if job:
-                        self._jobs[process] = job
+                if worker.process is not None:
+                    process = worker.process
+                    # Cancellation during spawn can skip the registration above.
+                    self.processes[process] = worker
                     await self._close_process(process)
-                elif job:
-                    job.close()
 
     async def preview(self, symbol, spec):
         return await self.compute(symbol, spec, adopt=True)
@@ -263,22 +287,5 @@ class ChartTechnicalAlerts:
         )).close()
 
     async def _close_process(self, process):
-        try:
-            if process.poll() is None:
-                process.terminate()
-            try:
-                await asyncio.to_thread(process.wait, timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                await asyncio.to_thread(process.wait)
-        finally:
-            # Releasing the Windows job is required even if terminate/wait
-            # fails; a later close can still retry the retained process handle.
-            job = self._jobs.get(process)
-            if job:
-                job.close()
-        for stream in (process.stdout, process.stderr):
-            if stream:
-                stream.close()
-        self.processes.discard(process)
-        self._jobs.pop(process, None)
+        await self.processes[process].close()
+        self.processes.pop(process, None)

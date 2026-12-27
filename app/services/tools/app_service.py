@@ -3,16 +3,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from datetime import timedelta
+from typing import Any
 
 from app.application.errors import InvalidRequestError
+from app.exceptions import AppError
 
 from app.infra.cache import CacheService, optional_cache_aget, optional_cache_aset
 from app.services.market.symbol_catalog import get_market_symbol_source, resolve_market_asset
 from app.infra.executor import run_tool
+from app.services.shared_requests import SharedRequests
 from app.contracts.tools import ComparePairsCommand, DCA_MAX_DAYS, DCA_STRATEGY_KEYS, SimulateDcaCommand
-from app.services.tools.dca_service import DCAService
+from app.services.tools.dca_service import DCAService, resolve_dca_asset
 from app.services.tools.pair_compare_service import PairCompareService
 from config import settings
 from utils.logger import logger
@@ -29,24 +32,17 @@ class ToolsAppService:
         self.dca_service = dca_service
         self.pair_compare_service = pair_compare_service
         self.cache_service = cache_service
-        self._requests: dict[str, asyncio.Task] = {}
+        self._reads = SharedRequests()
 
-    async def _shared_request(self, key: str, action: Callable[[], Awaitable[dict]]) -> dict:
-        task = self._requests.get(key)
-        if task is None:
-            task = asyncio.create_task(action())
-            self._requests[key] = task
-
-            def finished(completed):
-                if self._requests.get(key) is completed:
-                    self._requests.pop(key, None)
-                if not completed.cancelled():
-                    completed.exception()
-
-            task.add_done_callback(finished)
-        # A disconnected client must not discard a calculation shared by a
-        # retry or another tab. Its existing exchange deadline still applies.
-        return await asyncio.shield(task)
+    async def _shared_request(self, key: str, action: Callable[[], Coroutine[Any, Any, dict]]) -> dict:
+        try:
+            async with asyncio.timeout(settings.TOOL_REQUEST_TIMEOUT_SECONDS):
+                return await self._reads.run(
+                    key, action, limit=max(1, settings.BLOCKING_TOOL_MAX_WORKERS) * 2,
+                    busy=lambda: AppError("工具计算队列已满，请稍后重试", status_code=429),
+                )
+        except TimeoutError as exc:
+            raise AppError("工具计算超时，请缩短时间范围后重试", status_code=504) from exc
 
     @staticmethod
     def _dca_cache_key(command: SimulateDcaCommand, start_date_str: str) -> str:
@@ -54,12 +50,13 @@ class ToolsAppService:
             f"{command.symbol}:{start_date_str}:{command.amount}:{command.investment_time}:"
             f"{command.timezone}:{command.strategy}:{json.dumps(command.strategy_params or {}, sort_keys=True)}"
         )
-        return f"dca:v4:{hashlib.md5(raw.encode()).hexdigest()}"
+        return f"dca:v5:{hashlib.md5(raw.encode()).hexdigest()}"
 
     def _validate_dca(self, command: SimulateDcaCommand) -> None:
-        resolved_asset = resolve_market_asset(command.symbol)
-        if resolved_asset is None or resolved_asset["asset_class"] == "cash":
-            raise InvalidRequestError("无效标的")
+        try:
+            resolve_dca_asset(command.symbol)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from exc
         if command.strategy not in DCA_STRATEGY_KEYS:
             raise InvalidRequestError(f"无效策略。可选: {list(DCA_STRATEGY_KEYS)}")
 
@@ -82,6 +79,11 @@ class ToolsAppService:
             source_a is not None and source_b is not None and source_a.storage_symbol == source_b.storage_symbol
         ):
             raise InvalidRequestError("两个标的不能相同")
+        if source_a and source_b:
+            try:
+                PairCompareService.validate_window(command.days, command.timeframe)
+            except ValueError as exc:
+                raise InvalidRequestError(str(exc)) from exc
         return symbol_a, symbol_b
 
     async def simulate_dca(self, command: SimulateDcaCommand) -> dict:

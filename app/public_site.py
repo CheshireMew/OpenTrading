@@ -8,7 +8,7 @@ from starlette.responses import JSONResponse
 from config import settings
 
 
-PUBLIC_COMPUTATIONS = {"dca_simulate", "compare_pairs", "evaluate_browser_screener"}
+PUBLIC_COMPUTATIONS = {"dca_simulate", "compare_pairs", "evaluate_browser_screener", "get_binance_market_linkage"}
 PUBLIC_READS = {
     "get_config",
     "get_currencies",
@@ -91,6 +91,7 @@ class PublicRequestMiddleware:
     def __init__(self, app):
         self.app = app
         self.computations = asyncio.Semaphore(1)
+        self.linkage = asyncio.Semaphore(1)
         # Uvicorn counts long-lived sockets against the HTTP task limit too.
         # Reserve room for HTTP reads rather than letting streams consume it all.
         self.streams = asyncio.Semaphore(32)
@@ -143,11 +144,12 @@ class PublicRequestMiddleware:
 
             receive = bounded_receive
         heavy_paths = {"/api/v1/tools/dca_simulate", "/api/v1/tools/compare_pairs", "/api/v1/research/screener-preview"}
-        if scope["type"] == "http" and scope.get("method") == "POST" and scope["path"] in heavy_paths:
-            if self.computations.locked():
+        limiter = self.linkage if scope["path"] == "/api/v1/binance/market/linkage" else self.computations
+        if scope.get("method") == "POST" and (scope["path"] in heavy_paths or limiter is self.linkage):
+            if limiter.locked():
                 return await JSONResponse({"detail": "A computation is running; retry shortly"}, status_code=429)(
                     scope, receive, send
                 )
-            async with self.computations:
+            async with limiter:
                 return await self.app(scope, receive, send)
         return await self.app(scope, receive, send)

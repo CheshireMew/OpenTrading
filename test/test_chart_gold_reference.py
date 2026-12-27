@@ -62,7 +62,7 @@ async def test_reference_quote_uses_index_price_and_previous_index_close(feed):
 
 def test_catalog_keeps_reference_gold_and_exchange_indices_separate():
     market = ChartWorkspaceMarket(None, None)
-    market._static_symbols()
+    market.directory._static_symbols()
     assert market.catalog[GOLD_REFERENCE_ID].metadata["price_basis"] == "reference_index"
     assert market.catalog[GOLD_REFERENCE_ID].currency == "USDT"
     dax = index_symbol("DE_DAX")
@@ -85,7 +85,7 @@ async def test_reference_live_channel_polls_index_candles_without_a_trade_socket
     monkeypatch.setattr(market, "resolve", resolve)
     monkeypatch.setattr(market.http, "websocket", wrong_socket)
     queue = asyncio.Queue()
-    task = asyncio.create_task(market._pump(GOLD_REFERENCE_ID, "1m", {queue}))
+    task = asyncio.create_task(market.streams._pump(GOLD_REFERENCE_ID, "1m", {queue}))
     try:
         messages = []
         while not any(message["type"] == "bar" for message in messages):

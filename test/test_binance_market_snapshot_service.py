@@ -54,6 +54,17 @@ async def test_snapshot_service_seeds_and_returns_local_market_snapshot():
 
 
 @pytest.mark.asyncio
+async def test_raw_snapshot_ticker_and_qualified_pairs_share_the_correct_market():
+    from app.services.market.binance_market_snapshot_store import BinanceMarketSnapshotStore
+    store = BinanceMarketSnapshotStore()
+    await store.merge_tickers("spot_ticker", [{"symbol": "ETHBTC", "last_price": 0.05}, {"symbol": "ETHUSDC", "last_price": 10}])
+    await store.merge_tickers("usdm_ticker", [{"symbol": "ETHUSDC", "last_price": 11}])
+    assert await store.current_price("ETHBTC") == await store.current_price("binance:spot:ETHBTC") == 0.05
+    assert await store.current_price("ETH/USDC") == 10
+    assert await store.current_price("ETH/USDC:USDC") == await store.current_price("ETHUSDC.P") == 11
+
+
+@pytest.mark.asyncio
 async def test_snapshot_service_normalizes_websocket_events():
     service = BinanceMarketSnapshotService()
 

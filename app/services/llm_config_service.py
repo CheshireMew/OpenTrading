@@ -84,7 +84,7 @@ class LlmConfigService:
         return [deepcopy(item) for item in LLM_PROVIDER_PRESETS.values()]
 
     def read_config(self) -> dict[str, Any]:
-        resolved = self._read_resolved_config(use_custom_env_fallback=False)
+        resolved = self.read_effective_config()
 
         return {
             "provider": resolved["provider"],
@@ -98,9 +98,6 @@ class LlmConfigService:
         }
 
     def read_effective_config(self) -> dict[str, Any]:
-        return self._read_resolved_config(use_custom_env_fallback=True)
-
-    def _read_resolved_config(self, *, use_custom_env_fallback: bool) -> dict[str, Any]:
         raw = read_json_object(self.config_path)
         provider = self._resolve_provider(raw.get("provider"))
         preset = LLM_PROVIDER_PRESETS[provider]
@@ -108,14 +105,12 @@ class LlmConfigService:
         api_key = (
             str(raw.get("apiKey") or "").strip()
             if "apiKey" in raw
-            else str(settings.DEEPSEEK_API_KEY or "").strip()
+            else (str(settings.DEEPSEEK_API_KEY or "").strip() if provider == "deepseek" else "")
         )
 
         if provider == "custom":
-            base_url_fallback = settings.DEEPSEEK_BASE_URL if use_custom_env_fallback else ""
-            model_fallback = settings.AI_MODEL if use_custom_env_fallback else ""
-            base_url = str(raw.get("baseUrl") or base_url_fallback or "")
-            model_id = str(raw.get("modelId") or model_fallback or "")
+            base_url = str(raw.get("baseUrl") or "").strip()
+            model_id = str(raw.get("modelId") or "").strip()
             structured_output_mode = self._resolve_structured_output_mode(raw.get("structuredOutputMode"))
         else:
             base_url = preset["baseUrl"]
@@ -132,14 +127,10 @@ class LlmConfigService:
         }
 
     def save_config(self, payload: dict[str, Any]) -> dict[str, Any]:
-        existing = read_json_object(self.config_path)
+        existing = self.read_effective_config()
         provider = self._resolve_provider(payload.get("provider"))
         preset = LLM_PROVIDER_PRESETS[provider]
         reasoning_enabled = bool(payload.get("reasoningEnabled")) if provider == "deepseek" else False
-
-        api_key = existing.get("apiKey", settings.DEEPSEEK_API_KEY or "")
-        if "apiKey" in payload and payload.get("apiKey") is not None:
-            api_key = str(payload.get("apiKey") or "").strip()
 
         if provider == "custom":
             base_url = str(payload.get("baseUrl") or "").strip()
@@ -149,6 +140,16 @@ class LlmConfigService:
             base_url = preset["baseUrl"]
             model_id = self._preset_model(provider, reasoning_enabled)
             structured_output_mode = str(preset["structuredOutputMode"])
+
+        # Null means "keep" only for the same destination. Never route a
+        # preset credential (including an environment key) to a different URL.
+        same_target = (
+            existing["provider"] == provider
+            and existing["baseUrl"].rstrip("/") == base_url.rstrip("/")
+        )
+        api_key = existing["apiKey"] if same_target else ""
+        if payload.get("apiKey") is not None:
+            api_key = str(payload["apiKey"]).strip()
 
         saved = {
             "provider": provider,

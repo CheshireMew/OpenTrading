@@ -69,7 +69,11 @@ function mountTester(api, overrides = {}) {
   const host = {}
   render(vue.h({ setup() {
     state = component.setup({ timeframe: '1m', dark: false, ...overrides }, { expose() {}, emit() {} })
-    state.history.value = { refresh: () => api.runs() }
+    state.history.value = { refresh: async () => {
+      const rows = await api.runs()
+      state.historyUpdated(rows)
+      return rows
+    } }
     return () => null
   } }), host)
   return { state, unmount: () => render(null, host) }
@@ -234,9 +238,8 @@ test('market resource drops pending data and cannot restart timers after its sco
   t.mock.method(globalThis, 'setTimeout', () => { timers++; return 1 })
   t.mock.method(globalThis, 'setInterval', () => { timers++; return 2 })
   const { useBinanceMarketPageResource } = loadSource(new URL('../src/modules/market/useBinanceMarketPageResource.ts', import.meta.url), {
-    './api': { binanceMarketApi: { getBinanceMarketPage: () => waiting.promise } },
+    './api': { binanceMarketApi: { getBinanceMarketPage: () => waiting.promise, getBinanceMarketPairs: () => waiting.promise } },
     './binanceMarketWarmSnapshot': { binanceMarketWarmSnapshot: { read() {}, write() { writes++ } } },
-    './binanceMarketShared': { EMPTY_RESPONSE: { items: [] } },
   })
   const scope = vue.effectScope()
   const resource = scope.run(() => useBinanceMarketPageResource(vue.ref(3), vue.ref(true), vue.ref('en'), key => key))
@@ -248,4 +251,5 @@ test('market resource drops pending data and cannot restart timers after its sco
   assert.equal(timers, 0)
   assert.equal(writes, 0)
   assert.deepEqual(resource.monitor.value.items, [])
+  assert.equal(resource.pairs.value, null)
 })

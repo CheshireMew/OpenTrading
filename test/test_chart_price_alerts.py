@@ -12,6 +12,68 @@ from app.services.chart_price_alert_runtime import ChartPriceAlertRuntime
 from utils.time import utc_now_naive
 
 
+@pytest.mark.asyncio
+async def test_burst_prices_keep_distinct_milliseconds_and_retry_one_failed_rule(monkeypatch):
+    from types import SimpleNamespace
+    from app.services import chart_price_alert_runtime as alerts
+    monkeypatch.setattr(alerts, "time", SimpleNamespace(time_ns=lambda: 1_800_000_000_000_000_000))
+    saved = []
+
+    def write(key, *, value, evaluated_at, expected_version):
+        saved.append((key, value, evaluated_at))
+        if len(saved) == 1:
+            raise RuntimeError("temporarily busy")
+        return {"enabled": True, "archivedAt": None, "lastValue": value, "lastTriggeredAt": None}
+
+    runtime = ChartPriceAlertRuntime(SimpleNamespace(record_alert_evaluation=write), None)
+    runtime.rules = {key: {"id": key, "version": 1, "configuration": {"chartSymbolId": "TEST"}} for key in ("a", "b")}
+    await runtime.evaluate_price("TEST", 110)
+    await runtime.evaluate_price("TEST", 90)
+    assert saved[0] == saved[1]
+    assert [(key, value) for key, value, _ in saved[1:]] == [("a", 110), ("b", 110), ("a", 90), ("b", 90)]
+    assert saved[-1][-1] - saved[0][-1] == timedelta(milliseconds=1)
+    assert runtime.health()["errors"] == 0
+
+
+@pytest.mark.asyncio
+async def test_price_alert_delivery_preserves_brief_crossing_during_backpressure():
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+    import json
+    from app.services.chart_streams import MarketStreamManager
+
+    class Socket:
+        count = 0
+
+        async def recv(self):
+            self.count += 1
+            if self.count > 101:
+                await asyncio.Event().wait()
+            return json.dumps({"k": dict(t=60000, T=119999, o=90, h=110, l=90, c=110 if self.count == 1 else 90, v=1)})
+
+    @asynccontextmanager
+    async def websocket(url):
+        yield Socket()
+
+    async def resolve(key):
+        return SimpleNamespace(timeframes=["1m"], market="spot", exchange="binance", symbol="BTCUSDT", metadata={})
+
+    async def bars(*args, **kwargs):
+        return SimpleNamespace(bars=[])
+
+    market = MarketStreamManager(SimpleNamespace(http=SimpleNamespace(websocket=websocket)), None, resolve, bars)
+    queue = asyncio.Queue(100)
+    market.subscribe_alert("binance:spot:BTCUSDT", "1m", queue)
+    try:
+        async with asyncio.timeout(3):
+            await asyncio.sleep(0)
+            messages = [await queue.get() for _ in range(103)]
+        assert [row["bar"]["close"] for row in messages if row["type"] == "bar"] == [110] + [90] * 100
+        assert [row["sequence"] for row in messages] == list(range(1, 104))
+    finally:
+        await market.close()
+
+
 def create_alert(service, symbol="binance:usdm:BTCUSDT", **overrides):
     return service.create_alert(ResearchAlertCreateCommand(**{
         "symbol": "BTC/USDT", "name": "BTC price", "metric": "price", "operator": "crosses",

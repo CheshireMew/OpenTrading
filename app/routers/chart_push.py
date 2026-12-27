@@ -7,7 +7,7 @@ from app.domain.chart_workspace import WorkspaceConflict
 from app.contracts.web_push import PushDeviceWrite, PushDeviceState, PushOptions
 from app.contracts.web_push import AlertDeliveryState, AlertDeliveryPage, EmailVerificationRequest, EmailVerificationConfirm, EmailVerificationState
 from app.infra.notifications.alert_delivery import DeliveryFailure
-from app.infra.persistence.web_push_repository import PushDeviceNotFound
+from app.services.push_subscriptions import PushDeviceNotFound
 from app.routers.chart_access import services, workspace_router
 
 
@@ -35,7 +35,7 @@ async def chart_push_state(
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await run_workspace(lambda: service.push.repository.state(device, token))
+        return await service.push.subscriptions.state(device, token)
     except PushDeviceNotFound as exc:
         raise HTTPException(404, "推送订阅不存在") from exc
 
@@ -49,30 +49,8 @@ async def chart_push_save(
     service=Depends(services),
 ):
     response.headers["Cache-Control"] = "no-store"
-    if len({rule.id for rule in body.rules}) != len(body.rules):
-        raise HTTPException(422, "推送规则 ID 不能重复")
     try:
-        # Resolve every symbol before committing the new monitoring snapshot.
-        from app.services.web_push_rules import validate_push_rules
-
-        if any(rule.local for rule in body.rules) and service.push.local_source is None:
-            raise ValueError("本地警报通知来源尚未就绪")
-        await service.push.import_local_events()
-        if any(rule.kind == "technical" for rule in body.rules) and service.push.technical is None:
-            raise ValueError("技术警报后台监测尚未就绪")
-        if any(rule.remote and rule.remote.email for rule in body.rules) and not service.push.mail.ready:
-            raise ValueError("发件邮箱尚未配置")
-        symbols = await validate_push_rules(body, service.market, max_symbols=service.push.max_symbols)
-        return await run_workspace(
-            lambda: service.push.repository.save(
-                device,
-                token,
-                body,
-                max_symbols=service.push.max_symbols,
-                require_email_verification=service.push.require_email_verification,
-                symbols=symbols,
-            )
-        )
+        return await service.push.subscriptions.save(device, token, body)
     except PushDeviceNotFound as exc:
         raise HTTPException(404, "推送订阅不存在") from exc
     except WorkspaceConflict as exc:
@@ -90,7 +68,7 @@ async def chart_push_pause(
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await run_workspace(lambda: service.push.repository.pause(device, token))
+        return await service.push.subscriptions.pause(device, token)
     except PushDeviceNotFound as exc:
         raise HTTPException(404, "推送订阅不存在") from exc
 
@@ -100,7 +78,7 @@ async def chart_push_remove(
     device: str = Path(pattern=r"^[a-fA-F0-9-]{32,36}$"), token=Depends(push_token), service=Depends(services)
 ):
     try:
-        await run_workspace(lambda: service.push.repository.remove(device, token))
+        await service.push.subscriptions.remove(device, token)
     except PushDeviceNotFound as exc:
         raise HTTPException(404, "推送订阅不存在") from exc
     return Response(status_code=204)
@@ -131,7 +109,7 @@ async def chart_alert_email_confirm(
     service=Depends(services),
 ):
     try:
-        return await run_workspace(lambda: service.push.repository.confirm_email(device, token, body.id, body.code))
+        return await service.push.subscriptions.confirm_email(device, token, body.id, body.code)
     except PushDeviceNotFound as exc:
         raise HTTPException(404, "后台警报设备不存在") from exc
     except ValueError as exc:
@@ -150,9 +128,7 @@ async def chart_alert_deliveries(
 ):
     response.headers["Cache-Control"] = "no-store"
     try:
-        return await run_workspace(
-            lambda: service.push.repository.delivery_page(device, token, rule_id=ruleId, before=before, limit=limit)
-        )
+        return await service.push.subscriptions.delivery_page(device, token, rule_id=ruleId, before=before, limit=limit)
     except PushDeviceNotFound as exc:
         raise HTTPException(404, "后台警报设备不存在") from exc
     except ValueError as exc:
@@ -167,7 +143,7 @@ async def chart_alert_delivery_retry(
     service=Depends(services),
 ):
     try:
-        return await run_workspace(lambda: service.push.repository.retry_delivery(device, token, delivery))
+        return await service.push.subscriptions.retry_delivery(device, token, delivery)
     except PushDeviceNotFound as exc:
         raise HTTPException(404, "发送记录不存在或已过期") from exc
     except ValueError as exc:

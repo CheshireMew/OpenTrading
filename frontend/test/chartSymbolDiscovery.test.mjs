@@ -14,10 +14,11 @@ test('the shared symbol dialog completes its catalog when opened and selects a n
       await import('/src/style.css');
       const {marketCatalogApi}=await import('/src/modules/market/api.ts');
       const item=base=>({symbol:base+'/USDT',name:base+'/USDT',asset_class:'crypto',market:'CRYPTO',exchange:'BINANCE',currency:'USDT',aliases:[base]});
-      const catalog=[item('BTC'),...Array.from({length:90},(_,i)=>item('BNBHolder'+i)),item('BNB')];
+      const catalog=[item('BTC'),...Array.from({length:90},(_,i)=>item('BNBHolder'+i)),item('BNB'),
+        {...item('BNB'),symbol:'BNB/BTC',name:'BNB/BTC',currency:'BTC'}];
       const calls=[];marketCatalogApi.getSymbols=async wait=>{calls.push(wait);return wait?[...catalog,item('QQQB')]:catalog};
       const component=(await import('/src/components/SymbolSearchBox.vue')).default, selected=ref('BTC');
-      const app=createApp({setup:()=>()=>h(component,{modelValue:selected.value,outputMode:'base','onUpdate:modelValue':value=>selected.value=value})}).use(i18n);app.mount('#app');
+      const app=createApp({setup:()=>()=>h(component,{modelValue:selected.value,cryptoQuote:'USDT',outputMode:'base','onUpdate:modelValue':value=>selected.value=value})}).use(i18n);app.mount('#app');
       const wait=async check=>{const end=performance.now()+4000;while(!check()){if(performance.now()>end)throw Error('Symbol selection did not settle');await new Promise(r=>setTimeout(r,20))}await nextTick()};
       await wait(()=>calls.length===1);document.querySelector('.symbol-trigger').click();
       await wait(()=>calls.includes(true));
@@ -148,14 +149,17 @@ test('the watchlist picker ranks exact assets before limiting, merges remote mat
       try{
         await enter('bnb');await wait(()=>names().includes('BNB Company')&&!document.querySelector('[role=status]'));
         const first=names().slice(0,3),count=rows().length,labels=rows().slice(0,2).map(row=>row.querySelector('small').textContent);
+        const list=document.querySelector('.symbol-results');list.scrollTop=list.scrollHeight;
+        list.dispatchEvent(new Event('scroll'));await nextTick();const expanded=rows().length;
         await filter('Perpetual');const perpetual=names();
         await filter('All');await enter('bnb-usdt');const pair=names();
         rows()[0].click();await nextTick();
-        return {first,count,labels,perpetual,pair,selected,closed:!document.querySelector('[role=dialog]'),calls};
+        return {first,count,expanded,labels,perpetual,pair,selected,closed:!document.querySelector('[role=dialog]'),calls};
       }finally{app.unmount()}
     `)
     assert.deepEqual(result.first, ['BNB/USDT', 'BNB/USDT', 'BNB Company'])
     assert.equal(result.count, 100)
+    assert.equal(result.expanded, 123)
     assert.deepEqual(result.labels, ['Binance spot', 'Binance perpetual'])
     assert.deepEqual(result.perpetual, ['BNB/USDT'])
     assert.deepEqual(result.pair, ['BNB/USDT', 'BNB/USDT'])

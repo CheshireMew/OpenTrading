@@ -83,36 +83,39 @@ export function useBinanceNavigation(
     return listViewport.value?.querySelector<HTMLElement>(`[data-pair="${CSS.escape(toItemKey(item))}"]`)
   }
   // Keep the selected pair in place even when the compact rows have a different height.
-  function positionRow(item: BinanceMarketRow, offset?: number, focus = false) {
+  function positionRow(item: BinanceMarketRow, screenTop?: number, focus = false) {
     const viewport = listViewport.value
     const row = rowFor(item)
     if (!viewport || !row) return
-    const top = row.getBoundingClientRect().top - viewport.getBoundingClientRect().top
+    const viewportTop = viewport.getBoundingClientRect().top
+    const top = row.getBoundingClientRect().top - viewportTop
+    // The ranking header can wrap or shrink when opening/closing the chart;
+    // keep the row at its old screen position, clamped to the new visible list.
+    const target = screenTop === undefined ? top : screenTop - viewportTop
     const header = viewport.querySelector('thead')?.offsetHeight ?? 0
-    viewport.scrollTop += top - Math.max(header, Math.min(offset ?? top, viewport.clientHeight - row.offsetHeight))
+    viewport.scrollTop += top - Math.max(header, Math.min(target, viewport.clientHeight - row.offsetHeight))
     if (focus) row.querySelector('button')?.focus({ preventScroll: true })
   }
-  function rowOffset(item: BinanceMarketRow) {
-    const row = rowFor(item)
-    if (row && listViewport.value) return row.getBoundingClientRect().top - listViewport.value.getBoundingClientRect().top
+  function rowScreenTop(item: BinanceMarketRow) {
+    return rowFor(item)?.getBoundingClientRect().top
   }
   async function selectRow(item: BinanceMarketRow, focus = true, venue: BinanceInstrument = item) {
-    const offset = chartDialog.value.open ? undefined : rowOffset(item)
+    const screenTop = chartDialog.value.open ? undefined : rowScreenTop(item)
     // Previewing a peer changes the chart, but navigation still starts at the source row.
     const markets = rowMarkets(item)
     const selectionKey = markets.some(m => toItemKey(m) === toItemKey(venue))
       ? undefined : toItemKey(markets.find(isChosen) ?? item)
     if (!isCurrentChart(venue) || chartDialog.value.selectionKey !== selectionKey) openChart(venue, selectionKey)
     await nextTick()
-    if (isSelected(item)) positionRow(item, offset, focus)
+    if (isSelected(item)) positionRow(item, screenTop, focus)
   }
   async function collapseChart() {
     const selected = listRows.value[selectedIndex.value]
-    const offset = selected && rowOffset(selected)
+    const screenTop = selected && rowScreenTop(selected)
     if (sort.value && sort.value.field !== 'price_change_pct') showMetrics.value = true
     closeChart()
     await nextTick()
-    if (selected) positionRow(selected, offset, true)
+    if (selected) positionRow(selected, screenTop, true)
     else listViewport.value?.focus({ preventScroll: true })
   }
   function moveSelection(step: number, focus = false) {

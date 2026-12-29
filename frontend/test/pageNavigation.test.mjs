@@ -686,6 +686,11 @@ test('Binance market keeps the ranked row in view and switches the inline 5m cha
       stub(binanceMarketApi,'getBinanceMarketScores',{items:[],revision:1,pending:150,reset:false,unavailable:[]});
       stub(binanceMarketApi,'getBinanceMarketContractDetail',null);
       await visit('/indicators/binance-market');
+      // Reproduce the taller full-width ranking header seen with some platform
+      // fonts/translations. The compact chart layout removes that height.
+      const headerStyle=document.createElement('style');
+      headerStyle.textContent='.market-workspace:not(.has-chart) #binance-panel-monitor .app-panel-header { min-height: 112px; }';
+      document.head.append(headerStyle);await settle();
       const get=selector=>document.querySelector('.binance-market-page '+selector);
       const rows=()=>[...document.querySelectorAll('#binance-panel-monitor tbody .market-row-clickable')];
       const sort=get('th:nth-child(2) button');sort.click();await settle();sort.click();await settle();
@@ -694,13 +699,14 @@ test('Binance market keeps the ranked row in view and switches the inline 5m cha
       const first=rows()[112];first.scrollIntoView({block:'center'});await settle();
       const priority=()=>requests.getBinanceMarketScores.at(-1)[0].priority?.split(',')||[];
       await wait(()=>priority().includes(first.dataset.pair));
-      const before=first.getBoundingClientRect().top;
+      const before=first.getBoundingClientRect().top,beforeViewportTop=scroller.getBoundingClientRect().top;
       first.click();await settle();
       await wait(()=>priority()[0]===first.dataset.pair);
       const preview=()=>get('.market-chart')?.__vueParentComponent.exposed;
       await wait(()=>preview()?.isReady());await settle();
       const chart=preview().chart.value;
       const left=scroller.getBoundingClientRect(),right=get('.binance-chart-plot').getBoundingClientRect();
+      const headerMoved=Math.abs(scroller.getBoundingClientRect().top-beforeViewportTop)>40;
       const panel=get('[aria-labelledby="binance-chart-dialog-title"]');
       const toolbar=get('.binance-chart-toolbar'),tools=get('.binance-chart-tools');
       const activePeriod=toolbar.querySelector('.binance-periods button[aria-pressed=true]');
@@ -739,9 +745,9 @@ test('Binance market keeps the ranked row in view and switches the inline 5m cha
       get('.is-selected button').focus();await key('Escape');
       const restored=[!!get('.binance-inline-chart'),get('th[aria-sort]').getAttribute('aria-sort'),rows()[113].contains(document.activeElement),
         scroller.scrollTop>0,rows()[113].getBoundingClientRect().bottom<innerHeight,rows().length];
-      return {opened,singleRow,shortcuts,contract,switched,back,venues,restored,errors};
+      return {opened,headerMoved,singleRow,shortcuts,contract,switched,back,venues,restored,errors};
     `)
-    assert.deepEqual(result,{opened:['region',true,true,true,true,true,true,true],contract:['usdm:BTCUSDT','binance:usdm:BTCUSDT',0],
+    assert.deepEqual(result,{opened:['region',true,true,true,true,true,true,true],headerMoved:true,contract:['usdm:BTCUSDT','binance:usdm:BTCUSDT',0],
       singleRow:['5m',true,true,true],
       shortcuts:[[],1,true,'false',['ema','sma','volume'],2,'true','true',['ema','sma'],1,['ema','sma'],1,'false'],
       venues:['spot','usdm','spot','usdm'].map(market=>['binance:'+market+':BTCUSDT',market]),

@@ -1,7 +1,7 @@
 <template>
   <section id="settings-fred" class="app-settings-section">
     <div><h2 class="app-section-title">{{ t('settings.fredSource') }}</h2></div>
-    <div :aria-busy="!!action">
+    <div class="fred-config-content" :aria-busy="!!action">
       <span v-if="action === 'load'" role="status" class="text-sm app-muted">{{ t('settings.loading') }}</span>
       <AppFeedback v-else-if="!config" persistent :message="error" :action-label="t('common.retry')" @action="run('load')" />
       <form v-else class="space-y-3" @submit.prevent="run('save')">
@@ -86,6 +86,11 @@ onBeforeUnmount(() => { draft.value = '' })
 </script>
 
 <style scoped>
+/* Keep the following settings stationary until the credential read finishes.
+   The loading/status/error states must not mount a writable form. */
+.fred-config-content { min-block-size: 8rem; }
+@media(max-width:767px) { .fred-config-content { min-block-size: 9rem; } }
+
 .fred-input {
   @apply w-full border bg-white px-3 py-2 text-sm text-stone-900 outline-none focus:border-emerald-700 dark:border-gray-700 dark:bg-gray-900 dark:text-white;
   border-color: var(--ui-border);

@@ -27,8 +27,9 @@ def _channel(s, m, n, o, h, minute_low, c):
     if n < 5:
         return
     j, ix = m%5, m%240
-    high = max(q[1] for q in rows[-5:])
-    low = min(q[2] for q in rows[-5:])
+    # These five completed minutes are the same window for every phase.
+    high = max(rows[-5][1], rows[-4][1], rows[-3][1], rows[-2][1], h)
+    low = min(rows[-5][2], rows[-4][2], rows[-3][2], rows[-2][2], minute_low)
     mid = (high+low)/2
     width = high-low
     k = n//5
@@ -89,8 +90,9 @@ def update(s, m, o, h, minute_low, c, refs):
         s["don_ema"] = s.get("don_ema", c) + EMA200*(c-s.get("don_ema", c))
     if refs:
         s["refs"] = list(refs)
-        fast, medium, slow = [(c > px)-(c < px) for px in refs]
-        vote = medium if medium in (fast, slow) else 0
+        fast, middle, slow = refs
+        medium = (c > middle) - (c < middle)
+        vote = medium if medium * (c - fast) > 0 or medium * (c - slow) > 0 else 0
         direction = medium if medium*(c-s["ema"]) > 0 else 0
         if s["vote"] != vote:
             s.update(vote=vote, vote_start=m)

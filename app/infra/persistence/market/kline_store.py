@@ -42,14 +42,16 @@ class KlineStore:
         if limit <= 0:
             return LocalRead([], {})
         with self.database_runtime.session_scope() as session:
-            direct = self._exact(session, symbol, timeframe, None, end_ts - 1, limit=limit)
+            origins = {}
+            direct = self._exact(session, symbol, timeframe, None, end_ts - 1, limit=limit, origins=origins)
             if len(direct) >= limit:
                 # There are already enough real candles. Only a newer bar or a
                 # hole inside this tail can change the answer; smaller periods
                 # outside that window cannot displace any returned candle.
                 first = min(int(row[0]) for row in direct)
                 rows = self._fill_from_smaller(session, symbol, timeframe, first, end_ts - 1, direct)
-                return self._local(session, symbol, timeframe, first, end_ts - 1, rows[-limit:], direct, limit=limit)
+                return self._local(session, symbol, timeframe, first, end_ts - 1, rows[-limit:], direct,
+                                   limit=limit, direct_origins=origins)
             merged = {int(row[0]): row for row in direct}
             duration = timeframe_to_milliseconds(timeframe)
             for source in synthesis_sources(symbol, timeframe):
@@ -72,7 +74,7 @@ class KlineStore:
                     before = first - 1
             tail = [merged[t] for t in sorted(merged)[-limit:]]
             return self._local(session, symbol, timeframe, tail[0][0] if len(tail) == limit else 0,
-                               end_ts - 1, tail, direct, limit=limit)
+                               end_ts - 1, tail, direct, limit=limit, direct_origins=origins)
 
     def _local(self, session, symbol, timeframe, start, end, rows, direct, *, persistent_only=False, **options):
         runtime = self.database_runtime
@@ -88,10 +90,11 @@ class KlineStore:
 
     def read_with_sources(self, symbol, timeframe, start_ts, end_ts, *, audit=True, persistent_only=False):
         with self.database_runtime.session_scope() as session:
-            direct = self._exact(session, symbol, timeframe, start_ts, end_ts)
+            origins = {}
+            direct = self._exact(session, symbol, timeframe, start_ts, end_ts, origins=origins)
             rows = self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, direct)
             return self._local(session, symbol, timeframe, start_ts, end_ts, rows, direct,
-                               audit=audit, persistent_only=persistent_only)
+                               audit=audit, persistent_only=persistent_only, direct_origins=origins)
 
     def equity_snapshot(self, ticker, first_date, last_date, closed_at):
         """Read one Yahoo daily vintage. Never splice differently split-adjusted prices."""
@@ -118,9 +121,37 @@ class KlineStore:
     def get_range(self, symbol: str, timeframe: str, start_ts: int, end_ts: int) -> list[list[float]]:
         return self.range_with_sources(symbol, timeframe, start_ts, end_ts).rows
 
+    def get_minute_closes(self, symbol: str, windows: list[tuple[int, int]]) -> dict[int, float]:
+        """Read disjoint [start, end) windows together. Recheck revisions on every call."""
+        if not windows:
+            return {}
+        windows = sorted(windows)
+        if any(a >= b or a % 60_000 or b % 60_000 for a, b in windows) or any(
+            right > left for (_, right), (left, _) in zip(windows, windows[1:])
+        ):
+            raise ValueError("分钟参考价区间须对齐且互不重叠")
+        with self.database_runtime.session_scope() as session:
+            hot = session.execute(select(Kline.timestamp, Kline.close).where(
+                Kline.symbol == symbol, Kline.timeframe == "1m", Kline.finalized.is_(True),
+                or_(*(Kline.timestamp.between(a, b - 1) for a, b in windows))
+            )).all()
+            cold = self.archive.read(session, symbol, "1m", windows[0][0], windows[-1][1] - 1,
+                                     windows=windows, closes_only=True)
+            result = {t: close for t, close, _ in cold}
+            result.update(hot)
+            for a, b in windows:
+                if all(t in result for t in range(a, b, 60_000)):
+                    continue
+                # Preserve the normal supplementary source policy for incomplete windows.
+                direct = self._exact(session, symbol, "1m", a, b - 1)
+                page = self._local(session, symbol, "1m", a, b - 1, direct, direct)
+                result.update((r[0], r[4]) for r in page.rows)
+            return result
+
     def range_with_sources(self, symbol, timeframe, start_ts, end_ts):
         with self.database_runtime.session_scope() as session:
-            cached_klines = self._exact(session, symbol, timeframe, start_ts, end_ts)
+            origins = {}
+            cached_klines = self._exact(session, symbol, timeframe, start_ts, end_ts, origins=origins)
 
             if symbol == "BTC/USDT" and timeframe == "1d" and start_ts < settings.BTC_EARLY_HISTORY_CUTOFF_TS:
                 early_in_db = (
@@ -144,9 +175,10 @@ class KlineStore:
                         logger.info(f"早期 BTC 历史代理数据已写入 DB: {len(early_history)} 条 (含合成区间)")
                         cached_klines = self._exact(session, symbol, timeframe, start_ts, end_ts)
             rows = self._fill_from_smaller(session, symbol, timeframe, start_ts, end_ts, cached_klines)
-            return self._local(session, symbol, timeframe, start_ts, end_ts, rows, cached_klines)
+            return self._local(session, symbol, timeframe, start_ts, end_ts, rows, cached_klines,
+                               direct_origins=origins)
 
-    def _exact(self, session, symbol, timeframe, start, end, *, limit=None, windows=None):
+    def _exact(self, session, symbol, timeframe, start, end, *, limit=None, windows=None, origins=None):
         query = session.query(Kline.timestamp, Kline.open, Kline.high, Kline.low, Kline.close, Kline.volume).filter(
             Kline.symbol == symbol, Kline.timeframe == timeframe, Kline.timestamp <= end, Kline.finalized.is_(True)
         )
@@ -160,7 +192,11 @@ class KlineStore:
         # between the two reads can create overlap, but cannot create a gap.
         hot = [list(row) for row in query.all()]
         cold_start = max(start or 0, min(int(r[0]) for r in hot)) if limit and len(hot) == limit else start
-        cold = self.archive.read(session, symbol, timeframe, cold_start, end, limit=limit, windows=windows)
+        cold = self.archive.read(session, symbol, timeframe, cold_start, end, limit=limit, windows=windows,
+                                 origins=origins)
+        if origins:
+            for row in hot:
+                origins.pop(row[0], None)
         merged = {int(row[0]): list(row[:6]) for row in cold}
         merged.update({int(row[0]): row for row in hot})
         rows = [merged[t] for t in sorted(merged)]

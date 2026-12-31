@@ -133,6 +133,28 @@ class StrategyComparisonRuntime:
                 await run_database(lambda: self.repository.record_error(message))
                 raise
 
+    def _minute_references(self, closed):
+        if not closed:
+            return []
+        offsets = [d * DAY * M for d in MOMENTUM_DAYS]
+        windows = [(closed[0].time - delta, closed[-1].time + M - delta) for delta in offsets]
+        read = getattr(self.minute_store, "get_minute_closes", None)
+        if read is not None:
+            prices = read("BTC/USDT", windows)
+        else:
+            prices = {}
+            for left, right in windows:
+                rows = self.minute_store.get_range("BTC/USDT", "1m", left, right - 1)
+                if len(rows) != len(closed) or any(r[0] != left + i*M for i, r in enumerate(rows)):
+                    raise ValueError("BTC动量参考分钟线不连续")
+                prices.update((r[0], r[4]) for r in rows)
+        if len(prices) != len(offsets) * len(closed):
+            raise ValueError("BTC动量参考分钟线不连续")
+        try:
+            return [[prices[bar.time - delta] for delta in offsets] for bar in closed]
+        except KeyError as exc:
+            raise ValueError("BTC动量参考分钟线不连续") from exc
+
     async def _minutes(self, engine, version):
         if self.minute_store is None:
             raise ValueError("缺少分钟行情存储")
@@ -142,17 +164,12 @@ class StrategyComparisonRuntime:
             data = await self.market.bars(SYMBOL, "1m", limit=1000, start=start, end=now)
             if not data.bars or not data.observed_at or not -5000 <= now-data.observed_at <= 120000:
                 raise ValueError("BTC分钟行情暂不可用")
-            _check_page(data.bars, start, M, now)
+            # A delayed response must not confirm a candle the feed still saw open.
+            confirmed_through = min(now, data.observed_at)
+            _check_page(data.bars, start, M, confirmed_through)
             closed = [b for b in data.bars if b.closed and b.closeTime<=now]
             def replay_page():
-                refs = {}
-                if closed:
-                    for day in MOMENTUM_DAYS:
-                        delta = day*DAY*M
-                        rows = self.minute_store.get_range("BTC/USDT","1m",start-delta,closed[-1].time-delta)
-                        if len(rows)!=len(closed) or any(r[0]+delta!=b.time for r,b in zip(rows,closed)):
-                            raise ValueError("BTC动量参考分钟线不连续")
-                        refs[day] = rows
+                refs = self._minute_references(closed)
                 points = []
                 for j,b in enumerate(data.bars):
                     complete = b.closed and b.closeTime<=now
@@ -162,8 +179,8 @@ class StrategyComparisonRuntime:
                     if at < engine.state["observed_at"]:
                         raise ValueError("BTC分钟报价早于跟踪进度")
                     engine.process_minute([b.time,b.open,b.high,b.low,b.close,b.volume],
-                        [refs[d][j][4] for d in MOMENTUM_DAYS] if complete else None,
-                        closed=complete,observed_at=at)
+                        refs[j] if complete else None,
+                        closed=complete,observed_at=confirmed_through if complete else at)
                     points.append(self.repository.sample(engine))
                 self.repository.commit(version,engine,points)
             await run_database(replay_page)

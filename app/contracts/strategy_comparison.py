@@ -71,6 +71,7 @@ class ComparisonFill(BaseModel):
     reason: Literal["entry", "signal", "stop", "tracking_stopped", "zone_failure", "opposite_pattern"]
     realized_pnl: float | None
     equity: float
+    supplement_exchange: str | None = None
 
 
 class ComparisonFills(BaseModel):
@@ -99,3 +100,5 @@ class ComparisonHistory(BaseModel):
     accounts: list[ComparisonAccount]
     points: list[ComparisonCurvePoint]
     fills: list[ComparisonFill]
+    supplement_bars: dict[str, int] | None = None
+    supplement_fills: list[ComparisonFill] = []

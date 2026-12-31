@@ -52,6 +52,46 @@ def move(runtime, batch_size=3):
     return archive_batch(runtime, cutoff_ts=START + 86_400_000, batch_size=batch_size)
 
 
+def test_minute_close_windows_keep_sources_and_follow_hot_and_cold_corrections(installed_database_runtime):
+    runtime = installed_database_runtime
+    store = KlineStore(database_runtime=runtime)
+    symbol, minute = "BTC/USDT", 60_000
+    rows = candles(7, minute)
+    assert store.archive_missing(symbol, "1m", rows, provenance=dict(
+        source="okx", target=symbol, cross_venue_supplement=True)) == 7
+    windows = [(START+5*minute, START+7*minute), (START, START+2*minute)]
+    expected = {rows[i][0]: rows[i][4] for i in (0, 1, 5, 6)}
+    assert store.get_minute_closes(symbol, windows) == expected
+    page = store.range_with_sources(symbol, "1m", START, START+6*minute)
+    assert page.rows == rows and page.sources == {"cross:okx": 7}
+    corrected = list(rows[0])
+    corrected[4] = 106.
+    store.save(symbol, "1m", [corrected])
+    expected[START] = corrected[4]
+    for archived in (False, True):
+        if archived:
+            assert move(runtime) == 1
+        assert store.get_minute_closes(symbol, windows) == expected
+        page = store.read_with_sources(symbol, "1m", START, START+minute)
+        assert page.rows == [corrected, rows[1]]
+        assert page.origins == {START: "shared", START+minute: "cross:okx"}
+
+
+def test_minute_close_projection_does_not_revive_masked_rows(installed_database_runtime):
+    runtime = installed_database_runtime
+    store = KlineStore(database_runtime=runtime)
+    row = candles(1)[0]
+    store.save("BTC/USDT", "1m", [row])
+    move(runtime)
+    window = [(START, START+60_000)]
+    assert store.get_minute_closes("BTC/USDT", window) == {START: row[4]}
+    with runtime.session_scope() as session:
+        session.add(Kline(symbol="BTC/USDT", timeframe="1m", timestamp=START, open=101., high=110.,
+                          low=90., close=105., volume=1., finalized=False))
+    move(runtime)
+    assert store.get_minute_closes("BTC/USDT", window) == {}
+
+
 def test_archive_preserves_exact_values_flags_and_normal_queries(installed_database_runtime):
     runtime = installed_database_runtime
     store = KlineStore(database_runtime=runtime)

@@ -561,6 +561,10 @@ def test_history_reads_match_seven_profiles_and_never_activate_tracking(installe
         result = response.json()
         assert result['recipe_version'] == VERSION
         assert result['timeframe'] == "1m"
+        assert result["supplement_bars"] == {"okx": 7941, "gate": 156, "kucoin": 91}
+        assert [(f["sequence"], f["supplement_exchange"], f["price"]) for f in result["supplement_fills"]] == [
+            (1194, "okx", 10096.5), (1620, "okx", 45444.7)]
+        assert len(result["fills"]) == 30
         assert [a['id'] for a in result['accounts']] == list(KEYS)
         assert result['bars'] == (result['end']-result['start'])//M
         assert result['points'][-1]['time'] == result['end']

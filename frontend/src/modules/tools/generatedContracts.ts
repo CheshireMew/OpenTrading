@@ -36,6 +36,8 @@ export interface ComparisonHistory {
   accounts: Array<ComparisonAccount>
   points: Array<ComparisonCurvePoint>
   fills: Array<ComparisonFill>
+  supplement_bars?: { [key: string]: number } | null
+  supplement_fills?: Array<ComparisonFill>
 }
 
 export interface ComparisonFills {
@@ -163,6 +165,7 @@ export interface ComparisonFill {
   reason: "entry" | "signal" | "stop" | "tracking_stopped" | "zone_failure" | "opposite_pattern"
   realized_pnl: number | null
   equity: number
+  supplement_exchange?: string | null
 }
 
 export interface DCAHistoryPointResponse {

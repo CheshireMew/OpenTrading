@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 from app.domain.strategy_comparison import ForwardComparison
-from app.domain.comparison_seven import KEYS as SLEEVES
+from app.domain.comparison_seven import KEYS as SLEEVES, SevenComparison
 from app.infra.db.schema import StrategyComparisonPoint, StrategyComparisonFill
 
 
@@ -14,6 +14,9 @@ class ComparisonConflict(ValueError):
 
 
 def sample(engine: ForwardComparison, *, sleeves=None, at=None):
+    if isinstance(engine, SevenComparison):
+        values = engine.equities(SLEEVES if sleeves is None else sleeves)
+        return dict(time=engine.state["observed_at"] if at is None else at, **values)
     return dict(
         time=engine.state["observed_at"] if at is None else at,
         **{a["id"]: a["equity"] for a in engine.snapshot() if sleeves is None or a["id"] in sleeves},

@@ -23,6 +23,13 @@ def _read(path: str, mtime_ns: int):
             or tuple(a["id"] for a in result["accounts"]) != KEYS
             or any(a["initial_equity"] != initial(a["id"]) for a in result["accounts"])):
         raise ValueError("历史回测版本需要更新")
+    # Older snapshots could record an intraminute stop before another sleeve's
+    # open. Normalize the in-memory history only, never the forward ledger.
+    fills = result["fills"]
+    fills.sort(key=itemgetter("time", "sequence"))
+    for sequence, fill in enumerate(fills, 1):
+        fill["sequence"] = sequence
+    result["supplement_fills"] = [f for f in fills if f.get("supplement_exchange")]
     return result
 
 

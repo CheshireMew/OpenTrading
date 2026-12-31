@@ -202,10 +202,13 @@ def merge_local(
     audit=False,
     lower_read=None,
     direct_times=None,
+    direct_origins=None,
 ):
     """Inclusive open times, like KlineStore. Closed, identical market and period only."""
     merged = {int(row[0]): row for row in primary}
     origins = {t: "shared" if direct_times is None or t in direct_times else "shared.aggregate" for t in merged}
+    if direct_origins:
+        origins.update((t, source) for t, source in direct_origins.items() if t in merged)
     result = LocalRead(primary, origins, Counter(origins.values()))
     scope = identity(symbol, default_exchange)
     if root is None or not scope or end < start:

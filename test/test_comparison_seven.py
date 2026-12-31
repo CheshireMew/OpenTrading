@@ -29,6 +29,110 @@ def seed():
     return SevenComparison.seed(START, PRICE, rows)
 
 
+def test_open_fills_precede_range_stops_even_across_a_checkpoint(seed):
+    base = SevenComparison(seed.state)
+    base._enter("momentum", 1, PRICE, START, 1000.)
+    base.state["accounts"]["ema20_5m"]["pending"] = dict(kind="entry", side=-1, distance=None)
+    base.state["clocks"]["channel"]["entry"] = START // M
+    row = [START, PRICE, PRICE+1, PRICE-1200, PRICE, 1.]
+    whole, partial = SevenComparison(base.state), SevenComparison(base.state)
+    whole.process_minute(row, [PRICE]*3)
+    partial.process_minute(candle(START), None, closed=False, observed_at=START+1)
+    resumed = restore_comparison(json.loads(json.dumps(partial.state)))
+    resumed.process_minute(row, [PRICE]*3, observed_at=START+M)
+    assert [(x["sequence"], x["time"], x["sleeve"], x["reason"], x["price"]) for x in whole.fills] == [
+        (3, START, "ema20_5m", "entry", PRICE),
+        (4, START+M-1, "momentum", "stop", PRICE-1000),
+    ]
+    assert whole.fills == partial.fills + resumed.fills
+    assert resumed.state == whole.state
+    expected = {a["id"]: a["equity"] for a in whole.snapshot()}
+    assert StrategyComparisonRepository.sample(whole) == dict(time=START+M-1, **expected)
+    assert StrategyComparisonRepository.sample(whole, sleeves=["momentum"], at=START+M) == dict(
+        time=START+M, momentum=expected["momentum"])
+
+
+def test_early_confirmation_is_atomic_and_does_not_trigger_future_stop(seed):
+    engine = SevenComparison(seed.state)
+    engine._enter("momentum", 1, PRICE, START, 1000.)
+    row = [START, PRICE, PRICE+1, PRICE-1200, PRICE, 1.]
+    for observed in (START+1, START+M-1):
+        before = json.dumps([engine.state, engine.fills])
+        with pytest.raises(ValueError, match="未收盘"):
+            engine.process_minute(row, [PRICE]*3, observed_at=observed)
+        assert json.dumps([engine.state, engine.fills]) == before
+        engine.process_minute(candle(START), None, closed=False, observed_at=observed)
+        assert engine.state["through"] == START-M
+    engine.process_minute(row, [PRICE]*3, observed_at=START+M)
+    engine.process_minute(row, [PRICE]*3, observed_at=START+2*M)
+    assert [f["reason"] for f in engine.fills] == ["entry", "stop"]
+    assert engine.state["through"] == START
+
+
+def test_stopped_seven_ignores_open_and_closed_minutes_after_restart(seed):
+    engine = SevenComparison(seed.state)
+    engine.state["clocks"].update(entry=1, vote=1, vote_start=START//M-500)
+    engine.stop(at=START)
+    before = json.dumps(engine.state)
+    for candidate in (engine, restore_comparison(json.loads(before))):
+        fills = list(candidate.fills)
+        candidate.process_minute(candle(START), None, closed=False, observed_at=START+1)
+        candidate.process_minute(candle(START), [PRICE]*3)
+        candidate.stop(at=START+M)
+        assert candidate.fills == fills and json.dumps(candidate.state) == before
+        assert all(a["quantity"] == 0 for a in candidate.snapshot())
+
+
+@pytest.mark.asyncio
+async def test_feed_observed_before_close_cannot_confirm_a_minute_on_late_delivery(seed):
+    class Market:
+        async def bars(self, *args, **kwargs):
+            bar = SimpleNamespace(time=START, closeTime=START+M, closed=True)
+            return SimpleNamespace(bars=[bar], observed_at=START+M-1)
+
+    runtime = StrategyComparisonRuntime(None, Market(), minute_store=object(), clock=lambda: START+M+1)
+    engine = SevenComparison(seed.state)
+    with pytest.raises(ValueError, match="尚未确认"):
+        await runtime._minutes(engine, 1)
+    assert engine.state == seed.state and not engine.fills
+
+
+def test_minute_reference_windows_are_batched_and_checked():
+    bars = [SimpleNamespace(time=START+i*M) for i in range(2)]
+    offsets = [d*DAY*M for d in (15, 30, 90)]
+    prices = {bar.time-d: PRICE+10*i+j for i, d in enumerate(offsets) for j, bar in enumerate(bars)}
+    calls = []
+
+    def read(symbol, windows):
+        calls.append((symbol, windows))
+        return prices
+
+    runtime = StrategyComparisonRuntime(None, None, minute_store=SimpleNamespace(get_minute_closes=read))
+    assert runtime._minute_references([]) == []
+    assert runtime._minute_references(bars) == [[PRICE, PRICE+10, PRICE+20], [PRICE+1, PRICE+11, PRICE+21]]
+    assert calls == [("BTC/USDT", [(START-d, START-d+2*M) for d in offsets])]
+    prices[START] = prices.pop(START-offsets[0])
+    with pytest.raises(ValueError, match="参考分钟线不连续"):
+        runtime._minute_references(bars)
+
+
+def test_history_supplement_minute_boundaries():
+    import pandas as pd
+    from scripts.build_seven_comparison_history import supplement_metadata
+
+    frame = pd.DataFrame(dict(timestamp=[START+i*M for i in range(5)],
+                              source=["cross:okx", "cross:okx", "shared", "cross:gate", "cross:okx"]))
+    fills = [dict(time=START+2*M-1), dict(time=START+2*M), dict(time=START+3*M)]
+    meta = supplement_metadata(frame, fills)
+    assert meta["supplement_bars"] == {"okx": 3, "gate": 1}
+    assert meta["supplement_ranges"] == [
+        dict(exchange="okx", start=START, end=START+2*M),
+        dict(exchange="gate", start=START+3*M, end=START+4*M),
+        dict(exchange="okx", start=START+4*M, end=START+5*M),
+    ]
+    assert [f.get("supplement_exchange") for f in fills] == ["okx", None, "gate"]
+
+
 def test_pattern_reinvests_after_wins_and_losses_with_original_stops(seed):
     engine = SevenComparison(seed.state)
     balance = INITIAL

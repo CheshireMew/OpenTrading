@@ -15,6 +15,14 @@
       </header>
       <div class="strategy-context"><span>BTC/USDT</span><span>{{ fixedPattern ? t('strategyComparison.fixedInitial') : t('strategyComparison.initial', { amount: number(status?.initial_equity ?? 100000, 0) }) }}</span><span>{{ t('strategyComparison.fee') }}</span><span v-if="mode === 'live' && status?.price && !clocksDiffer">BTC {{ number(status.price) }} USDT</span><span v-if="mode === 'history' && history">{{ t(history.timeframe === '1m' ? 'strategyComparison.minuteBars' : 'strategyComparison.historyBars', { count: history.bars.toLocaleString(locale) }) }}</span></div>
       <AppFeedback persistent :message="error" :action-label="t('common.retry')" :action-disabled="loading || busy" @action="refresh" />
+      <details v-if="mode === 'history' && supplementSources" class="strategy-rules">
+        <summary>{{ t('strategyComparison.supplementSources', { sources: supplementSources }) }}</summary>
+        <p v-if="history?.supplement_fills?.length">{{ t('strategyComparison.supplementTrades') }}</p>
+        <p v-for="fill in history?.supplement_fills" :key="fill.sequence">
+          {{ formatDateTime(fill.time) }} · {{ t(`strategyComparison.names.${fill.sleeve}`) }} ·
+          {{ action(fill) }} · {{ number(fill.price) }} USDT · {{ venueName(fill.supplement_exchange) }}
+        </p>
+      </details>
       <div v-if="mode === 'live' && confirmStop" class="strategy-stop-confirm" role="alert"><span>{{ t('strategyComparison.stopConfirm') }}</span><button class="app-button-secondary" :disabled="busy" @click="confirmStop = false">{{ t('strategyComparison.cancel') }}</button><button class="app-button-primary" :disabled="busy" @click="stop">{{ t(busy ? 'strategyComparison.stopping' : 'strategyComparison.stop') }}</button></div>
       <AppFeedback :message="mode === 'live' ? status?.last_error || (stale ? t('strategyComparison.stale') : '') : ''" kind="warning" />
       <div :id="`comparison-panel-${mode}`" class="strategy-mode-panel" role="tabpanel" :aria-labelledby="`comparison-tab-${mode}`" :aria-busy="loading">
@@ -59,7 +67,7 @@
           <div v-if="!fills.length" class="strategy-no-fills">{{ t('strategyComparison.noTrades') }}</div>
           <div v-else class="strategy-table-scroll"><table class="strategy-table">
             <thead><tr><th>{{ t('strategyComparison.time') }}</th><th>{{ t('strategyComparison.strategy') }}</th><th>{{ t('strategyComparison.action') }}</th><th>{{ t('strategyComparison.price') }}</th><th>{{ t('strategyComparison.quantity') }}</th><th>{{ t('strategyComparison.fees') }}</th><th>{{ t('strategyComparison.realized') }}</th></tr></thead>
-            <tbody><tr v-for="fill in fills" :key="fill.sequence"><td>{{ formatDateTime(fill.time) }}</td><td>{{ (fill.sleeve === 'supertrend' && seven ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${fill.sleeve}`)) }}</td><td>{{ action(fill) }}</td><td>{{ number(fill.price) }}</td><td>{{ number(fill.quantity, 6) }} BTC</td><td>{{ number(fill.fee) }}</td><td :class="sign(fill.realized_pnl)">{{ fill.realized_pnl === null ? '—' : number(fill.realized_pnl) }}</td></tr></tbody>
+            <tbody><tr v-for="fill in fills" :key="fill.sequence"><td>{{ formatDateTime(fill.time) }}</td><td>{{ (fill.sleeve === 'supertrend' && seven ? t('strategyComparison.superMomentum') : t(`strategyComparison.names.${fill.sleeve}`)) }}</td><td>{{ action(fill) }}</td><td>{{ number(fill.price) }} <small v-if="fill.supplement_exchange">{{ venueName(fill.supplement_exchange) }}</small></td><td>{{ number(fill.quantity, 6) }} BTC</td><td>{{ number(fill.fee) }}</td><td :class="sign(fill.realized_pnl)">{{ fill.realized_pnl === null ? '—' : number(fill.realized_pnl) }}</td></tr></tbody>
           </table></div>
         </section>
       </div>
@@ -98,6 +106,11 @@ const liveCurve = ref<ComparisonCurvePoint[]>([])
 const liveFills = ref<ComparisonFill[]>([])
 const detailPoints = ref<ComparisonCurvePoint[]>([])
 const history = ref<ComparisonHistory | null>(null)
+const venues: Record<string, string> = { okx: 'OKX', gate: 'Gate', kucoin: 'KuCoin' }
+const venueName = (id?: string | null) => id ? venues[id] ?? id.toUpperCase() : ''
+const supplementSources = computed(() => Object.entries(history.value?.supplement_bars ?? {})
+  .sort((a, b) => b[1] - a[1])
+  .map(([id, count]) => `${venueName(id)} ${count.toLocaleString(locale.value)}`).join(' · '))
 const status = computed<ComparisonStatus | null>(() => {
   if (mode.value === 'live') return liveStatus.value
   const h = history.value

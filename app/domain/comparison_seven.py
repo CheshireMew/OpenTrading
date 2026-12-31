@@ -106,6 +106,12 @@ class SevenComparison(ForwardComparison):
                 r["name"] = "超级趋势＋动量退出"
         return rows
 
+    def equities(self, sleeves=KEYS):
+        """Value the shared quote without building the account display models."""
+        price = self.state["price"]
+        accounts = self.state["accounts"]
+        return {key: equity(accounts[key], price) for key in sleeves if key in accounts}
+
     def order_stop(self, account):
         return account["stop"] if account["quantity"] else None
 
@@ -256,6 +262,8 @@ class SevenComparison(ForwardComparison):
                 self._enter(key, direction, price, t, distance)
 
     def stop(self, *, at):
+        if self.state["stopped_at"] is not None:
+            return
         super().stop(at=at)
         clock = self.state["clocks"]
         clock["delays"].clear()
@@ -264,10 +272,16 @@ class SevenComparison(ForwardComparison):
 
     def process_minute(self, row, refs, *, closed=True, observed_at=None):
         s = self.state
+        if s["stopped_at"] is not None:
+            return
         t, o, h, low, c, _ = row
         if t <= s["through"]:
             return
         check_bar(row, s["through"]+M)
+        # A historical row without an observation clock is already finalized.
+        # The last millisecond is the execution stamp, not the confirmation clock.
+        if closed and observed_at is not None and not observed_at >= t + M:
+            raise ValueError("不能提前确认未收盘的 BTC 分钟行情")
         at = t+M-1 if closed else observed_at
         if at is None or not t <= at < t+M or at < s["observed_at"]:
             raise ValueError("分钟行情观察时刻无效")
@@ -276,12 +290,18 @@ class SevenComparison(ForwardComparison):
         fresh = s["current_open"] != t
         s["current_open"] = t
         if t >= s["started_at"]:
+            accounts = s["accounts"]
+            # Emit all open fills before any stop inferred from the minute range.
+            # This also preserves the sequence when we checkpoint after the open.
+            if fresh:
+                for k in PROFILES:
+                    a = accounts[k]
+                    if a["quantity"] or a["pending"] or k in ("donchian", "momentum", EMA):
+                        self._open_minute(k, a, t, o, 1e-12 if k == EMA else 0.)
             for k in PROFILES:
-                a = s["accounts"][k]
-                eps = 1e-12 if k == EMA else 0.
-                if fresh:
-                    self._open_minute(k, a, t, o, eps)
+                a = accounts[k]
                 if a["quantity"]:
+                    eps = 1e-12 if k == EMA else 0.
                     stop = a["stop"]
                     long = a["quantity"] > 0
                     if (low <= stop*(1+eps) if long else h >= stop*(1-eps)):

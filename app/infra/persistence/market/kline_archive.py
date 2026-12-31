@@ -47,6 +47,31 @@ def _verified_file(path: str, size: int, mtime_ns: int, file_hash: str) -> bool:
     return True
 
 
+@lru_cache(maxsize=16)
+def _close_columns(path: Path, size: int, mtime_ns: int, file_hash: str):
+    """Only immutable, verified segments of at most 65,536 rows (about 17 MiB total)."""
+    with pq.ParquetFile(path) as file:
+        if file.schema_arrow.remove_metadata() != SCHEMA:
+            raise RuntimeError(f"Unsupported K-line archive schema: {path}")
+        table = file.read(columns=["timestamp", "close", "finalized"], use_threads=False)
+    if any(column.null_count for column in table.columns):
+        raise RuntimeError(f"Incomplete K-line archive: {path}")
+    stamps, prices, flags = (column.to_numpy() for column in table.columns)
+    if (stamps[1:] < stamps[:-1]).any():
+        raise RuntimeError(f"Unordered K-line archive: {path}")
+    return stamps, prices, flags
+
+
+def _supplement_source(metadata):
+    source = metadata.get(b"source", b"").decode()
+    if source.startswith("cross:"):
+        return source
+    if metadata.get(b"cross_venue_supplement") == b"1":
+        venue = metadata.get(b"source_exchange", b"").decode() or source
+        if venue:
+            return f"cross:{venue}"
+
+
 class KlineArchive:
     def __init__(self, runtime):
         self.root = getattr(runtime, "archive_root", None)
@@ -114,7 +139,7 @@ class KlineArchive:
 
     @staticmethod
     def read_path(path: Path, *, start: int | None = None, end: int | None = None,
-                  finalized_only: bool = False, windows=None) -> list[tuple]:
+                  finalized_only: bool = False, windows=None, metadata=None) -> list[tuple]:
         filters = []
         if start is not None:
             filters.append(("timestamp", ">=", start))
@@ -127,7 +152,9 @@ class KlineArchive:
         table = pq.ParquetFile(path).read() if not filters else pq.read_table(path, filters=filters)
         if table.schema.remove_metadata() != SCHEMA:
             raise RuntimeError(f"Unsupported K-line archive schema: {path}")
-        columns = [table[name].to_pylist() for name in FIELDS]
+        if metadata is not None:
+            metadata.update(table.schema.metadata or {})
+        columns = [col.to_pylist() if col.null_count else col.to_numpy().tolist() for col in table.columns]
         return list(zip(*columns))
 
     def _segment_path(self, segment):
@@ -137,11 +164,22 @@ class KlineArchive:
             raise RuntimeError(f"K-line archive size mismatch: {path}")
         return path
 
-    def read_segment(self, segment, *, start=None, end=None, finalized_only=False, windows=None):
+    def read_segment(self, segment, *, start=None, end=None, finalized_only=False, windows=None,
+                     metadata=None, closes_only=False):
         path = self._segment_path(segment)
         info = path.stat()
         _verified_file(str(path), info.st_size, info.st_mtime_ns, segment.file_sha256)
-        return self.read_path(path, start=start, end=end, finalized_only=finalized_only, windows=windows)
+        if (closes_only and windows and not finalized_only and metadata is None
+                and start is not None and end is not None and segment.row_count <= 65_536):
+            stamps, prices, flags = _close_columns(path, info.st_size, info.st_mtime_ns, segment.file_sha256)
+            rows = []
+            for left, right in windows:
+                lo, hi = stamps.searchsorted([max(start, left), min(end + 1, right)])
+                rows.extend(zip(stamps[lo:hi].tolist(), prices[lo:hi].tolist(), flags[lo:hi].tolist()))
+            return rows
+        rows = self.read_path(path, start=start, end=end, finalized_only=finalized_only, windows=windows,
+                              metadata=metadata)
+        return [(r[0], r[4], r[6]) for r in rows] if closes_only else rows
 
     def _coverage_flags(self, segment):
         for stamps, final in self._coverage_batches(segment):
@@ -226,7 +264,8 @@ class KlineArchive:
         return list(summaries.values())
 
     def read(self, session, symbol: str, timeframe: str, start: int | None, end: int,
-             *, finalized_only: bool = True, limit: int | None = None, windows=None) -> list[tuple]:
+             *, finalized_only: bool = True, limit: int | None = None, windows=None,
+             origins=None, closes_only=False) -> list[tuple]:
         statement = select(KlineArchiveSegment).where(
             KlineArchiveSegment.symbol == symbol, KlineArchiveSegment.timeframe == timeframe,
             KlineArchiveSegment.first_timestamp <= end,
@@ -247,18 +286,30 @@ class KlineArchive:
             segments = [s for s in segments if s.finalized_count or any(
                 s.first_timestamp <= old.last_timestamp and s.last_timestamp >= old.first_timestamp
                 for old in confirmed)]
-        found, versions = {}, {}
+        found, versions, sources = {}, {}, {}
         for segment in segments:
             if limit:
-                valid = sorted(t for t, row in found.items() if not finalized_only or row[6])
+                valid = sorted(t for t, row in found.items() if not finalized_only or row[-1])
                 if len(valid) >= limit and segment.last_timestamp < valid[-limit]:
                     break
             version = (segment.archived_at, segment.id)
             spans = [(a, b) for a, b in windows if a <= segment.last_timestamp and b > segment.first_timestamp] if windows else None
-            for row in self.read_segment(segment, start=start, end=end, **({'windows': spans} if spans else {})):
+            metadata = {} if origins is not None else None
+            rows = self.read_segment(segment, start=start, end=end, windows=spans,
+                                     metadata=metadata, closes_only=closes_only)
+            if metadata:
+                sources[version] = _supplement_source(metadata)
+            for row in rows:
                 timestamp = int(row[0])
                 if timestamp not in versions or version > versions[timestamp]:
                     found[timestamp], versions[timestamp] = row, version
         ordered = [found[timestamp] for timestamp in sorted(found)
-                   if not finalized_only or found[timestamp][6]]
-        return ordered[-limit:] if limit else ordered
+                   if not finalized_only or found[timestamp][-1]]
+        if limit:
+            ordered = ordered[-limit:]
+        if origins is not None:
+            for row in ordered:
+                source = sources.get(versions[row[0]])
+                if source:
+                    origins[row[0]] = source
+        return ordered
